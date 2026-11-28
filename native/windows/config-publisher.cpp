@@ -904,26 +904,19 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   if (std::strcmp(fault, "terminate-before-publish") == 0) ExitProcess(86);
 #endif
 
-  // ReplaceFileW preserves an existing target's ACLs; new files use the staged-file rename.
-  // Neither operation provides a compare-and-swap or power-loss durability.
+  // Replace the target with one handle-based rename; this provides no compare-and-swap
+  // or power-loss durability guarantee.
   const size_t bytes = offsetof(FILE_RENAME_INFO, FileName) +
       (targetPath.size() + 1) * sizeof(wchar_t);
   std::vector<BYTE> renameBytes(bytes);
   auto *rename = reinterpret_cast<FILE_RENAME_INFO *>(renameBytes.data());
-  rename->Flags = 0x00000001 | 0x00000002; // Replace existing; keep old handles valid.
+  rename->Flags = 0x00000001 | 0x00000002; // Replace even when readers have the old target open.
   rename->RootDirectory = nullptr;
   rename->FileNameLength = static_cast<DWORD>(targetPath.size() * sizeof(wchar_t));
   std::memcpy(rename->FileName, targetPath.c_str(),
               (targetPath.size() + 1) * sizeof(wchar_t));
-  bool publicationReportedSuccess = false;
-  if (existed) {
-    stage.close();
-    publicationReportedSuccess = ReplaceFileW(targetPath.c_str(), stagePath.c_str(),
-        nullptr, 0, nullptr, nullptr) != FALSE;
-  } else {
-    publicationReportedSuccess = SetFileInformationByHandle(stage.value,
-        FileRenameInfoEx, rename, static_cast<DWORD>(renameBytes.size())) != FALSE;
-  }
+  const bool publicationReportedSuccess = SetFileInformationByHandle(stage.value,
+      FileRenameInfoEx, rename, static_cast<DWORD>(renameBytes.size())) != FALSE;
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
   if (std::strcmp(fault, "terminate-after-publish") == 0) ExitProcess(86);
 #endif
@@ -988,8 +981,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
            std::memcmp(originalDigest.data(), failedTargetDigest.data(), originalDigest.size()) == 0)
         : finalMissing;
     if (stageStillThere && originalStillThere) {
-      if (!stage.valid()) stage = std::move(remaining);
-      else remaining.close();
+      remaining.close();
       final.close();
       const StageCleanup cleanup = cleanupStage(stage, stageDir, stagePath,
                                                  stageDirectory, privateSecurity);
