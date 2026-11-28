@@ -324,7 +324,7 @@ bool digestFile(HANDLE file, FileDigest &digest) {
   return success;
 }
 
-// Inherit-only ACEs carry the target parent's file inheritance into staging.
+// Inherit-only ACEs preserve the target file's stored inherited entries for staging.
 // They do not grant access to the staging directory itself.
 struct PrivateSecurity {
   std::vector<BYTE> tokenUser;
@@ -344,7 +344,7 @@ struct PrivateSecurity {
         SE_DACL_PROTECTED, SE_DACL_PROTECTED) != FALSE;
   }
 
-  bool initialize(PACL parentDacl) {
+  bool initialize(const ACL *inheritedFileDacl) {
     Handle token;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return false;
     DWORD size = 0;
@@ -356,12 +356,12 @@ struct PrivateSecurity {
     const size_t ownerSize = sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) +
                              GetLengthSid(user->User.Sid);
     size_t directorySize = ownerSize;
-    if (parentDacl) {
-      for (DWORD index = 0; index < parentDacl->AceCount; ++index) {
+    if (inheritedFileDacl) {
+      for (DWORD index = 0; index < inheritedFileDacl->AceCount; ++index) {
         void *ace = nullptr;
-        if (!GetAce(parentDacl, index, &ace)) return false;
-        const auto *header = reinterpret_cast<ACE_HEADER *>(ace);
-        if (header->AceFlags & OBJECT_INHERIT_ACE) directorySize += header->AceSize;
+        if (!getAce(inheritedFileDacl, index, &ace)) return false;
+        if (reinterpret_cast<ACE_HEADER *>(ace)->AceFlags & INHERITED_ACE)
+          directorySize += reinterpret_cast<ACE_HEADER *>(ace)->AceSize;
       }
     }
     if (directorySize > MAXWORD) return false;
@@ -369,25 +369,26 @@ struct PrivateSecurity {
     directoryAclBytes.resize(directorySize);
     auto *ownerAcl = reinterpret_cast<PACL>(ownerAclBytes.data());
     auto *directoryAcl = reinterpret_cast<PACL>(directoryAclBytes.data());
+    const DWORD directoryRevision = inheritedFileDacl
+        ? inheritedFileDacl->AclRevision : ACL_REVISION;
     // Keep the file-only ACL at the basic revision so publication can preserve the target revision.
     if (!InitializeAcl(ownerAcl, static_cast<DWORD>(ownerSize), ACL_REVISION) ||
         !AddAccessAllowedAce(ownerAcl, ACL_REVISION, FILE_ALL_ACCESS, user->User.Sid) ||
-        !InitializeAcl(directoryAcl, static_cast<DWORD>(directorySize), ACL_REVISION_DS) ||
-        !AddAccessAllowedAce(directoryAcl, ACL_REVISION_DS, FILE_ALL_ACCESS,
+        !InitializeAcl(directoryAcl, static_cast<DWORD>(directorySize), directoryRevision) ||
+        !AddAccessAllowedAce(directoryAcl, directoryRevision, FILE_ALL_ACCESS,
                              user->User.Sid)) return false;
-    if (parentDacl) {
-      for (DWORD index = 0; index < parentDacl->AceCount; ++index) {
+    if (inheritedFileDacl) {
+      for (DWORD index = 0; index < inheritedFileDacl->AceCount; ++index) {
         void *ace = nullptr;
-        if (!GetAce(parentDacl, index, &ace)) return false;
+        if (!getAce(inheritedFileDacl, index, &ace)) return false;
         const auto *header = reinterpret_cast<ACE_HEADER *>(ace);
-        if (!(header->AceFlags & OBJECT_INHERIT_ACE)) continue;
+        if (!(header->AceFlags & INHERITED_ACE)) continue;
         std::vector<BYTE> copied(header->AceSize);
         std::memcpy(copied.data(), ace, copied.size());
         auto *copyHeader = reinterpret_cast<ACE_HEADER *>(copied.data());
-        // Keep NO_PROPAGATE so it applies to the staged file, one generation down.
         copyHeader->AceFlags = static_cast<BYTE>(
-            (copyHeader->AceFlags | INHERIT_ONLY_ACE) & ~INHERITED_ACE);
-        if (!AddAce(directoryAcl, ACL_REVISION_DS, MAXDWORD,
+            (copyHeader->AceFlags | OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE) & ~INHERITED_ACE);
+        if (!AddAce(directoryAcl, directoryRevision, MAXDWORD,
                     copied.data(), static_cast<DWORD>(copied.size()))) return false;
       }
     }
@@ -755,11 +756,10 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   if (validateOnly)
     return {Outcome::ready, ""};
 
-  Security parentSecurity;
-  if (!parentSecurity.read(parent.value))
-    return {Outcome::notPublished, "Cannot inspect target parent access controls"};
+  const ACL *inheritedFileDacl = existed &&
+      !(originalSecurity.control & SE_DACL_PROTECTED) ? originalSecurity.dacl : nullptr;
   PrivateSecurity privateSecurity;
-  if (!privateSecurity.initialize(parentSecurity.dacl))
+  if (!privateSecurity.initialize(inheritedFileDacl))
     return {Outcome::notPublished, "Cannot construct private staging security"};
   const std::wstring stageName = uniqueStageName();
   if (stageName.empty())
