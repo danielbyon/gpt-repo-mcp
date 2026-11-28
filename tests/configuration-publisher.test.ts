@@ -147,7 +147,13 @@ describe("configuration publisher", () => {
 
       expect(result).toEqual({ outcome: "published" });
       expect(await readFile(configPath, "utf8")).toBe("replacement security fixture\n");
-      expect(descriptorAfter).toBe(descriptorBefore);
+      const comparableDescriptorBefore = protection === "inherited"
+        ? withoutAutoInheritedDaclFlag(descriptorBefore)
+        : descriptorBefore;
+      const comparableDescriptorAfter = protection === "inherited"
+        ? withoutAutoInheritedDaclFlag(descriptorAfter)
+        : descriptorAfter;
+      expect(comparableDescriptorAfter).toBe(comparableDescriptorBefore);
 
       if (protection === "inherited" && peerDescriptorBefore !== undefined) {
         const inheritedPrincipal = "*S-1-5-7";

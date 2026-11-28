@@ -181,22 +181,22 @@ bool hasAccessSacl(const ACL *sacl) {
 }
 
 bool daclControlFlagsMismatch(const Security &left, const Security &right,
-                              bool allowStageAutoInheritance = false) {
+                              bool allowAutoInheritedStatus = false) {
   constexpr SECURITY_DESCRIPTOR_CONTROL daclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
       SE_OWNER_DEFAULTED | SE_GROUP_DEFAULTED | SE_DACL_PRESENT | SE_DACL_DEFAULTED |
       SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ);
   const auto difference = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
       (left.control ^ right.control) & daclMask);
-  // Applying an unprotected DACL can set AUTO_INHERITED on the staging file.
-  const bool stageAutoInheritance = allowStageAutoInheritance &&
+  // Windows may set AUTO_INHERITED when it finalizes an unprotected inherited DACL.
+  const bool autoInheritedStatus = allowAutoInheritedStatus &&
       difference == SE_DACL_AUTO_INHERITED &&
       !(left.control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED)) &&
       (right.control & SE_DACL_AUTO_INHERITED);
-  return difference && !stageAutoInheritance;
+  return difference && !autoInheritedStatus;
 }
 
 const char *securityMismatch(const Security &left, const Security &right,
-                             bool allowStageAutoInheritance = false) {
+                             bool allowAutoInheritedStatus = false) {
   if (!left.owner || !right.owner) return "Security owner could not be inspected";
   if (!EqualSid(left.owner, right.owner)) return "Security owner differs from the original";
   if (!left.group || !right.group) return "Security group could not be inspected";
@@ -207,7 +207,7 @@ const char *securityMismatch(const Security &left, const Security &right,
     return "Security access-control SACL fields differ from the original";
   constexpr SECURITY_DESCRIPTOR_CONTROL saclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
       SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED | SE_SACL_AUTO_INHERIT_REQ);
-  if (daclControlFlagsMismatch(left, right, allowStageAutoInheritance))
+  if (daclControlFlagsMismatch(left, right, allowAutoInheritedStatus))
     return "Security DACL control flags differ from the original";
   if ((hasAccessSacl(left.sacl) || hasAccessSacl(right.sacl)) &&
       (left.control & saclMask) != (right.control & saclMask))
@@ -932,7 +932,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     if (existed) {
       if (!finalSecurity.read(final.value, true))
         return {Outcome::indeterminate, "Published target security could not be inspected"};
-      if (const char *mismatch = securityMismatch(originalSecurity, finalSecurity)) {
+    if (const char *mismatch = securityMismatch(originalSecurity, finalSecurity, true)) {
         if (daclControlFlagsMismatch(originalSecurity, finalSecurity)) {
           char details[160] = {};
           std::snprintf(details, sizeof(details),
