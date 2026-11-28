@@ -698,7 +698,8 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
 
   const std::wstring stagePath = childPath(stageDirectory, L"config");
   Handle stage;
-  stage.value = CreateFileW(stagePath.c_str(), FILE_WRITE_DATA | FILE_READ_ATTRIBUTES |
+  // FlushFileBuffers requires GENERIC_WRITE, which FILE_WRITE_DATA alone does not grant.
+  stage.value = CreateFileW(stagePath.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES |
       READ_CONTROL | WRITE_DAC | WRITE_OWNER | DELETE |
       (needsSecurityPrivilege ? ACCESS_SYSTEM_SECURITY : 0),
       FILE_SHARE_READ | FILE_SHARE_DELETE,

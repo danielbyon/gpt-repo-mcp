@@ -413,7 +413,7 @@ function readWindowsDaclSddl(path: string): string {
     "-NoProfile",
     "-NonInteractive",
     "-Command",
-    `Import-Module -Name Microsoft.PowerShell.Security -ErrorAction Stop; (Get-Acl -LiteralPath ${escapedPath}).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)`
+    `([System.IO.File]::GetAccessControl(${escapedPath}, [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)`
   ], { encoding: "utf8" }).trim();
 }
 
