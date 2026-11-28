@@ -97,6 +97,11 @@ bool auditOnlyAce(BYTE type) {
       type == SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE;
 }
 
+bool getAce(const ACL *acl, DWORD index, void **ace) {
+  // Win32 declares GetAce with a mutable PACL even though it only reads the ACL.
+  return GetAce(const_cast<PACL>(acl), index, ace) != FALSE;
+}
+
 bool sameAccessSacl(const ACL *left, const ACL *right) {
   DWORD leftIndex = 0;
   DWORD rightIndex = 0;
@@ -104,12 +109,12 @@ bool sameAccessSacl(const ACL *left, const ACL *right) {
     void *leftAce = nullptr;
     void *rightAce = nullptr;
     while (left && leftIndex < left->AceCount) {
-      if (!GetAce(left, leftIndex++, &leftAce)) return false;
+      if (!getAce(left, leftIndex++, &leftAce)) return false;
       if (!auditOnlyAce(reinterpret_cast<ACE_HEADER *>(leftAce)->AceType)) break;
       leftAce = nullptr;
     }
     while (right && rightIndex < right->AceCount) {
-      if (!GetAce(right, rightIndex++, &rightAce)) return false;
+      if (!getAce(right, rightIndex++, &rightAce)) return false;
       if (!auditOnlyAce(reinterpret_cast<ACE_HEADER *>(rightAce)->AceType)) break;
       rightAce = nullptr;
     }
@@ -125,7 +130,7 @@ bool hasAccessSacl(const ACL *sacl) {
   if (!sacl) return false;
   for (DWORD index = 0; index < sacl->AceCount; ++index) {
     void *ace = nullptr;
-    if (!GetAce(sacl, index, &ace)) return true;
+    if (!getAce(sacl, index, &ace)) return true;
     if (!auditOnlyAce(reinterpret_cast<ACE_HEADER *>(ace)->AceType)) return true;
   }
   return false;
