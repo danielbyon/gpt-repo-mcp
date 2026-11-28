@@ -182,14 +182,14 @@ bool hasAccessSacl(const ACL *sacl) {
 
 const char *securityMismatch(const Security &left, const Security &right,
                              bool allowStageAutoInheritance = false) {
-  if (!left.owner || !right.owner) return "Staged owner could not be inspected";
-  if (!EqualSid(left.owner, right.owner)) return "Staged owner differs from the original";
-  if (!left.group || !right.group) return "Staged group could not be inspected";
-  if (!EqualSid(left.group, right.group)) return "Staged group differs from the original";
+  if (!left.owner || !right.owner) return "Security owner could not be inspected";
+  if (!EqualSid(left.owner, right.owner)) return "Security owner differs from the original";
+  if (!left.group || !right.group) return "Security group could not be inspected";
+  if (!EqualSid(left.group, right.group)) return "Security group differs from the original";
   if (const char *daclDifference = aclMismatch(left.dacl, right.dacl))
     return daclDifference;
   if (!sameAccessSacl(left.sacl, right.sacl))
-    return "Staged access-control SACL fields differ from the original";
+    return "Security access-control SACL fields differ from the original";
   constexpr SECURITY_DESCRIPTOR_CONTROL daclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
       SE_OWNER_DEFAULTED | SE_GROUP_DEFAULTED | SE_DACL_PRESENT | SE_DACL_DEFAULTED |
       SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ);
@@ -203,10 +203,10 @@ const char *securityMismatch(const Security &left, const Security &right,
       !(left.control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED)) &&
       (right.control & SE_DACL_AUTO_INHERITED);
   if (daclControlDifference && !stageAutoInheritance)
-    return "Staged DACL control flags differ from the original";
+    return "Security DACL control flags differ from the original";
   if ((hasAccessSacl(left.sacl) || hasAccessSacl(right.sacl)) &&
       (left.control & saclMask) != (right.control & saclMask))
-    return "Staged SACL control flags differ from the original";
+    return "Security SACL control flags differ from the original";
   return nullptr;
 }
 
@@ -846,9 +846,9 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     if (mismatch) {
       prepared = false;
       stagingFailure = mismatch;
-      if (std::strcmp(mismatch, "Staged DACL control flags differ from the original") == 0) {
+      if (std::strcmp(mismatch, "Security DACL control flags differ from the original") == 0) {
         std::snprintf(stagingFailureDetails, sizeof(stagingFailureDetails),
-            "Staged DACL control flags differ from the original (original=0x%04X staged=0x%04X)",
+            "Security DACL control flags differ from the original (original=0x%04X staged=0x%04X)",
             static_cast<unsigned int>(originalSecurity.control),
             static_cast<unsigned int>(stageSecurity.control));
         stagingFailure = stagingFailureDetails;
@@ -931,11 +931,14 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       sameId(finalId, stageId);
   if (finalIsStage) {
     Security finalSecurity;
-    const bool securityPreserved = existed
-        ? (finalSecurity.read(final.value, true) && sameSecurity(originalSecurity, finalSecurity))
-        : privateSecurity.verify(final.value, false, true);
-    if (!securityPreserved)
+    if (existed) {
+      if (!finalSecurity.read(final.value, true))
+        return {Outcome::indeterminate, "Published target security could not be inspected"};
+      if (const char *mismatch = securityMismatch(originalSecurity, finalSecurity))
+        return {Outcome::indeterminate, mismatch};
+    } else if (!privateSecurity.verify(final.value, false, true)) {
       return {Outcome::indeterminate, "Published target security could not be verified"};
+    }
     final.close();
     stage.close();
     stageDir.close();

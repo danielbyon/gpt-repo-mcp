@@ -282,7 +282,7 @@ describe("configuration publisher", () => {
     try {
       await waitForFile(lock.readyPath, lock.closed);
       const result = await publishConfiguration(configPath, "replacement\n");
-      expect(result).toMatchObject({ outcome: "not-published", reason: expect.stringContaining("rename did not publish") });
+      expect(result).toMatchObject({ outcome: "not-published", reason: expect.stringContaining("replacement did not publish") });
       expect(await readFile(configPath, "utf8")).toBe("original sharing registry\n");
       expect(readWindowsDaclSddl(configPath)).toBe(descriptorBefore);
     } finally {
