@@ -711,6 +711,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   }
   FILE_ID_INFO stageId{};
   bool prepared = fileId(stage.value, stageId);
+  const char *stagingFailure = "Cannot prepare staged configuration before publication";
   BYTE buffer[65536];
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
   while (prepared) {
@@ -728,19 +729,29 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     prepared = applyExistingSecurity(stage.value, originalSecurity, saclFields,
                                      preserveSaclInheritance);
   Security stageSecurity;
-  if (prepared) prepared = stageSecurity.read(stage.value, existed) &&
-      (existed ? sameSecurity(originalSecurity, stageSecurity)
-               : privateSecurity.verify(stage.value, false, true));
+  if (prepared && !stageSecurity.read(stage.value, existed)) {
+    prepared = false;
+    stagingFailure = "Cannot inspect staged access-control fields";
+  }
+  if (prepared && existed && !sameSecurity(originalSecurity, stageSecurity)) {
+    prepared = false;
+    stagingFailure = "Staged access-control metadata does not match the original";
+  }
+  if (prepared && !existed && !privateSecurity.verify(stage.value, false, true)) {
+    prepared = false;
+    stagingFailure = "Private staging file access controls changed before publication";
+  }
 
   // Recheck that staging is still protected immediately before publication.
-  if (prepared) {
-    prepared = privateSecurity.verify(stageDir.value, true);
+  if (prepared && !privateSecurity.verify(stageDir.value, true)) {
+    prepared = false;
+    stagingFailure = "Private staging directory access controls changed before publication";
   }
   if (!prepared) {
     const StageCleanup cleanup = cleanupStage(stage, stageDir, stagePath,
                                                stageDirectory, privateSecurity);
     if (cleanup.removed)
-      return {Outcome::notPublished, "Staging verification failed before publication"};
+      return {Outcome::notPublished, stagingFailure};
     return {Outcome::notPublished, cleanup.ownerOnly
         ? "Staging verification failed; cleanup was incomplete and retained data remains owner-only"
         : "Staging verification failed; cleanup was incomplete and retained data protection could not be verified"};
