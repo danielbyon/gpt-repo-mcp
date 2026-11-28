@@ -236,9 +236,9 @@ describe("configuration publisher", () => {
     const sandbox = await createSandbox();
     const configPath = join(sandbox, "denied.json");
     await writeFile(configPath, "original access-denied registry\n");
-    const descriptorBefore = readWindowsDaclSddl(configPath);
     const account = execFileSync("whoami.exe", [], { encoding: "utf8" }).trim();
     execFileSync("icacls.exe", [sandbox, "/deny", `${account}:(AD)`], { stdio: "ignore" });
+    const descriptorBefore = readWindowsDaclSddl(configPath);
 
     try {
       const result = await publishConfiguration(configPath, "replacement\n");

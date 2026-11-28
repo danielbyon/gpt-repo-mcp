@@ -798,6 +798,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   }
   FILE_ID_INFO stageId{};
   bool prepared = fileId(stage.value, stageId);
+  char stagingFailureDetails[160] = {};
   const char *stagingFailure = "Cannot inspect staged file identity";
   BYTE buffer[65536];
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -837,6 +838,13 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     if (mismatch) {
       prepared = false;
       stagingFailure = mismatch;
+      if (std::strcmp(mismatch, "Staged DACL control flags differ from the original") == 0) {
+        std::snprintf(stagingFailureDetails, sizeof(stagingFailureDetails),
+            "Staged DACL control flags differ from the original (original=0x%04X staged=0x%04X)",
+            static_cast<unsigned int>(originalSecurity.control),
+            static_cast<unsigned int>(stageSecurity.control));
+        stagingFailure = stagingFailureDetails;
+      }
     }
   }
   if (prepared && !existed && !privateSecurity.verify(stage.value, false, true)) {
