@@ -48,6 +48,7 @@ export async function runPublisherHelper(
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let outputOverflow = false;
+    let stdinError: Error | undefined;
     const child = spawn(helperPath, [operation, configPath], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -98,6 +99,8 @@ export async function runPublisherHelper(
       }
       stderr += chunk;
     });
+    // Path rejection can close stdin before the request is consumed; the close handler still classifies the result.
+    child.stdin.on("error", (error: Error) => { stdinError = error; });
     child.once("error", (error) => {
       finish(childStarted && operation === "--publish"
         ? { outcome: "indeterminate", reason: `The native publisher stopped after launch: ${error.message}` }
@@ -105,16 +108,17 @@ export async function runPublisherHelper(
     });
     child.once("close", (code, signal) => {
       if (settled || timedOut) return;
+      const helperError = [stderr.trim(), stdinError?.message].filter(Boolean).join(": ");
       const parsed = parseHelperOutput(stdout, code);
       if (parsed) {
         finish(parsed);
       } else if (operation === "--publish" && childStarted) {
         finish({
           outcome: "indeterminate",
-          reason: `The native publisher exited without a verifiable result${signal ? ` (signal ${signal})` : code === null ? "" : ` (exit ${code})`}${stderr ? `: ${stderr.trim()}` : "."}`
+          reason: `The native publisher exited without a verifiable result${signal ? ` (signal ${signal})` : code === null ? "" : ` (exit ${code})`}${helperError ? `: ${helperError}` : "."}`
         });
       } else {
-        finish({ outcome: "not-published", reason: `The native publisher did not validate the path${stderr ? `: ${stderr.trim()}` : "."}` });
+        finish({ outcome: "not-published", reason: `The native publisher did not validate the path${helperError ? `: ${helperError}` : "."}` });
       }
     });
 

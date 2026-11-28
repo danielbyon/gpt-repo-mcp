@@ -131,7 +131,9 @@ describe("configuration publisher", () => {
     async (protection) => {
       const sandbox = await createSandbox();
       const configPath = join(sandbox, `config-${protection}.json`);
+      const peerPath = join(sandbox, `peer-${protection}.json`);
       await writeFile(configPath, "original security fixture\n");
+      if (protection === "inherited") await writeFile(peerPath, "peer security fixture\n");
       if (protection === "protected") {
         execFileSync("icacls.exe", [configPath, "/inheritance:d"], { stdio: "ignore" });
       }
@@ -142,7 +144,26 @@ describe("configuration publisher", () => {
 
       expect(result).toEqual({ outcome: "published" });
       expect(await readFile(configPath, "utf8")).toBe("replacement security fixture\n");
-      expect(descriptorAfter).toBe(descriptorBefore);
+      const comparableDescriptorBefore = protection === "inherited"
+        ? withoutAutoInheritedDaclFlag(descriptorBefore)
+        : descriptorBefore;
+      const comparableDescriptorAfter = protection === "inherited"
+        ? withoutAutoInheritedDaclFlag(descriptorAfter)
+        : descriptorAfter;
+      expect(comparableDescriptorAfter).toBe(comparableDescriptorBefore);
+
+      if (protection === "inherited") {
+        const inheritedPrincipal = "*S-1-5-7";
+        expect(readWindowsDaclSddl(sandbox, "Directory")).not.toMatch(/;;;(?:AN|S-1-5-7)\)/);
+        execFileSync("icacls.exe", [sandbox, "/grant", `${inheritedPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
+        try {
+          for (const path of [configPath, peerPath]) {
+            expect(readWindowsDaclSddl(path)).toMatch(/\([^)]*;ID;[^)]*;;;(?:AN|S-1-5-7)\)/);
+          }
+        } finally {
+          execFileSync("icacls.exe", [sandbox, "/remove:g", inheritedPrincipal], { stdio: "ignore" });
+        }
+      }
     }
   );
 
@@ -407,14 +428,18 @@ function getTestHelperPath(): string {
   return join(process.cwd(), "tests", ".native", `config-publisher-${process.platform}-${process.arch}.test${extension}`);
 }
 
-function readWindowsDaclSddl(path: string): string {
+function readWindowsDaclSddl(path: string, objectType: "File" | "Directory" = "File"): string {
   const escapedPath = `'${path.replaceAll("'", "''")}'`;
   return execFileSync("powershell.exe", [
     "-NoProfile",
     "-NonInteractive",
     "-Command",
-    `([System.IO.File]::GetAccessControl(${escapedPath}, [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)`
+    `([System.IO.${objectType}]::GetAccessControl(${escapedPath}, [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)`
   ], { encoding: "utf8" }).trim();
+}
+
+function withoutAutoInheritedDaclFlag(sddl: string): string {
+  return sddl.replace(/D:([^()]*)/, (_section, flags: string) => `D:${flags.replace("AI", "")}`);
 }
 
 function readWindowsIntegrityLabel(path: string): string {

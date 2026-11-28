@@ -194,7 +194,13 @@ const char *securityMismatch(const Security &left, const Security &right) {
       SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ);
   constexpr SECURITY_DESCRIPTOR_CONTROL saclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
       SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED | SE_SACL_AUTO_INHERIT_REQ);
-  if ((left.control & daclMask) != (right.control & daclMask))
+  const auto daclControlDifference = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
+      (left.control ^ right.control) & daclMask);
+  // SetSecurityInfo may add AUTO_INHERITED while reapplying an unprotected DACL.
+  const bool ntfsAddedAutoInheritance = daclControlDifference == SE_DACL_AUTO_INHERITED &&
+      !(left.control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED)) &&
+      (right.control & SE_DACL_AUTO_INHERITED);
+  if (daclControlDifference && !ntfsAddedAutoInheritance)
     return "Staged DACL control flags differ from the original";
   if ((hasAccessSacl(left.sacl) || hasAccessSacl(right.sacl)) &&
       (left.control & saclMask) != (right.control & saclMask))
