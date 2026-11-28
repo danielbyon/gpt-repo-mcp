@@ -157,6 +157,10 @@ const char *securityMismatch(const Security &left, const Security &right) {
   return nullptr;
 }
 
+bool sameSecurity(const Security &left, const Security &right) {
+  return securityMismatch(left, right) == nullptr;
+}
+
 bool presentSaclFields(const Security &security, SECURITY_INFORMATION &fields) {
   fields = 0;
   if (!security.sacl) return true;
