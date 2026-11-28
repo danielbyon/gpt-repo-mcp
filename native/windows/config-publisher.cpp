@@ -107,7 +107,9 @@ const char *aclMismatch(const ACL *left, const ACL *right) {
     return left == right ? nullptr : "Staged DACL presence differs from the original";
   // Revision and unused allocation space do not change access when every ACE matches.
   if (left->AceCount != right->AceCount)
-    return "Staged DACL ACE count differs from the original";
+    return right->AceCount > left->AceCount
+        ? "Staged DACL has additional ACEs"
+        : "Staged DACL is missing ACEs from the original";
   for (DWORD index = 0; index < left->AceCount; ++index) {
     void *leftAce = nullptr;
     void *rightAce = nullptr;
