@@ -106,10 +106,27 @@ const char *aclMismatch(const ACL *left, const ACL *right) {
   if (!left || !right)
     return left == right ? nullptr : "Staged DACL presence differs from the original";
   // Revision and unused allocation space do not change access when every ACE matches.
-  if (left->AceCount != right->AceCount)
-    return right->AceCount > left->AceCount
-        ? "Staged DACL has additional ACEs"
-        : "Staged DACL is missing ACEs from the original";
+  if (left->AceCount != right->AceCount) {
+    DWORD originalInherited = 0;
+    DWORD stagedInherited = 0;
+    for (DWORD index = 0; index < left->AceCount; ++index) {
+      void *ace = nullptr;
+      if (!getAce(left, index, &ace)) return "Original DACL entries could not be inspected";
+      if (reinterpret_cast<ACE_HEADER *>(ace)->AceFlags & INHERITED_ACE) ++originalInherited;
+    }
+    for (DWORD index = 0; index < right->AceCount; ++index) {
+      void *ace = nullptr;
+      if (!getAce(right, index, &ace)) return "Staged DACL entries could not be inspected";
+      if (reinterpret_cast<ACE_HEADER *>(ace)->AceFlags & INHERITED_ACE) ++stagedInherited;
+    }
+    if (right->AceCount > left->AceCount)
+      return stagedInherited > originalInherited
+          ? "Staged DACL has additional inherited ACEs"
+          : "Staged DACL has additional explicit ACEs";
+    return originalInherited > stagedInherited
+        ? "Staged DACL is missing inherited ACEs"
+        : "Staged DACL is missing explicit ACEs";
+  }
   for (DWORD index = 0; index < left->AceCount; ++index) {
     void *leftAce = nullptr;
     void *rightAce = nullptr;
