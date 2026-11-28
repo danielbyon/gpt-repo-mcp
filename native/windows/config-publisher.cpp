@@ -718,6 +718,8 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   while (prepared) {
     DWORD received = 0;
     if (!ReadFile(input, buffer, sizeof(buffer), &received, nullptr)) {
+      // Closing the parent's anonymous-pipe writer signals EOF as ERROR_BROKEN_PIPE.
+      if (GetLastError() == ERROR_BROKEN_PIPE) break;
       prepared = false;
       stagingFailure = "Cannot read configuration input for staging";
       break;
