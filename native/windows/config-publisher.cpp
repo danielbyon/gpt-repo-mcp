@@ -560,15 +560,45 @@ Handle openOriginal(const std::wstring &path, bool needsSecurityPrivilege) {
 }
 
 // Copy the access controls before the rename and verify the staged descriptor.
+bool copyExplicitDacl(const ACL *source, std::vector<BYTE> &storage, PACL &copy) {
+  copy = nullptr;
+  if (!source) return true;
+  size_t size = sizeof(ACL);
+  for (DWORD index = 0; index < source->AceCount; ++index) {
+    void *ace = nullptr;
+    if (!getAce(source, index, &ace)) return false;
+    const auto *header = reinterpret_cast<ACE_HEADER *>(ace);
+    if (!(header->AceFlags & INHERITED_ACE)) size += header->AceSize;
+  }
+  if (size > MAXWORD || size % sizeof(DWORD) != 0) return false;
+  storage.resize(size);
+  copy = reinterpret_cast<PACL>(storage.data());
+  if (!InitializeAcl(copy, static_cast<DWORD>(size), source->AclRevision)) return false;
+  for (DWORD index = 0; index < source->AceCount; ++index) {
+    void *ace = nullptr;
+    if (!getAce(source, index, &ace)) return false;
+    const auto *header = reinterpret_cast<ACE_HEADER *>(ace);
+    if (!(header->AceFlags & INHERITED_ACE) &&
+        !AddAce(copy, source->AclRevision, MAXDWORD, ace, header->AceSize)) return false;
+  }
+  return true;
+}
+
 bool applyExistingSecurity(HANDLE stage, const Security &original,
                            SECURITY_INFORMATION saclFields,
                            bool preserveSaclInheritance) {
   if (SetSecurityInfo(stage, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION |
       GROUP_SECURITY_INFORMATION, original.owner, original.group, nullptr, nullptr) !=
       ERROR_SUCCESS) return false;
+  const bool protectedDacl = (original.control & SE_DACL_PROTECTED) != 0;
+  std::vector<BYTE> explicitDaclStorage;
+  PACL dacl = original.dacl;
+  // Protected DACLs keep their stored ACEs; unprotected DACLs inherit from the staging parent.
+  if (!protectedDacl && !copyExplicitDacl(original.dacl, explicitDaclStorage, dacl))
+    return false;
   SECURITY_INFORMATION fields = DACL_SECURITY_INFORMATION;
-  fields |= (original.control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION
-                                                   : UNPROTECTED_DACL_SECURITY_INFORMATION;
+  fields |= protectedDacl ? PROTECTED_DACL_SECURITY_INFORMATION
+                          : UNPROTECTED_DACL_SECURITY_INFORMATION;
   if (saclFields) {
     fields |= saclFields;
     if (preserveSaclInheritance) {
@@ -577,7 +607,7 @@ bool applyExistingSecurity(HANDLE stage, const Security &original,
     }
   }
   return SetSecurityInfo(stage, SE_FILE_OBJECT, fields, nullptr, nullptr,
-                         original.dacl, original.sacl) == ERROR_SUCCESS;
+                         dacl, original.sacl) == ERROR_SUCCESS;
 }
 
 std::wstring uniqueStageName() {
