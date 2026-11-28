@@ -136,19 +136,25 @@ bool hasAccessSacl(const ACL *sacl) {
   return false;
 }
 
-bool sameSecurity(const Security &left, const Security &right) {
-  if (!left.owner || !right.owner || !left.group || !right.group) return false;
+const char *securityMismatch(const Security &left, const Security &right) {
+  if (!left.owner || !right.owner) return "Staged owner could not be inspected";
+  if (!EqualSid(left.owner, right.owner)) return "Staged owner differs from the original";
+  if (!left.group || !right.group) return "Staged group could not be inspected";
+  if (!EqualSid(left.group, right.group)) return "Staged group differs from the original";
+  if (!sameAcl(left.dacl, right.dacl)) return "Staged DACL differs from the original";
+  if (!sameAccessSacl(left.sacl, right.sacl))
+    return "Staged access-control SACL fields differ from the original";
   constexpr SECURITY_DESCRIPTOR_CONTROL daclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
       SE_OWNER_DEFAULTED | SE_GROUP_DEFAULTED | SE_DACL_PRESENT | SE_DACL_DEFAULTED |
       SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ);
   constexpr SECURITY_DESCRIPTOR_CONTROL saclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
       SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED | SE_SACL_AUTO_INHERIT_REQ);
-  bool controlsMatch = (left.control & daclMask) == (right.control & daclMask);
-  if (hasAccessSacl(left.sacl) || hasAccessSacl(right.sacl))
-    controlsMatch = controlsMatch && (left.control & saclMask) == (right.control & saclMask);
-  return EqualSid(left.owner, right.owner) && EqualSid(left.group, right.group) &&
-      sameAcl(left.dacl, right.dacl) && sameAccessSacl(left.sacl, right.sacl) &&
-      controlsMatch;
+  if ((left.control & daclMask) != (right.control & daclMask))
+    return "Staged DACL control flags differ from the original";
+  if ((hasAccessSacl(left.sacl) || hasAccessSacl(right.sacl)) &&
+      (left.control & saclMask) != (right.control & saclMask))
+    return "Staged SACL control flags differ from the original";
+  return nullptr;
 }
 
 bool presentSaclFields(const Security &security, SECURITY_INFORMATION &fields) {
@@ -746,9 +752,12 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     prepared = false;
     stagingFailure = "Cannot inspect staged access-control fields";
   }
-  if (prepared && existed && !sameSecurity(originalSecurity, stageSecurity)) {
-    prepared = false;
-    stagingFailure = "Staged access-control metadata does not match the original";
+  if (prepared && existed) {
+    const char *mismatch = securityMismatch(originalSecurity, stageSecurity);
+    if (mismatch) {
+      prepared = false;
+      stagingFailure = mismatch;
+    }
   }
   if (prepared && !existed && !privateSecurity.verify(stage.value, false, true)) {
     prepared = false;
