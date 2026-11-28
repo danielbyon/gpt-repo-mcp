@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, test } from "vitest";
-import { verifyPackageArchiveInventory } from "../scripts/verify-windows-package.mjs";
+import { configurationPublisherEntry, verifyPackageArchiveInventory } from "../scripts/verify-windows-package.mjs";
 
 const commonEntries = [
   "package/LICENSE",
@@ -13,6 +13,9 @@ const windowsHelpers = [
   "package/dist/windows-process-host.exe",
   "package/dist/windows-configuration-admin-host.exe"
 ];
+const macPublisher = configurationPublisherEntry("darwin", "arm64");
+const linuxPublisher = configurationPublisherEntry("linux", "x64");
+const windowsPublisher = configurationPublisherEntry("win32", "x64");
 
 describe("verifyPackageArchiveInventory", () => {
   test("passes the architecture defines checked by the native helper", async () => {
@@ -41,22 +44,23 @@ describe("verifyPackageArchiveInventory", () => {
   });
 
   test("accepts the complete Windows runtime archive inventory", () => {
-    expect(() => verifyPackageArchiveInventory([...commonEntries, ...windowsHelpers], "win32")).not.toThrow();
+    expect(() => verifyPackageArchiveInventory([...commonEntries, ...windowsHelpers, windowsPublisher], "win32", "x64")).not.toThrow();
   });
 
   test("accepts the common runtime inventory on Darwin and Linux", () => {
     for (const platform of ["darwin", "linux"] as const) {
-      expect(() => verifyPackageArchiveInventory(commonEntries, platform)).not.toThrow();
+      const publisher = platform === "darwin" ? macPublisher : linuxPublisher;
+      expect(() => verifyPackageArchiveInventory([...commonEntries, publisher], platform, platform === "darwin" ? "arm64" : "x64")).not.toThrow();
     }
   });
 
   test("rejects the Windows helper in a non-Windows package", () => {
-    expect(() => verifyPackageArchiveInventory([...commonEntries, ...windowsHelpers], "darwin"))
+    expect(() => verifyPackageArchiveInventory([...commonEntries, ...windowsHelpers, macPublisher], "darwin", "arm64"))
       .toThrow(/Unexpected package entries:.*windows-configuration-admin-host\.exe/);
   });
 
   test("rejects a Windows archive missing its required process host", () => {
-    expect(() => verifyPackageArchiveInventory(commonEntries, "win32"))
+    expect(() => verifyPackageArchiveInventory([...commonEntries, windowsPublisher], "win32", "x64"))
       .toThrow(/Missing package entries:.*windows-configuration-admin-host\.exe/);
   });
 
@@ -64,13 +68,14 @@ describe("verifyPackageArchiveInventory", () => {
     expect(() => verifyPackageArchiveInventory([
       ...commonEntries,
       ...windowsHelpers,
+      windowsPublisher,
       "package/src/secret.ts",
       "package/config.local.json"
-    ], "win32")).toThrow(/Unexpected package entries/);
+    ], "win32", "x64")).toThrow(/Unexpected package entries/);
   });
 
   test("rejects duplicate archive entries", () => {
-    expect(() => verifyPackageArchiveInventory([...commonEntries, ...windowsHelpers, "package/dist/server.js"], "win32"))
+    expect(() => verifyPackageArchiveInventory([...commonEntries, ...windowsHelpers, windowsPublisher, "package/dist/server.js"], "win32", "x64"))
       .toThrow(/Duplicate package entries/);
   });
 });

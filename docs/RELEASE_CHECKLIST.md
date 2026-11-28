@@ -11,6 +11,11 @@ package from GPT Repo MCP.
   workflow changes.
 - Confirm README installation, connection, and first-use instructions still
   match the released behavior.
+- Confirm the migration guide explains final-component symlink and reparse
+  point rejection and the automatic activation behavior of `add` and `remove`.
+- Record the exact Windows OS builds and local NTFS environments that passed
+  publisher qualification. Treat those results as empirical qualification for
+  those environments only.
 - Confirm user-facing capability, security, tool, and write-workflow guides are
   current.
 - Confirm the release contains no local configuration, runtime state, generated
@@ -68,6 +73,9 @@ Review any full-audit development advisory against
   executable entries in the `npm pack --dry-run` output.
 - On Windows after the production build, run `npm run verify:package-archive` to
   inspect an actual archive and confirm the helper and runtime file inventory.
+- On each supported build host, run `npm run test:configuration-publisher` and
+  `npm run verify:package-archive`. Confirm the archive contains the host and
+  Node architecture publisher binary and no test helper.
 - Confirm the package privacy setting is intentional before publishing.
 - Install the packed archive in a temporary directory and verify the CLI,
   build output, and server health check.

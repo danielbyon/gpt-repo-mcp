@@ -1,0 +1,855 @@
+#if (defined(CONFIG_PUBLISHER_EXPECT_X64) + defined(CONFIG_PUBLISHER_EXPECT_ARM64) + \
+     defined(CONFIG_PUBLISHER_EXPECT_X86)) != 1
+#error Select exactly one publisher architecture.
+#endif
+#if defined(CONFIG_PUBLISHER_EXPECT_X64) && \
+    (!(defined(_M_X64) || defined(__x86_64__)) || defined(_M_ARM64EC))
+#error Publisher target architecture does not match x64.
+#endif
+#if defined(CONFIG_PUBLISHER_EXPECT_ARM64) && \
+    (!(defined(_M_ARM64) || defined(__aarch64__)) || defined(_M_ARM64EC))
+#error Publisher target architecture does not match arm64.
+#endif
+#if defined(CONFIG_PUBLISHER_EXPECT_X86) && !(defined(_M_IX86) || defined(__i386__))
+#error Publisher target architecture does not match x86.
+#endif
+
+#include <windows.h>
+#include <aclapi.h>
+#include <bcrypt.h>
+#include <rpc.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+struct Handle {
+  HANDLE value = INVALID_HANDLE_VALUE;
+  ~Handle() { close(); }
+  Handle() = default;
+  Handle(const Handle &) = delete;
+  Handle &operator=(const Handle &) = delete;
+  Handle(Handle &&other) noexcept : value(other.value) {
+    other.value = INVALID_HANDLE_VALUE;
+  }
+  Handle &operator=(Handle &&other) noexcept {
+    if (this != &other) {
+      close();
+      value = other.value;
+      other.value = INVALID_HANDLE_VALUE;
+    }
+    return *this;
+  }
+  void close() {
+    if (value != INVALID_HANDLE_VALUE && value != nullptr) CloseHandle(value);
+    value = INVALID_HANDLE_VALUE;
+  }
+  bool valid() const { return value != INVALID_HANDLE_VALUE && value != nullptr; }
+};
+
+struct Security {
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  PSID owner = nullptr;
+  PSID group = nullptr;
+  PACL dacl = nullptr;
+  PACL sacl = nullptr;
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  ~Security() { if (descriptor) LocalFree(descriptor); }
+  Security(const Security &) = delete;
+  Security &operator=(const Security &) = delete;
+  Security() = default;
+
+  bool read(HANDLE file, bool includeAccessSacl = false) {
+    if (descriptor) LocalFree(descriptor);
+    descriptor = nullptr;
+    owner = group = nullptr;
+    dacl = sacl = nullptr;
+    SECURITY_INFORMATION fields = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+        DACL_SECURITY_INFORMATION;
+    if (includeAccessSacl) {
+      fields |= LABEL_SECURITY_INFORMATION | ATTRIBUTE_SECURITY_INFORMATION |
+          SCOPE_SECURITY_INFORMATION | PROCESS_TRUST_LABEL_SECURITY_INFORMATION |
+          ACCESS_FILTER_SECURITY_INFORMATION;
+    }
+    if (GetSecurityInfo(file, SE_FILE_OBJECT, fields, &owner, &group, &dacl, &sacl,
+                        &descriptor) != ERROR_SUCCESS) return false;
+    DWORD revision = 0;
+    return GetSecurityDescriptorControl(descriptor, &control, &revision) != FALSE;
+  }
+};
+
+bool sameAcl(const ACL *left, const ACL *right) {
+  if (!left || !right) return left == right;
+  return left->AclSize == right->AclSize &&
+      std::memcmp(left, right, left->AclSize) == 0;
+}
+
+bool auditOnlyAce(BYTE type) {
+  return type == SYSTEM_AUDIT_ACE_TYPE || type == SYSTEM_AUDIT_OBJECT_ACE_TYPE ||
+      type == SYSTEM_AUDIT_CALLBACK_ACE_TYPE ||
+      type == SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE;
+}
+
+bool sameAccessSacl(const ACL *left, const ACL *right) {
+  DWORD leftIndex = 0;
+  DWORD rightIndex = 0;
+  for (;;) {
+    void *leftAce = nullptr;
+    void *rightAce = nullptr;
+    while (left && leftIndex < left->AceCount) {
+      if (!GetAce(left, leftIndex++, &leftAce)) return false;
+      if (!auditOnlyAce(reinterpret_cast<ACE_HEADER *>(leftAce)->AceType)) break;
+      leftAce = nullptr;
+    }
+    while (right && rightIndex < right->AceCount) {
+      if (!GetAce(right, rightIndex++, &rightAce)) return false;
+      if (!auditOnlyAce(reinterpret_cast<ACE_HEADER *>(rightAce)->AceType)) break;
+      rightAce = nullptr;
+    }
+    if (!leftAce || !rightAce) return leftAce == rightAce;
+    const auto *leftHeader = reinterpret_cast<ACE_HEADER *>(leftAce);
+    const auto *rightHeader = reinterpret_cast<ACE_HEADER *>(rightAce);
+    if (leftHeader->AceSize != rightHeader->AceSize ||
+        std::memcmp(leftAce, rightAce, leftHeader->AceSize) != 0) return false;
+  }
+}
+
+bool hasAccessSacl(const ACL *sacl) {
+  if (!sacl) return false;
+  for (DWORD index = 0; index < sacl->AceCount; ++index) {
+    void *ace = nullptr;
+    if (!GetAce(sacl, index, &ace)) return true;
+    if (!auditOnlyAce(reinterpret_cast<ACE_HEADER *>(ace)->AceType)) return true;
+  }
+  return false;
+}
+
+bool sameSecurity(const Security &left, const Security &right) {
+  if (!left.owner || !right.owner || !left.group || !right.group) return false;
+  constexpr SECURITY_DESCRIPTOR_CONTROL daclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
+      SE_OWNER_DEFAULTED | SE_GROUP_DEFAULTED | SE_DACL_PRESENT | SE_DACL_DEFAULTED |
+      SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ);
+  constexpr SECURITY_DESCRIPTOR_CONTROL saclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
+      SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED | SE_SACL_AUTO_INHERIT_REQ);
+  bool controlsMatch = (left.control & daclMask) == (right.control & daclMask);
+  if (hasAccessSacl(left.sacl) || hasAccessSacl(right.sacl))
+    controlsMatch = controlsMatch && (left.control & saclMask) == (right.control & saclMask);
+  return EqualSid(left.owner, right.owner) && EqualSid(left.group, right.group) &&
+      sameAcl(left.dacl, right.dacl) && sameAccessSacl(left.sacl, right.sacl) &&
+      controlsMatch;
+}
+
+bool presentSaclFields(const Security &security, SECURITY_INFORMATION &fields) {
+  fields = 0;
+  if (!security.sacl) return true;
+  for (DWORD index = 0; index < security.sacl->AceCount; ++index) {
+    void *ace = nullptr;
+    if (!GetAce(security.sacl, index, &ace)) return false;
+    switch (reinterpret_cast<ACE_HEADER *>(ace)->AceType) {
+      case SYSTEM_MANDATORY_LABEL_ACE_TYPE: fields |= LABEL_SECURITY_INFORMATION; break;
+      case SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE: fields |= ATTRIBUTE_SECURITY_INFORMATION; break;
+      case SYSTEM_SCOPED_POLICY_ID_ACE_TYPE: fields |= SCOPE_SECURITY_INFORMATION; break;
+      case SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE:
+        fields |= PROCESS_TRUST_LABEL_SECURITY_INFORMATION;
+        break;
+      case SYSTEM_ACCESS_FILTER_ACE_TYPE: fields |= ACCESS_FILTER_SECURITY_INFORMATION; break;
+      case SYSTEM_AUDIT_ACE_TYPE:
+      case SYSTEM_AUDIT_OBJECT_ACE_TYPE:
+      case SYSTEM_AUDIT_CALLBACK_ACE_TYPE:
+      case SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE:
+        // Audit-only ACEs are outside the publication preservation contract.
+        break;
+      // An unrecognized ACE here cannot be copied with a verified field selector.
+      default: return false;
+    }
+  }
+  return true;
+}
+
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+bool hasTestFault(const char *expected) {
+  char fault[64] = {};
+  const DWORD faultLength = GetEnvironmentVariableA("GPT_REPO_CONFIG_PUBLISHER_TEST_FAULT",
+      fault, sizeof(fault));
+  return faultLength < sizeof(fault) && std::strcmp(fault, expected) == 0;
+}
+#endif
+
+struct SecurityPrivilege {
+  Handle token;
+  TOKEN_PRIVILEGES previous{};
+  DWORD previousSize = sizeof(previous);
+  bool enabled = false;
+  ~SecurityPrivilege() {
+    if (enabled) AdjustTokenPrivileges(token.value, FALSE, &previous, 0, nullptr, nullptr);
+  }
+  bool enable() {
+    if (enabled) return true;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                          &token.value)) return false;
+    TOKEN_PRIVILEGES request{};
+    request.PrivilegeCount = 1;
+    if (!LookupPrivilegeValueW(nullptr, SE_SECURITY_NAME, &request.Privileges[0].Luid))
+      return false;
+    request.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!AdjustTokenPrivileges(token.value, FALSE, &request, previousSize,
+                               &previous, &previousSize)) return false;
+    const DWORD privilegeStatus = GetLastError();
+    if (privilegeStatus == ERROR_NOT_ALL_ASSIGNED) return false;
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    if (hasTestFault("security-privilege-unavailable")) {
+      AdjustTokenPrivileges(token.value, FALSE, &previous, 0, nullptr, nullptr);
+      return false;
+    }
+#endif
+    enabled = true;
+    return true;
+  }
+};
+
+using FileDigest = std::array<BYTE, 32>;
+
+bool digestFile(HANDLE file, FileDigest &digest) {
+  BCRYPT_ALG_HANDLE algorithm = nullptr;
+  BCRYPT_HASH_HANDLE hash = nullptr;
+  std::vector<BYTE> hashObject;
+  DWORD objectLength = 0;
+  DWORD digestLength = 0;
+  DWORD returned = 0;
+  bool success = false;
+  LARGE_INTEGER start{};
+  if (!SetFilePointerEx(file, start, nullptr, FILE_BEGIN)) return false;
+  if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0)
+    return false;
+  if (BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
+                        reinterpret_cast<PUCHAR>(&objectLength), sizeof(objectLength),
+                        &returned, 0) != 0 ||
+      BCryptGetProperty(algorithm, BCRYPT_HASH_LENGTH,
+                        reinterpret_cast<PUCHAR>(&digestLength), sizeof(digestLength),
+                        &returned, 0) != 0 || digestLength != digest.size()) {
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    return false;
+  }
+  hashObject.resize(objectLength);
+  if (BCryptCreateHash(algorithm, &hash, hashObject.data(), objectLength,
+                       nullptr, 0, 0) != 0) {
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    return false;
+  }
+  BYTE buffer[65536];
+  success = true;
+  for (;;) {
+    DWORD received = 0;
+    if (!ReadFile(file, buffer, sizeof(buffer), &received, nullptr)) {
+      success = false;
+      break;
+    }
+    if (received == 0) break;
+    if (BCryptHashData(hash, buffer, received, 0) != 0) {
+      success = false;
+      break;
+    }
+  }
+  if (success && BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) != 0)
+    success = false;
+  BCryptDestroyHash(hash);
+  BCryptCloseAlgorithmProvider(algorithm, 0);
+  return success;
+}
+
+// Inherit-only ACEs carry the target parent's file inheritance into staging.
+// They do not grant access to the staging directory itself.
+struct PrivateSecurity {
+  std::vector<BYTE> tokenUser;
+  std::vector<BYTE> ownerAclBytes;
+  std::vector<BYTE> directoryAclBytes;
+  SECURITY_DESCRIPTOR directoryDescriptor{};
+  SECURITY_DESCRIPTOR newFileDescriptor{};
+  SECURITY_ATTRIBUTES directoryAttributes{};
+  SECURITY_ATTRIBUTES newFileAttributes{};
+
+  bool configure(SECURITY_DESCRIPTOR &descriptor, PACL acl, bool protectedDacl) {
+    auto *user = reinterpret_cast<TOKEN_USER *>(tokenUser.data());
+    if (!InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorOwner(&descriptor, user->User.Sid, FALSE) ||
+        !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE)) return false;
+    return !protectedDacl || SetSecurityDescriptorControl(&descriptor,
+        SE_DACL_PROTECTED, SE_DACL_PROTECTED) != FALSE;
+  }
+
+  bool initialize(PACL parentDacl) {
+    Handle token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return false;
+    DWORD size = 0;
+    GetTokenInformation(token.value, TokenUser, nullptr, 0, &size);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) return false;
+    tokenUser.resize(size);
+    if (!GetTokenInformation(token.value, TokenUser, tokenUser.data(), size, &size)) return false;
+    auto *user = reinterpret_cast<TOKEN_USER *>(tokenUser.data());
+    const size_t ownerSize = sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) +
+                             GetLengthSid(user->User.Sid);
+    size_t directorySize = ownerSize;
+    if (parentDacl) {
+      for (DWORD index = 0; index < parentDacl->AceCount; ++index) {
+        void *ace = nullptr;
+        if (!GetAce(parentDacl, index, &ace)) return false;
+        const auto *header = reinterpret_cast<ACE_HEADER *>(ace);
+        if (header->AceFlags & OBJECT_INHERIT_ACE) directorySize += header->AceSize;
+      }
+    }
+    if (directorySize > MAXWORD) return false;
+    ownerAclBytes.resize(ownerSize);
+    directoryAclBytes.resize(directorySize);
+    auto *ownerAcl = reinterpret_cast<PACL>(ownerAclBytes.data());
+    auto *directoryAcl = reinterpret_cast<PACL>(directoryAclBytes.data());
+    if (!InitializeAcl(ownerAcl, static_cast<DWORD>(ownerSize), ACL_REVISION_DS) ||
+        !AddAccessAllowedAce(ownerAcl, ACL_REVISION_DS, FILE_ALL_ACCESS, user->User.Sid) ||
+        !InitializeAcl(directoryAcl, static_cast<DWORD>(directorySize), ACL_REVISION_DS) ||
+        !AddAccessAllowedAce(directoryAcl, ACL_REVISION_DS, FILE_ALL_ACCESS,
+                             user->User.Sid)) return false;
+    if (parentDacl) {
+      for (DWORD index = 0; index < parentDacl->AceCount; ++index) {
+        void *ace = nullptr;
+        if (!GetAce(parentDacl, index, &ace)) return false;
+        const auto *header = reinterpret_cast<ACE_HEADER *>(ace);
+        if (!(header->AceFlags & OBJECT_INHERIT_ACE)) continue;
+        std::vector<BYTE> copied(header->AceSize);
+        std::memcpy(copied.data(), ace, copied.size());
+        auto *copyHeader = reinterpret_cast<ACE_HEADER *>(copied.data());
+        // Keep NO_PROPAGATE so it applies to the staged file, one generation down.
+        copyHeader->AceFlags = static_cast<BYTE>(
+            (copyHeader->AceFlags | INHERIT_ONLY_ACE) & ~INHERITED_ACE);
+        if (!AddAce(directoryAcl, ACL_REVISION_DS, MAXDWORD,
+                    copied.data(), static_cast<DWORD>(copied.size()))) return false;
+      }
+    }
+    if (!configure(directoryDescriptor, directoryAcl, true) ||
+        !configure(newFileDescriptor, ownerAcl, true)) return false;
+    directoryAttributes = {sizeof(SECURITY_ATTRIBUTES), &directoryDescriptor, FALSE};
+    newFileAttributes = {sizeof(SECURITY_ATTRIBUTES), &newFileDescriptor, FALSE};
+    return true;
+  }
+
+  bool verify(HANDLE file, bool directory, bool newFile = false) const {
+    Security actual;
+    if (!actual.read(file) || !actual.owner || !EqualSid(actual.owner,
+          reinterpret_cast<const TOKEN_USER *>(tokenUser.data())->User.Sid) ||
+        !actual.dacl) return false;
+    if (!directory && !newFile) return !(actual.control & SE_DACL_PROTECTED);
+    const auto *expected = reinterpret_cast<const ACL *>(
+        directory ? directoryAclBytes.data() : ownerAclBytes.data());
+    return (actual.control & SE_DACL_PROTECTED) && sameAcl(actual.dacl, expected);
+  }
+
+  bool protectStage(HANDLE file) const {
+    const auto *user = reinterpret_cast<const TOKEN_USER *>(tokenUser.data());
+    const auto *ownerAcl = reinterpret_cast<const ACL *>(ownerAclBytes.data());
+    return SetSecurityInfo(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION |
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        user->User.Sid, nullptr, const_cast<PACL>(ownerAcl), nullptr) == ERROR_SUCCESS &&
+        verify(file, false, true);
+  }
+};
+
+bool markStageForDeletion(HANDLE file) {
+  FILE_DISPOSITION_INFO disposition{TRUE};
+  return SetFileInformationByHandle(file, FileDispositionInfo, &disposition,
+                                    sizeof(disposition)) != FALSE;
+}
+
+struct StageCleanup {
+  bool removed;
+  bool ownerOnly;
+};
+
+StageCleanup cleanupStage(Handle &stage, Handle &stageDirectoryHandle,
+                          const std::wstring &stagePath,
+                          const std::wstring &stageDirectory,
+                          const PrivateSecurity &security) {
+  bool ownerOnly = false;
+  bool fileRemoved = false;
+  if (stage.valid()) {
+    ownerOnly = security.protectStage(stage.value);
+    fileRemoved = markStageForDeletion(stage.value);
+    stage.close();
+  }
+  if (!fileRemoved) fileRemoved = DeleteFileW(stagePath.c_str()) != FALSE;
+  stageDirectoryHandle.close();
+  const bool directoryRemoved = RemoveDirectoryW(stageDirectory.c_str()) != FALSE;
+  return {fileRemoved && directoryRemoved, ownerOnly};
+}
+
+bool fileId(HANDLE file, FILE_ID_INFO &id) {
+  return GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id)) != FALSE;
+}
+
+bool sameId(const FILE_ID_INFO &left, const FILE_ID_INFO &right) {
+  return left.VolumeSerialNumber == right.VolumeSerialNumber &&
+      std::memcmp(&left.FileId, &right.FileId, sizeof(left.FileId)) == 0;
+}
+
+bool eligiblePath(const std::wstring &path, std::wstring &parent, std::wstring &name) {
+  if (path.size() < 4 || (!(path[0] >= L'A' && path[0] <= L'Z') &&
+                          !(path[0] >= L'a' && path[0] <= L'z'))) return false;
+  if (path[1] != L':' || path[2] != L'\\') return false;
+  const size_t last = path.find_last_of(L'\\');
+  if (last == std::wstring::npos || last == path.size() - 1) return false;
+  for (size_t start = 3; start < path.size();) {
+    const size_t end = path.find(L'\\', start);
+    const auto component = path.substr(start, end == std::wstring::npos ? end : end - start);
+    if (component.empty() || component == L"." || component == L".." ||
+        component.back() == L'.' || component.back() == L' ' ||
+        component.find(L':') != std::wstring::npos ||
+        component.find(L'/') != std::wstring::npos) return false;
+    if (end == std::wstring::npos) break;
+    start = end + 1;
+  }
+  parent = path.substr(0, last == 2 ? 3 : last);
+  name = path.substr(last + 1);
+  return true;
+}
+
+std::wstring childPath(const std::wstring &directory, const std::wstring &name) {
+  return directory + (directory.back() == L'\\' ? L"" : L"\\") + name;
+}
+
+bool canonicalDirectory(HANDLE directory, std::wstring &canonical) {
+  const DWORD size = GetFinalPathNameByHandleW(directory, nullptr, 0,
+                                              FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (!size) return false;
+  std::vector<wchar_t> buffer(static_cast<size_t>(size) + 1);
+  const DWORD actual = GetFinalPathNameByHandleW(directory, buffer.data(),
+      static_cast<DWORD>(buffer.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (!actual || actual >= buffer.size()) return false;
+  canonical.assign(buffer.data(), actual);
+  return canonical.size() >= 7 && canonical.compare(0, 4, L"\\\\?\\") == 0 &&
+      canonical[5] == L':' && canonical[6] == L'\\';
+}
+
+bool localNtfs(HANDLE directory, const std::wstring &canonical) {
+  const std::wstring root = canonical.substr(4, 3);
+  if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) return false;
+  wchar_t fileSystem[MAX_PATH] = {};
+  return GetVolumeInformationByHandleW(directory, nullptr, 0, nullptr, nullptr,
+      nullptr, fileSystem, MAX_PATH) && _wcsicmp(fileSystem, L"NTFS") == 0;
+}
+
+bool validDirectory(HANDLE directory, bool rejectReparse, std::wstring &canonical) {
+  FILE_ATTRIBUTE_TAG_INFO info{};
+  return GetFileInformationByHandleEx(directory, FileAttributeTagInfo, &info,
+      sizeof(info)) && (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+      (!rejectReparse || !(info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) &&
+      canonicalDirectory(directory, canonical) && localNtfs(directory, canonical);
+}
+
+// Validation checks the nearest existing ancestor. Publication creates only
+// missing descendants after confirming that ancestor is on local NTFS.
+bool prepareParent(const std::wstring &path, bool createMissing, Handle &parent,
+                   std::wstring &canonical, bool &parentExists) {
+  std::wstring cursor = path;
+  std::vector<std::wstring> missing;
+  Handle existing;
+  for (;;) {
+    existing.value = CreateFileW(cursor.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (existing.valid()) {
+      if (!validDirectory(existing.value, false, canonical)) return false;
+      break;
+    }
+    const DWORD error = GetLastError();
+    if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return false;
+    const size_t slash = cursor.find_last_of(L'\\');
+    if (slash == std::wstring::npos || slash < 2 || slash + 1 == cursor.size())
+      return false;
+    missing.push_back(cursor.substr(slash + 1));
+    cursor = cursor.substr(0, slash == 2 ? 3 : slash);
+  }
+  parentExists = missing.empty();
+  if (!createMissing) {
+    parent = std::move(existing);
+    return true;
+  }
+  for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+    const std::wstring next = childPath(canonical, *it);
+    if (!CreateDirectoryW(next.c_str(), nullptr)) return false;
+    Handle created;
+    created.value = CreateFileW(next.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (!created.valid() || !validDirectory(created.value, true, canonical)) return false;
+    existing = std::move(created);
+  }
+  parentExists = true;
+  parent = std::move(existing);
+  return true;
+}
+
+bool regularNonReparse(HANDLE file) {
+  FILE_ATTRIBUTE_TAG_INFO info{};
+  return GetFileInformationByHandleEx(file, FileAttributeTagInfo, &info, sizeof(info)) &&
+      !(info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                               FILE_ATTRIBUTE_READONLY));
+}
+
+Handle openTarget(const std::wstring &path, bool needsSecurityPrivilege) {
+  Handle file;
+  file.value = CreateFileW(path.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA |
+      (needsSecurityPrivilege ? ACCESS_SYSTEM_SECURITY : 0),
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  return file;
+}
+
+Handle openOriginal(const std::wstring &path, bool needsSecurityPrivilege) {
+  Handle file;
+  file.value = CreateFileW(path.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA |
+      (needsSecurityPrivilege ? ACCESS_SYSTEM_SECURITY : 0),
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  return file;
+}
+
+// Copy the access controls before the rename and verify the staged descriptor.
+bool applyExistingSecurity(HANDLE stage, const Security &original,
+                           SECURITY_INFORMATION saclFields,
+                           bool preserveSaclInheritance) {
+  if (SetSecurityInfo(stage, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION |
+      GROUP_SECURITY_INFORMATION, original.owner, original.group, nullptr, nullptr) !=
+      ERROR_SUCCESS) return false;
+  SECURITY_INFORMATION fields = DACL_SECURITY_INFORMATION;
+  fields |= (original.control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION
+                                                   : UNPROTECTED_DACL_SECURITY_INFORMATION;
+  if (saclFields) {
+    fields |= saclFields;
+    if (preserveSaclInheritance) {
+      fields |= (original.control & SE_SACL_PROTECTED) ? PROTECTED_SACL_SECURITY_INFORMATION
+                                                       : UNPROTECTED_SACL_SECURITY_INFORMATION;
+    }
+  }
+  return SetSecurityInfo(stage, SE_FILE_OBJECT, fields, nullptr, nullptr,
+                         original.dacl, original.sacl) == ERROR_SUCCESS;
+}
+
+std::wstring uniqueStageName() {
+  UUID uuid{};
+  const RPC_STATUS status = UuidCreate(&uuid);
+  if (status != RPC_S_OK && status != RPC_S_UUID_LOCAL_ONLY) return L"";
+  RPC_WSTR text = nullptr;
+  if (UuidToStringW(&uuid, &text) != RPC_S_OK) return L"";
+  std::wstring name = L".config-publisher-";
+  name += reinterpret_cast<wchar_t *>(text);
+  RpcStringFreeW(&text);
+  return name;
+}
+
+enum class Outcome { ready, published, cleanupWarning, notPublished, indeterminate };
+struct Result { Outcome outcome; const char *reason; };
+
+std::string escapeJson(const char *value) {
+  std::string escaped;
+  for (const unsigned char character : std::string(value ? value : "")) {
+    switch (character) {
+      case '"': escaped += "\\\""; break;
+      case '\\': escaped += "\\\\"; break;
+      case '\b': escaped += "\\b"; break;
+      case '\f': escaped += "\\f"; break;
+      case '\n': escaped += "\\n"; break;
+      case '\r': escaped += "\\r"; break;
+      case '\t': escaped += "\\t"; break;
+      default:
+        if (character < 0x20) {
+          char control[7]{};
+          std::snprintf(control, sizeof(control), "\\u%04x", character);
+          escaped += control;
+        } else {
+          escaped += static_cast<char>(character);
+        }
+        break;
+    }
+  }
+  return escaped;
+}
+
+int emit(const Result &result) {
+  switch (result.outcome) {
+    case Outcome::ready:
+      std::puts("{\"outcome\":\"ready\"}");
+      return 0;
+    case Outcome::published:
+      std::puts("{\"outcome\":\"published\"}");
+      return 0;
+    case Outcome::cleanupWarning:
+      std::printf("{\"outcome\":\"published-cleanup-warning\",\"reason\":\"%s\"}\n",
+                  escapeJson(result.reason).c_str());
+      return 0;
+    case Outcome::notPublished:
+      std::printf("{\"outcome\":\"not-published\",\"reason\":\"%s\"}\n",
+                  escapeJson(result.reason).c_str());
+      return 2;
+    case Outcome::indeterminate:
+      std::printf("{\"outcome\":\"indeterminate\",\"reason\":\"%s\"}\n",
+                  escapeJson(result.reason).c_str());
+      return 3;
+  }
+  return 3;
+}
+
+Result publish(const std::wstring &inputPath, bool validateOnly) {
+  std::wstring parentPath, name;
+  if (!eligiblePath(inputPath, parentPath, name))
+    return {Outcome::notPublished, "Expected an absolute local drive path without aliases"};
+
+  Handle parent;
+  std::wstring parentCanonical;
+  bool parentExists = false;
+  if (!prepareParent(parentPath, !validateOnly, parent, parentCanonical, parentExists))
+    return {Outcome::notPublished, "Parent directory is unavailable or is not on local NTFS"};
+  if (validateOnly && !parentExists) return {Outcome::ready, ""};
+  const std::wstring targetPath = childPath(parentCanonical, name);
+
+  Handle original = openOriginal(targetPath, false);
+  const bool existed = original.valid();
+  if (!existed && GetLastError() != ERROR_FILE_NOT_FOUND)
+    return {Outcome::notPublished, "Cannot inspect the existing target"};
+  SecurityPrivilege privilege;
+  bool securityQueryNeedsPrivilege = false;
+  if (existed) {
+    if (!regularNonReparse(original.value))
+      return {Outcome::notPublished, "Existing target is not a writable regular file"};
+  }
+  Security originalSecurity;
+  FILE_ID_INFO originalId{};
+  bool securityReadable = !existed || originalSecurity.read(original.value, true);
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  const bool forceSecurityReadRetry = hasTestFault("security-read-retry") ||
+      hasTestFault("security-privilege-unavailable");
+  if (existed && forceSecurityReadRetry)
+    securityReadable = false;
+#endif
+  if (!securityReadable) {
+    if (!privilege.enable())
+      return {Outcome::notPublished, "Cannot inspect existing access-control policy fields"};
+    securityQueryNeedsPrivilege = true;
+    original.close();
+    original = openOriginal(targetPath, true);
+    if (!original.valid() || !regularNonReparse(original.value) ||
+        !originalSecurity.read(original.value, true))
+      return {Outcome::notPublished, "Existing access-control policy fields could not be inspected"};
+  }
+  if (existed && !fileId(original.value, originalId))
+    return {Outcome::notPublished, "Existing target is unsupported or inaccessible"};
+  SECURITY_INFORMATION saclFields = 0;
+  if (existed && !presentSaclFields(originalSecurity, saclFields))
+    return {Outcome::notPublished, "Existing access-control ACEs could not be inspected"};
+  const bool preserveSaclInheritance = existed && saclFields &&
+      (originalSecurity.control & SE_SACL_PROTECTED);
+  // Field-specific reads normally use READ_CONTROL; protected SACLs and selected policy updates need this privilege.
+  const bool needsSecurityPrivilege = securityQueryNeedsPrivilege ||
+      (existed && (saclFields & (SCOPE_SECURITY_INFORMATION |
+          PROCESS_TRUST_LABEL_SECURITY_INFORMATION | ACCESS_FILTER_SECURITY_INFORMATION)) != 0) ||
+      preserveSaclInheritance;
+  if (needsSecurityPrivilege && !privilege.enable())
+    return {Outcome::notPublished, "Existing access-control policy needs an unavailable security privilege"};
+  FileDigest originalDigest{};
+  if (existed && !validateOnly && !digestFile(original.value, originalDigest))
+    return {Outcome::notPublished, "Cannot snapshot the existing configuration contents"};
+  if (validateOnly)
+    return {Outcome::ready, ""};
+
+  Security parentSecurity;
+  if (!parentSecurity.read(parent.value))
+    return {Outcome::notPublished, "Cannot inspect target parent access controls"};
+  PrivateSecurity privateSecurity;
+  if (!privateSecurity.initialize(parentSecurity.dacl))
+    return {Outcome::notPublished, "Cannot construct private staging security"};
+  const std::wstring stageName = uniqueStageName();
+  if (stageName.empty())
+    return {Outcome::notPublished, "Cannot choose a staging name"};
+  const std::wstring stageDirectory = childPath(parentCanonical, stageName);
+  if (!CreateDirectoryW(stageDirectory.c_str(), &privateSecurity.directoryAttributes))
+    return {Outcome::notPublished, "Cannot create private staging directory"};
+  Handle stageDir;
+  stageDir.value = CreateFileW(stageDirectory.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  FILE_ATTRIBUTE_TAG_INFO stageDirInfo{};
+  if (!stageDir.valid() || !GetFileInformationByHandleEx(stageDir.value,
+      FileAttributeTagInfo, &stageDirInfo, sizeof(stageDirInfo)) ||
+      !(stageDirInfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+      (stageDirInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+      !privateSecurity.verify(stageDir.value, true)) {
+    stageDir.close();
+    RemoveDirectoryW(stageDirectory.c_str());
+    return {Outcome::notPublished, "Cannot verify private staging directory"};
+  }
+
+  const std::wstring stagePath = childPath(stageDirectory, L"config");
+  Handle stage;
+  stage.value = CreateFileW(stagePath.c_str(), FILE_WRITE_DATA | FILE_READ_ATTRIBUTES |
+      READ_CONTROL | WRITE_DAC | WRITE_OWNER | DELETE |
+      (needsSecurityPrivilege ? ACCESS_SYSTEM_SECURITY : 0),
+      FILE_SHARE_READ | FILE_SHARE_DELETE,
+      &privateSecurity.newFileAttributes,
+      CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (!stage.valid() || !regularNonReparse(stage.value) ||
+      !privateSecurity.verify(stage.value, false, true)) {
+    cleanupStage(stage, stageDir, stagePath, stageDirectory, privateSecurity);
+    return {Outcome::notPublished, "Cannot create and verify private staging file"};
+  }
+  FILE_ID_INFO stageId{};
+  bool prepared = fileId(stage.value, stageId);
+  BYTE buffer[65536];
+  HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+  while (prepared) {
+    DWORD received = 0;
+    if (!ReadFile(input, buffer, sizeof(buffer), &received, nullptr)) { prepared = false; break; }
+    if (received == 0) break;
+    DWORD written = 0;
+    if (!WriteFile(stage.value, buffer, received, &written, nullptr) || written != received) {
+      prepared = false;
+      break;
+    }
+  }
+  if (prepared) prepared = FlushFileBuffers(stage.value) != FALSE;
+  if (prepared && existed)
+    prepared = applyExistingSecurity(stage.value, originalSecurity, saclFields,
+                                     preserveSaclInheritance);
+  Security stageSecurity;
+  if (prepared) prepared = stageSecurity.read(stage.value, existed) &&
+      (existed ? sameSecurity(originalSecurity, stageSecurity)
+               : privateSecurity.verify(stage.value, false, true));
+
+  // Recheck that staging is still protected immediately before publication.
+  if (prepared) {
+    prepared = privateSecurity.verify(stageDir.value, true);
+  }
+  if (!prepared) {
+    const StageCleanup cleanup = cleanupStage(stage, stageDir, stagePath,
+                                               stageDirectory, privateSecurity);
+    if (cleanup.removed)
+      return {Outcome::notPublished, "Staging verification failed before publication"};
+    return {Outcome::notPublished, cleanup.ownerOnly
+        ? "Staging verification failed; cleanup was incomplete and retained data remains owner-only"
+        : "Staging verification failed; cleanup was incomplete and retained data protection could not be verified"};
+  }
+
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  char fault[64] = {};
+  const DWORD faultLength = GetEnvironmentVariableA("GPT_REPO_CONFIG_PUBLISHER_TEST_FAULT",
+      fault, sizeof(fault));
+  if (faultLength >= sizeof(fault)) fault[0] = '\0';
+  if (std::strcmp(fault, "json-escape-before-publish") == 0) {
+    cleanupStage(stage, stageDir, stagePath, stageDirectory, privateSecurity);
+    return {Outcome::notPublished, "Injected \"quoted\" path \\ failure\nmessage"};
+  }
+  if (std::strcmp(fault, "leave-private-stage-before-publish") == 0) {
+    if (!privateSecurity.protectStage(stage.value))
+      return {Outcome::notPublished, "Injected prepublication failure; retained staging data protection could not be verified"};
+    stage.close();
+    stageDir.close();
+    return {Outcome::notPublished, "Injected prepublication failure; retained staging data is owner-only"};
+  }
+  if (std::strcmp(fault, "fail-before-publish") == 0) {
+    cleanupStage(stage, stageDir, stagePath, stageDirectory, privateSecurity);
+    return {Outcome::notPublished, "Injected prepublication failure"};
+  }
+  if (std::strcmp(fault, "stall-before-publish") == 0) Sleep(5000);
+  if (std::strcmp(fault, "terminate-before-publish") == 0) ExitProcess(86);
+#endif
+
+  // One NTFS rename replaces the directory entry while the old handle stays open.
+  // It does not provide a compare-and-swap on the target or power-loss durability.
+  const size_t bytes = offsetof(FILE_RENAME_INFO, FileName) +
+      (targetPath.size() + 1) * sizeof(wchar_t);
+  std::vector<BYTE> renameBytes(bytes);
+  auto *rename = reinterpret_cast<FILE_RENAME_INFO *>(renameBytes.data());
+  rename->Flags = 0x00000001 | 0x00000002; // Replace existing; keep old handles valid.
+  rename->RootDirectory = nullptr;
+  rename->FileNameLength = static_cast<DWORD>(targetPath.size() * sizeof(wchar_t));
+  std::memcpy(rename->FileName, targetPath.c_str(),
+              (targetPath.size() + 1) * sizeof(wchar_t));
+  const bool renameReportedSuccess = SetFileInformationByHandle(stage.value,
+      FileRenameInfoEx, rename, static_cast<DWORD>(renameBytes.size())) != FALSE;
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (std::strcmp(fault, "terminate-after-publish") == 0) ExitProcess(86);
+#endif
+
+  Handle final = openTarget(targetPath, needsSecurityPrivilege);
+  const bool finalMissing = !final.valid() && GetLastError() == ERROR_FILE_NOT_FOUND;
+  FILE_ID_INFO finalId{};
+  const bool finalIsStage = final.valid() && regularNonReparse(final.value) &&
+      fileId(final.value, finalId) &&
+      sameId(finalId, stageId);
+  if (finalIsStage) {
+    Security finalSecurity;
+    const bool securityPreserved = existed
+        ? (finalSecurity.read(final.value, true) && sameSecurity(originalSecurity, finalSecurity))
+        : privateSecurity.verify(final.value, false, true);
+    if (!securityPreserved)
+      return {Outcome::indeterminate, "Published target security could not be verified"};
+    final.close();
+    stage.close();
+    stageDir.close();
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    if (std::strcmp(fault, "output-overflow-after-publish") == 0) {
+      char overflow[16 * 1024];
+      std::memset(overflow, 'x', sizeof(overflow));
+      for (int index = 0; index < 64; ++index) {
+        if (std::fwrite(overflow, 1, sizeof(overflow), stdout) != sizeof(overflow)) break;
+      }
+      std::fflush(stdout);
+    }
+    if (std::strcmp(fault, "cleanup-warning") == 0)
+      return {Outcome::cleanupWarning, "Injected staging cleanup failure after publication"};
+#endif
+    if (!RemoveDirectoryW(stageDirectory.c_str()))
+      return {Outcome::cleanupWarning, "Published, but private staging directory cleanup failed"};
+    return {Outcome::published, ""};
+  }
+  if (!renameReportedSuccess) {
+    Handle remaining = openTarget(stagePath, needsSecurityPrivilege);
+    FILE_ID_INFO remainingId{};
+    const bool stageStillThere = remaining.valid() && fileId(remaining.value, remainingId) &&
+        sameId(remainingId, stageId);
+    Security failedTargetSecurity;
+    FileDigest failedTargetDigest{};
+    const bool originalStillThere = existed
+        ? (final.valid() && regularNonReparse(final.value) &&
+           fileId(final.value, finalId) && sameId(finalId, originalId) &&
+           failedTargetSecurity.read(final.value, true) &&
+           sameSecurity(originalSecurity, failedTargetSecurity) &&
+           digestFile(final.value, failedTargetDigest) &&
+           std::memcmp(originalDigest.data(), failedTargetDigest.data(), originalDigest.size()) == 0)
+        : finalMissing;
+    if (stageStillThere && originalStillThere) {
+      remaining.close();
+      final.close();
+      const StageCleanup cleanup = cleanupStage(stage, stageDir, stagePath,
+                                                 stageDirectory, privateSecurity);
+      if (cleanup.removed)
+        return {Outcome::notPublished, "The NTFS rename did not publish the staging file"};
+      return {Outcome::notPublished, cleanup.ownerOnly
+          ? "The NTFS rename did not publish; cleanup was incomplete and retained data remains owner-only"
+          : "The NTFS rename did not publish; cleanup was incomplete and retained data protection could not be verified"};
+    }
+  }
+  return {Outcome::indeterminate,
+      "Cannot prove the final target after the NTFS rename attempt; private staging was retained"};
+}
+
+} // namespace
+
+int wmain(int argc, wchar_t **argv) {
+  if (argc != 3 || (std::wcscmp(argv[1], L"--validate") != 0 &&
+                    std::wcscmp(argv[1], L"--publish") != 0))
+    return emit({Outcome::notPublished, "Expected --validate or --publish and one absolute path"});
+  return emit(publish(argv[2], std::wcscmp(argv[1], L"--validate") == 0));
+}

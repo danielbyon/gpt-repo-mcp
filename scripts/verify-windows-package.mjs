@@ -22,10 +22,15 @@ const WINDOWS_HELPER_ENTRY = "package/dist/windows-process-host.exe";
 const WINDOWS_ADMIN_HELPER_ENTRY = "package/dist/windows-configuration-admin-host.exe";
 const projectRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
 
-export function verifyPackageArchiveInventory(entries, platform = process.platform) {
+export function configurationPublisherEntry(platform = process.platform, architecture = process.arch) {
+  const extension = platform === "win32" ? ".exe" : "";
+  return `package/dist/configuration-publisher/config-publisher-${platform}-${architecture}${extension}`;
+}
+
+export function verifyPackageArchiveInventory(entries, platform = process.platform, architecture = process.arch) {
   const expected = [...COMMON_ENTRIES, ...(platform === "win32"
     ? [WINDOWS_HELPER_ENTRY, WINDOWS_ADMIN_HELPER_ENTRY]
-    : [])].sort();
+    : []), configurationPublisherEntry(platform, architecture)].sort();
   const expectedSet = new Set(expected);
   const actual = [...entries].sort();
   const seen = new Set();
@@ -107,6 +112,21 @@ async function verifyPackageArchive() {
     verifyPackageArchiveInventory(entries.map(({ path }) => path));
 
     const helperDigests = [];
+    const publisherEntry = configurationPublisherEntry();
+    const publisherPath = publisherEntry.slice("package/".length);
+    const publisherName = publisherPath.slice("dist/configuration-publisher/".length);
+    const publisherBuild = await readFile(join(projectRoot, publisherPath));
+    const publisherPacked = entries.find(({ path }) => path === publisherEntry)?.contents;
+    if (!publisherPacked || publisherPacked.byteLength === 0 || publisherBuild.byteLength === 0) {
+      throw new Error("The native configuration publisher is missing or empty in the build or npm archive.");
+    }
+    const publisherBuildSha256 = sha256(publisherBuild);
+    const publisherPackedSha256 = sha256(publisherPacked);
+    if (publisherPackedSha256 !== publisherBuildSha256) {
+      throw new Error(`Packaged configuration publisher hash mismatch: built=${publisherBuildSha256}, packed=${publisherPackedSha256}.`);
+    }
+    helperDigests.push(`${publisherName}: SHA-256 ${publisherPackedSha256}`);
+
     if (process.platform === "win32") {
       for (const [entry, filename, label] of [
         [WINDOWS_HELPER_ENTRY, "windows-process-host.exe", "Windows process host"],

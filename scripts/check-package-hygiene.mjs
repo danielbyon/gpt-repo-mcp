@@ -544,6 +544,7 @@ async function assertPackageRootIsRealDirectory(root, lstatPath) {
 export async function checkPackageHygiene({
   root = process.cwd(),
   platform = process.platform,
+  architecture = process.arch,
   lstatPath = lstat,
   readFilePath = readFile,
   readDirectory = readdir,
@@ -569,10 +570,16 @@ export async function checkPackageHygiene({
     encoding: "utf8",
     flag: PACKAGE_READ_FLAGS
   }));
+  const includesPublisherDirectory = manifest.files?.includes("dist/configuration-publisher");
   const preflightBlockers = await preflightPackagePaths(root, manifest.files, {
     lstatPath,
     readDirectory,
-    additionalPaths: declaredEntryPoints(manifest),
+    additionalPaths: [
+      ...declaredEntryPoints(manifest),
+      ...(includesPublisherDirectory
+        ? [`dist/configuration-publisher/config-publisher-${platform}-${architecture}${platform === "win32" ? ".exe" : ""}`]
+        : [])
+    ],
     platform
   });
   if (preflightBlockers.length > 0) {

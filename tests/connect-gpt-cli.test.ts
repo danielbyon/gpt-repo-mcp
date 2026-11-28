@@ -1,12 +1,239 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { runCli } from "./helpers/connect-gpt-cli.js";
+import { runConnectGptCli } from "../src/cli/connect-gpt.js";
+import { ConfigurationAdminIpcError } from "../src/runtime/configuration-admin-error.js";
+import { ConfigurationAdminTargetError } from "../src/runtime/configuration-admin-client.js";
 
 describe("connect-gpt config CLI", () => {
+  test("add and remove preserve unrelated registrations and configuration settings", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-preserve-"));
+    const configPath = join(sandbox, "config.json");
+    const existingRoot = join(sandbox, "existing-repo");
+    const addedRoot = join(sandbox, "added-repo");
+    await mkdir(join(existingRoot, ".git"), { recursive: true });
+    await mkdir(join(addedRoot, ".git"), { recursive: true });
+    const settings = {
+      repos: [{ repo_id: "keep", display_name: "Keep", root: existingRoot, writes: { enabled: false }, operations: { enabled: false } }],
+      limits: {},
+      code_intelligence: {
+        provider: "codebase_memory",
+        executable: "/usr/bin/codex",
+        query_timeout_ms: 1234,
+        index_timeout_ms: 5678
+      }
+    };
+    await writeFile(configPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
+
+    const added = await runCli(["add", addedRoot, "--id", "added", "--mode", "read", "--config", configPath], sandbox);
+    expect(added.code).toBe(0);
+    const afterAdd = JSON.parse(await readFile(configPath, "utf8")) as typeof settings & { repos: Array<{ repo_id: string }> };
+    expect(afterAdd.code_intelligence).toEqual(settings.code_intelligence);
+    expect(afterAdd.repos.map(({ repo_id }) => repo_id)).toEqual(["keep", "added"]);
+    if (process.platform !== "win32") expect((await stat(configPath)).mode & 0o777).toBe(0o600);
+
+    const removed = await runCli(["remove", "added", "--config", configPath], sandbox);
+    expect(removed.code).toBe(0);
+    const afterRemove = JSON.parse(await readFile(configPath, "utf8")) as typeof settings & { repos: Array<{ repo_id: string }> };
+    expect(afterRemove.code_intelligence).toEqual(settings.code_intelligence);
+    expect(afterRemove.repos.map(({ repo_id }) => repo_id)).toEqual(["keep"]);
+    if (process.platform !== "win32") expect((await stat(configPath)).mode & 0o777).toBe(0o600);
+  });
+
+  test("prints the resolved config path with spaces when activation has no matching endpoint", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-space-"));
+    const configPath = join(sandbox, "settings with spaces.json");
+    const repoRoot = join(sandbox, "repo");
+    await mkdir(join(repoRoot, ".git"), { recursive: true });
+
+    const result = await runCli(["add", repoRoot, "--config", configPath], sandbox);
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(`saved to ${configPath}`);
+    expect(result.stdout).toContain(`--config ${JSON.stringify(configPath)}`);
+    expect(result.stdout).toContain("restart it with this configuration path");
+  });
+
+  test("persists once before activation and reports the server-acknowledged identity", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-activate-"));
+    const repoRoot = join(sandbox, "repo");
+    await mkdir(join(repoRoot, ".git"), { recursive: true });
+    const calls: string[] = [];
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const fingerprint = "d".repeat(64);
+    const code = await runConnectGptCli(["add", repoRoot, "--id", "added", "--instance", "42", "--config", "configs/custom config.json"], {
+      cwd: sandbox,
+      env: {},
+      stdout: (line) => stdout.push(line),
+      stderr: (line) => stderr.push(line),
+      configurationPublisher: async () => {
+        calls.push("publish");
+        return { outcome: "published" };
+      },
+      configurationAdminReload: async (options) => {
+        calls.push("activate");
+        expect(options).toEqual({
+          selectedSourceIdentity: { status: "available", platform: process.platform === "win32" ? "win32" : "posix", path: join(sandbox, "configs/custom config.json") },
+          instancePid: 42
+        });
+        return acceptedReload(42, fingerprint, 7);
+      }
+    });
+
+    expect(code).toBe(0);
+    expect(calls).toEqual(["publish", "activate"]);
+    expect(stdout.join("\n")).toContain(`server PID 42: generation=7, fingerprint=${fingerprint}`);
+    expect(stderr).toEqual([]);
+  });
+
+  test("continues activation after confirmed publication with a cleanup warning", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-cleanup-warning-"));
+    const repoRoot = join(sandbox, "repo");
+    await mkdir(join(repoRoot, ".git"), { recursive: true });
+    const calls: string[] = [];
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const configPath = join(sandbox, "config.json");
+    const fingerprint = "f".repeat(64);
+    const code = await runConnectGptCli(["add", repoRoot, "--id", "added", "--instance", "42", "--config", configPath], {
+      cwd: sandbox,
+      env: {},
+      stdout: (line) => stdout.push(line),
+      stderr: (line) => stderr.push(line),
+      configurationPublisher: async () => {
+        calls.push("publish");
+        return { outcome: "published-cleanup-warning", reason: "staging cleanup incomplete" };
+      },
+      configurationAdminReload: async () => {
+        calls.push("activate");
+        return acceptedReload(42, fingerprint, 9);
+      }
+    });
+
+    expect(code).toBe(0);
+    expect(calls).toEqual(["publish", "activate"]);
+    expect(stderr.join("\n")).toContain(`configuration was saved to ${configPath}, but staging cleanup failed: staging cleanup incomplete`);
+    expect(stdout.join("\n")).toContain(`server PID 42: generation=9, fingerprint=${fingerprint}`);
+  });
+
+  test("does not dispatch activation after confirmed or indeterminate persistence failure", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-publish-failure-"));
+    const repoRoot = join(sandbox, "repo");
+    await mkdir(join(repoRoot, ".git"), { recursive: true });
+    for (const result of [
+      { outcome: "not-published", reason: "original verified unchanged" },
+      { outcome: "indeterminate", reason: "helper terminated" }
+    ] as const) {
+      const activate = vi.fn(async () => acceptedReload(42, "e".repeat(64), 8));
+      const stderr: string[] = [];
+      const code = await runConnectGptCli(["add", repoRoot, "--id", "added", "--config", "config.json"], {
+        cwd: sandbox,
+        env: {},
+        stdout: () => undefined,
+        stderr: (line) => stderr.push(line),
+        configurationPublisher: async () => result,
+        configurationAdminReload: activate
+      });
+
+      expect(code).toBe(1);
+      expect(activate).not.toHaveBeenCalled();
+      expect(stderr.join("\n")).toContain(result.outcome === "not-published" ? "original file was verified unchanged" : "persistence outcome is indeterminate");
+    }
+  });
+
+  test("reports rejection as this attempt publishing no active configuration", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-rejected-"));
+    const repoRoot = join(sandbox, "repo");
+    await mkdir(join(repoRoot, ".git"), { recursive: true });
+    const stderr: string[] = [];
+    const code = await runConnectGptCli(["add", repoRoot, "--id", "added", "--instance", "42", "--config", "config.json"], {
+      cwd: sandbox,
+      env: {},
+      stdout: () => undefined,
+      stderr: (line) => stderr.push(line),
+      configurationPublisher: async () => ({ outcome: "published" }),
+      configurationAdminReload: async () => ({
+        ...acceptedReload(42, "f".repeat(64), 8),
+        outcome: "rejected",
+        rejection_code: "CANDIDATE_REJECTED",
+        rejection_message: "The candidate is invalid.",
+        active_effective_generation: 7,
+        active_source_sha256: "a".repeat(64)
+      })
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.join("\n")).toContain("This attempt published no active configuration");
+    expect(stderr.join("\n")).toContain(`--instance 42 --config ${JSON.stringify(join(sandbox, "config.json"))}`);
+    expect(stderr.join("\n")).not.toContain("active generation=");
+    expect(stderr.join("\n")).not.toContain("active source_sha256=");
+  });
+
+  test("reports ambiguous instances and offers status first after an indeterminate acknowledgement", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-recovery-"));
+    const repoRoot = join(sandbox, "repo");
+    await mkdir(join(repoRoot, ".git"), { recursive: true });
+    const ambiguousOutput: string[] = [];
+    const ambiguous = await runConnectGptCli(["add", repoRoot, "--id", "added", "--config", "config.json"], {
+      cwd: sandbox,
+      env: {},
+      stdout: () => undefined,
+      stderr: (line) => ambiguousOutput.push(line),
+      configurationPublisher: async () => ({ outcome: "published" }),
+      configurationAdminReload: async () => { throw new ConfigurationAdminTargetError("AMBIGUOUS_INSTANCE", "PIDs: 41, 42"); }
+    });
+    expect(ambiguous).toBe(1);
+    expect(ambiguousOutput.join("\n")).toContain("PIDs: 41, 42");
+
+    const configPath = join(sandbox, "config.json");
+    await writeFile(configPath, JSON.stringify({
+      repos: [{ repo_id: "old", display_name: "Old", root: repoRoot }],
+      limits: {}
+    }));
+    const indeterminateOutput: string[] = [];
+    const indeterminate = await runConnectGptCli(["remove", "old", "--instance", "42", "--config", "config.json"], {
+      cwd: sandbox,
+      env: {},
+      stdout: () => undefined,
+      stderr: (line) => indeterminateOutput.push(line),
+      configurationPublisher: async () => ({ outcome: "published" }),
+      configurationAdminReload: async () => {
+        throw new ConfigurationAdminIpcError("IPC_TIMEOUT", "indeterminate", "Acknowledgement was lost.", 42);
+      }
+    });
+    expect(indeterminate).toBe(1);
+    expect(indeterminateOutput.join("\n")).toContain(`gpt-repo config status --instance 42 --config ${JSON.stringify(configPath)}`);
+  });
+
+  test("rejects malformed selectors before persistence or IPC", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-selector-"));
+    const repoRoot = join(sandbox, "repo");
+    await mkdir(join(repoRoot, ".git"), { recursive: true });
+    const publish = vi.fn(async () => ({ outcome: "published" } as const));
+    const activate = vi.fn(async () => acceptedReload(42, "b".repeat(64), 1));
+
+    for (const command of [
+      ["add", repoRoot, "--instance", "bad", "--config", "config.json"],
+      ["remove", "old", "--instance", "1", "--instance", "2", "--config", "config.json"]
+    ]) {
+      expect(await runConnectGptCli(command, {
+        cwd: sandbox,
+        env: {},
+        stdout: () => undefined,
+        stderr: () => undefined,
+        configurationPublisher: publish,
+        configurationAdminReload: activate
+      })).toBe(1);
+    }
+    expect(publish).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+  });
+
   test.skipIf(process.platform === "win32")(
     "runs when the CLI entrypoint is invoked through a symlink",
     async () => {
@@ -164,7 +391,8 @@ describe("connect-gpt config CLI", () => {
     expect(added.code).toBe(0);
     expect(added.stdout).toContain("repo_id=demo-repo");
     expect(added.stdout).toContain("mode=read");
-    expect(added.stdout).toContain("next: npm run connect");
+    expect(added.stdout).toContain("activation is unconfirmed because no matching endpoint is reachable");
+    expect(added.stdout).toContain(`gpt-repo config reload --config ${JSON.stringify(configPath)}`);
 
     const listed = await runCli(["list", "--config", configPath], sandbox);
     expect(listed.code).toBe(0);
@@ -516,6 +744,21 @@ describe("connect-gpt config CLI", () => {
     await expect(readFile(configPath, "utf8")).resolves.toBe(original);
   });
 });
+
+function acceptedReload(serverPid: number, fingerprint: string, generation: number) {
+  return {
+    protocol_version: 1 as const,
+    request_id: "11111111-1111-4111-8111-111111111111",
+    server_pid: serverPid,
+    instance_id: "22222222-2222-4222-8222-222222222222",
+    source_identity: { status: "available" as const, platform: process.platform === "win32" ? "win32" as const : "posix" as const, path: "/tmp/config.json" },
+    operation: "reload_result" as const,
+    outcome: "published" as const,
+    effective_generation: generation,
+    accepted_source_sha256: fingerprint,
+    pending_restart: false
+  };
+}
 
 async function writeDoctorPackageJson(root: string): Promise<void> {
   await writeFile(join(root, "package.json"), JSON.stringify({

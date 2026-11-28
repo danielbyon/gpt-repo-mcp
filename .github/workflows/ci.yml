@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install POSIX ACL build and qualification tools
+        run: sudo apt-get update && sudo apt-get install --yes acl libacl1-dev
+
       - name: Verify issue-readiness guardrail
         if: matrix.node-version == '20.x'
         run: npm run test:issue-readiness
@@ -41,6 +44,12 @@ jobs:
 
       - name: Distribution build and health smoke
         run: npm run verify:dist
+
+      - name: Verify native publisher package and binary identity
+        run: npm run verify:package-archive
+
+      - name: Qualify the built native configuration publisher
+        run: npm run test:configuration-publisher
 
       - name: Test
         run: npm test
@@ -104,6 +113,9 @@ jobs:
 
       - name: Verify actual Windows npm package archive
         run: npm run verify:package-archive
+
+      - name: Qualify the built Windows configuration publisher
+        run: npm run test:configuration-publisher
 
       - name: Windows process supervision, contracts, and receipt mutations
         env:
@@ -169,6 +181,12 @@ jobs:
 
       - name: Build production CLI and server
         run: npm run build
+
+      - name: Verify native publisher package and binary identity
+        run: npm run verify:package-archive
+
+      - name: Qualify the built macOS configuration publisher
+        run: npm run test:configuration-publisher
 
       - name: Typecheck
         run: npm run typecheck

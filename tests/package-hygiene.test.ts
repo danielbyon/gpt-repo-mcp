@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, parse, relative, resolve, sep } from "node:path";
+import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
@@ -93,6 +93,7 @@ describe("package boundary hygiene", () => {
       "LICENSE",
       "dist/server.js",
       "dist/cli/connect-gpt.js",
+      "dist/configuration-publisher",
       "dist/windows-process-host.exe",
       "dist/windows-configuration-admin-host.exe"
     ];
@@ -116,14 +117,24 @@ describe("package boundary hygiene", () => {
       "LICENSE",
       "dist/server.js",
       "dist/cli/connect-gpt.js",
+      "dist/configuration-publisher",
       "dist/windows-process-host.exe",
       "dist/windows-configuration-admin-host.exe"
     ];
+    const publisher = `dist/configuration-publisher/config-publisher-darwin-${process.arch}`;
     const root = await fixturePackage(
-      { "README.md": "Setup guide.\n", "LICENSE": "License text.\n" },
+      {
+        "README.md": "Setup guide.\n",
+        "LICENSE": "License text.\n",
+        [publisher]: "native publisher fixture"
+      },
       { files }
     );
-    const packedEntries = files.slice(0, -2).map((path) => ({ path }));
+    const packedEntries = [
+      ...files.filter((path) => path !== "dist/configuration-publisher" &&
+        path !== "dist/windows-process-host.exe" && path !== "dist/windows-configuration-admin-host.exe"),
+      publisher
+    ].map((path) => ({ path }));
     let packCalls = 0;
     const packPackage = async () => {
       packCalls += 1;
@@ -132,7 +143,7 @@ describe("package boundary hygiene", () => {
 
     try {
       const nonWindows = await checkPackageHygiene({ root, platform: "darwin", packPackage });
-      expect(nonWindows.ok).toBe(true);
+      expect(nonWindows.ok, nonWindows.blockers.join("\n")).toBe(true);
       expect(packCalls).toBe(1);
 
       const windows = await checkPackageHygiene({ root, platform: "win32", packPackage });
@@ -1275,7 +1286,9 @@ async function fixturePackage(
   await writeFile(join(root, "dist", "server.js"), "export {};\n");
   await writeFile(join(root, "dist", "cli", "connect-gpt.js"), "#!/usr/bin/env node\n");
   for (const [path, contents] of Object.entries(files)) {
-    await writeFile(join(root, path), contents);
+    const absolutePath = join(root, path);
+    await mkdir(dirname(absolutePath), { recursive: true });
+    await writeFile(absolutePath, contents);
   }
   return root;
 }

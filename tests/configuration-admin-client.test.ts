@@ -1,8 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ConfigurationSourceIdentity } from "../src/config/config-source-identity.js";
 import type { ConfigurationAdminDiscoveryRecord, ConfigurationAdminProbeResult } from "../src/runtime/configuration-admin-client.js";
 import { ConfigurationAdminIpcError } from "../src/runtime/configuration-admin-error.js";
 import { readConfigurationAdminRecords, sendConfigurationAdminRequest } from "../src/runtime/configuration-admin-host.js";
+import { createConfigurationAdminController } from "../src/runtime/configuration-admin-controller.js";
+import { ConfigurationRevisionStore, prepareConfigurationCandidate } from "../src/services/configuration-revision-store.js";
 import {
   parseAdminResponse,
   type ConfigurationAdminRequest,
@@ -21,6 +26,75 @@ const sourceA: ConfigurationSourceIdentity = {
 };
 
 describe("configuration admin target selection", () => {
+  test("targeting one of two matching instances advances only its configuration generation", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "configuration-admin-targeted-instance-"));
+    const configPath = join(directory, "config.json");
+    const oldRoot = join(directory, "old-root");
+    const newRoot = join(directory, "new-root");
+    await Promise.all([mkdir(oldRoot), mkdir(newRoot)]);
+    const initialBytes = Buffer.from(JSON.stringify({
+      repos: [{ repo_id: "fixture", display_name: "Fixture", root: oldRoot, allow_non_git: true }],
+      limits: {}
+    }));
+    const nextBytes = Buffer.from(JSON.stringify({
+      repos: [{ repo_id: "fixture", display_name: "Fixture", root: newRoot, allow_non_git: true }],
+      limits: {}
+    }));
+    const initial = await prepareConfigurationCandidate(initialBytes, configPath);
+    const makeStore = () => new ConfigurationRevisionStore({
+      configPath,
+      initial,
+      readCandidateBytes: async () => nextBytes
+    });
+    const selectedStore = makeStore();
+    const otherStore = makeStore();
+    const records = [
+      { ...record(41, "instance-a"), instance_id: "11111111-1111-4111-8111-111111111111" },
+      { ...record(42, "instance-b"), instance_id: "22222222-2222-4222-8222-222222222222" }
+    ];
+    const controllers = new Map([
+      [41, createConfigurationAdminController({
+        serverPid: 41,
+        helperPid: records[0]!.helper_pid,
+        instanceId: records[0]!.instance_id,
+        sourceIdentity: sourceA,
+        revisionStore: selectedStore
+      })],
+      [42, createConfigurationAdminController({
+        serverPid: 42,
+        helperPid: records[1]!.helper_pid,
+        instanceId: records[1]!.instance_id,
+        sourceIdentity: sourceA,
+        revisionStore: otherStore
+      })]
+    ]);
+    vi.mocked(readConfigurationAdminRecords).mockReset().mockResolvedValue(records);
+    vi.mocked(sendConfigurationAdminRequest).mockReset().mockImplementation(async (target, request) => {
+      if (request.operation === "probe") return probe(target, sourceA, request.request_id);
+      return await controllers.get(target.server_pid)!.handle(request);
+    });
+
+    try {
+      const client = await import("../src/runtime/configuration-admin-client.js");
+      const response = await client.reloadConfigurationAdmin({ selectedSourceIdentity: sourceA, instancePid: 41 });
+
+      expect(response).toMatchObject({
+        outcome: "published",
+        server_pid: 41,
+        effective_generation: 2,
+        accepted_source_sha256: expect.any(String)
+      });
+      expect(selectedStore.capture().generation).toBe(2);
+      expect(otherStore.capture().generation).toBe(1);
+      expect(vi.mocked(sendConfigurationAdminRequest).mock.calls.map(([, request]) => request.operation))
+        .toEqual(["probe", "reload"]);
+    } finally {
+      vi.mocked(readConfigurationAdminRecords).mockReset();
+      vi.mocked(sendConfigurationAdminRequest).mockReset();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test("selects the sole reachable instance matching the selected source", async () => {
     const client = await import("../src/runtime/configuration-admin-client.js");
     const records = [record(41, "instance-a"), record(42, "instance-b")];

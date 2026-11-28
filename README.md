@@ -97,6 +97,9 @@ npm run add -- /path/to/your/repo --mode ship
 ```
 
 The general command form is `npm run add -- <path> --mode <mode>`.
+After a successful save, the CLI reloads one reachable server using that config
+path. Add `--instance <PID>` when more than one server uses it. If no matching
+server is reachable, the CLI prints a manual reload or restart command.
 
 ### 3. Connect ChatGPT
 
@@ -199,10 +202,10 @@ For the full boundary, threat model, and approval behavior, read
 
 | Command | Purpose |
 | --- | --- |
-| `npm run add -- <path>` | Approve a repository and choose a permission mode |
-| `npm run add -- <path> --mode <mode>` | Add a repository with an explicit `read`, `write`, or `ship` mode |
+| `npm run add -- <path> [--instance <PID>]` | Approve a repository and activate it in a matching server |
+| `npm run add -- <path> --mode <mode> [--instance <PID>]` | Add a repository with an explicit permission mode and activate a matching server |
 | `npm run list` | List approved repositories |
-| `npm run remove -- <repo_id>` | Remove an approved repository |
+| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate the saved config in a matching server |
 | `npm run doctor` | Check configuration, scripts, tunnel state, port use, and Git state |
 | `npm run connect` | Start the server and built-in ngrok connection flow |
 | `npm run connect:secure` | Start the server with the OpenAI Secure MCP Tunnel |
@@ -226,6 +229,7 @@ For the full boundary, threat model, and approval behavior, read
 | [Error reference](docs/ERRORS.md) | Stable error codes and what they mean |
 | [External-agent protocol](docs/DELEGATION_ARTIFACTS.md) | Advanced review workflow when you separately operate an implementation agent |
 | [Migration guide](docs/MIGRATION.md) | Moving from 0.1.x to 0.2.0 |
+| [Configuration publication](docs/CONFIGURATION_PUBLICATION.md) | Safe saves, automatic activation, recovery, and platform qualification |
 
 ### Contributing And Extending
 

@@ -78,7 +78,15 @@ Run `cp config.example.json config.local.json`. This creates a valid empty local
 
 ## Reload Configuration
 
-After the server starts, edit the selected config and run:
+`add` and `remove` save the config once, then ask a reachable matching server to
+reload it. Use `--instance <PID>` when several servers share the same config:
+
+```bash
+npm run add -- /path/to/repo --mode read --instance <PID>
+npm run remove -- <repo_id> --instance <PID>
+```
+
+Use `config:reload` when you edit the file by hand or need to retry activation:
 
 ```bash
 npm run config:reload
@@ -88,11 +96,30 @@ The command uses the existing source order: `--config`, `GPT_REPO_CONFIG`,
 `REPO_READER_CONFIG`, then `./config.local.json`. It reloads only a live server
 whose recorded config source matches the selected path. If more than one server
 matches, choose one with `npm run config:reload -- --instance <PID>`. The PID
-narrows the choice but does not skip the source check.
+narrowing still requires an exact source match.
 
 Each connection and probe has a two-second absolute deadline. A reload
 acknowledgment has a 30-second absolute deadline. If the acknowledgment is lost
 after dispatch, the CLI reports that the reload outcome is indeterminate.
+
+An add or remove saves the file before contacting the server. If no matching
+endpoint is reachable, the command exits successfully and prints the exact
+config path plus a manual reload or restart instruction. A save with multiple
+matching endpoints exits with an error and lists their PIDs; choose one with
+`--instance`. An explicit PID that is unavailable or uses another source also
+returns an error and does not fall back to another instance.
+
+If the server rejects an activation attempt, the saved file remains available
+for correction and retry. The rejection reports that this attempt activated no
+configuration; it does not describe the server's current live state. If the
+acknowledgment is indeterminate, check the selected process first:
+
+```bash
+npm run config:status -- --instance <PID>
+```
+
+When a removal is saved but activation is not confirmed, the previous server
+revision may still expose the removed repository until reload or restart.
 
 `npm run mcp` starts the server with `GPT_REPO_CONFIG=./config.local.json`, which
 matches the CLI's implicit default. A server started without either config
@@ -134,6 +161,13 @@ npm run add -- /path/to/your/repo
 ```
 
 The CLI adds the first approved local repository root to the empty `config.local.json`. It prompts for a permission mode when stdin is interactive: `read`, `write`, or `ship`. Non-interactive runs default to read mode.
+
+The config publisher rejects a final-component symbolic link on POSIX and a
+reparse point on Windows. Point the selected config path directly at its file.
+Parent directories still resolve normally, and the CLI creates missing config
+parent directories. See [Migration](MIGRATION.md#configuration-paths) for the
+upgrade steps and the [publication guide](CONFIGURATION_PUBLICATION.md) for the
+platform boundary.
 
 Use explicit mode flags when you want predictable setup:
 
@@ -296,9 +330,9 @@ Use GPT Repo MCP. Which repositories can you access?
 | `npm run mcp` | Start only the local MCP server. |
 | `npm run tunnel` | Start only the ngrok tunnel. |
 | `npm run list` | List approved repositories. |
-| `npm run add -- <path>` | Add an approved repository root. |
+| `npm run add -- <path> [--instance <PID>]` | Add a repository and activate it in a matching server. |
 | `npm run add -- <path> --mode <mode>` | Add a repository root with explicit `read`, `write`, or `ship` mode. |
-| `npm run remove -- <repo_id>` | Remove an approved repository root. |
+| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate it in a matching server. |
 | `npm run check:config` | Validate local config. |
 | `npm test -- tests/tool-contracts.test.ts tests/mcp-contract.test.ts` | Run focused MCP contract checks. |
 

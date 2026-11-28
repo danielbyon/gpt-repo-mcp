@@ -75,12 +75,26 @@ export async function reloadConfigurationAdmin(options: {
     expected_instance_id: target.record.instance_id,
     expected_source_identity: options.selectedSourceIdentity
   };
-  const response = await sendConfigurationAdminRequest(target.record, request);
+  let response: Awaited<ReturnType<typeof sendConfigurationAdminRequest>>;
+  try {
+    response = await sendConfigurationAdminRequest(target.record, request);
+  } catch (error) {
+    if (error instanceof ConfigurationAdminIpcError) {
+      throw new ConfigurationAdminIpcError(error.code, error.phase, error.message, target.record.server_pid);
+    }
+    throw new ConfigurationAdminIpcError(
+      "IPC_FAILURE",
+      "indeterminate",
+      `The reload response from server PID ${target.record.server_pid} could not be verified.`,
+      target.record.server_pid
+    );
+  }
   if (response.operation !== "reload_result") {
     throw new ConfigurationAdminIpcError(
       "IPC_BAD_RESPONSE",
       "indeterminate",
-      "The reload may have run, but the endpoint returned an unrelated response."
+      "The reload may have run, but the endpoint returned an unrelated response.",
+      target.record.server_pid
     );
   }
 
@@ -98,7 +112,8 @@ export async function reloadConfigurationAdmin(options: {
     throw new ConfigurationAdminIpcError(
       "IPC_IDENTITY_CHANGED",
       "indeterminate",
-      "The reload may have run, but the responding server identity changed."
+      "The reload may have run, but the responding server identity changed.",
+      target.record.server_pid
     );
   }
   if (response.outcome === "rejected" && (
@@ -107,7 +122,8 @@ export async function reloadConfigurationAdmin(options: {
     throw new ConfigurationAdminIpcError(
       "IPC_IDENTITY_CHANGED",
       "indeterminate",
-      "The reload may have run, but the responding server identity changed."
+      "The reload may have run, but the responding server identity changed.",
+      target.record.server_pid
     );
   }
   return response;
@@ -266,7 +282,7 @@ async function selectTarget(options: {
   if (options.instancePid === undefined && matching.length > 1) {
     throw new ConfigurationAdminTargetError(
       "AMBIGUOUS_INSTANCE",
-      "Several reachable servers use the selected configuration source; specify --instance <PID>."
+      `Several reachable servers use the selected configuration source (PIDs: ${matching.map(({ record }) => record.server_pid).join(", ")}); specify --instance <PID>.`
     );
   }
 
