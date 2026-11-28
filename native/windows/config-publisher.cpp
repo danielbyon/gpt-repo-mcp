@@ -105,8 +105,7 @@ bool getAce(const ACL *acl, DWORD index, void **ace) {
 const char *aclMismatch(const ACL *left, const ACL *right) {
   if (!left || !right)
     return left == right ? nullptr : "Staged DACL presence differs from the original";
-  if (left->AclRevision != right->AclRevision)
-    return "Staged DACL revision differs from the original";
+  // Revision and unused allocation space do not change access when every ACE matches.
   if (left->AceCount != right->AceCount)
     return "Staged DACL ACE count differs from the original";
   for (DWORD index = 0; index < left->AceCount; ++index) {
@@ -125,8 +124,6 @@ const char *aclMismatch(const ACL *left, const ACL *right) {
     if (std::memcmp(leftAce, rightAce, leftHeader->AceSize) != 0)
       return "Staged DACL access entry differs from the original";
   }
-  if (left->AclSize != right->AclSize)
-    return "Staged DACL allocation size differs from the original";
   return nullptr;
 }
 
