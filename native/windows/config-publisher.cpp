@@ -180,7 +180,8 @@ bool hasAccessSacl(const ACL *sacl) {
   return false;
 }
 
-const char *securityMismatch(const Security &left, const Security &right) {
+const char *securityMismatch(const Security &left, const Security &right,
+                             bool allowStageAutoInheritance = false) {
   if (!left.owner || !right.owner) return "Staged owner could not be inspected";
   if (!EqualSid(left.owner, right.owner)) return "Staged owner differs from the original";
   if (!left.group || !right.group) return "Staged group could not be inspected";
@@ -196,11 +197,12 @@ const char *securityMismatch(const Security &left, const Security &right) {
       SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED | SE_SACL_AUTO_INHERIT_REQ);
   const auto daclControlDifference = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
       (left.control ^ right.control) & daclMask);
-  // SetSecurityInfo may add AUTO_INHERITED while reapplying an unprotected DACL.
-  const bool ntfsAddedAutoInheritance = daclControlDifference == SE_DACL_AUTO_INHERITED &&
+  // SetSecurityInfo may add AUTO_INHERITED while applying an unprotected DACL to the stage.
+  const bool stageAutoInheritance = allowStageAutoInheritance &&
+      daclControlDifference == SE_DACL_AUTO_INHERITED &&
       !(left.control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED)) &&
       (right.control & SE_DACL_AUTO_INHERITED);
-  if (daclControlDifference && !ntfsAddedAutoInheritance)
+  if (daclControlDifference && !stageAutoInheritance)
     return "Staged DACL control flags differ from the original";
   if ((hasAccessSacl(left.sacl) || hasAccessSacl(right.sacl)) &&
       (left.control & saclMask) != (right.control & saclMask))
@@ -840,7 +842,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     stagingFailure = "Cannot inspect staged access-control fields";
   }
   if (prepared && existed) {
-    const char *mismatch = securityMismatch(originalSecurity, stageSecurity);
+    const char *mismatch = securityMismatch(originalSecurity, stageSecurity, true);
     if (mismatch) {
       prepared = false;
       stagingFailure = mismatch;
@@ -897,8 +899,8 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   if (std::strcmp(fault, "terminate-before-publish") == 0) ExitProcess(86);
 #endif
 
-  // One NTFS rename replaces the directory entry while the old handle stays open.
-  // It does not provide a compare-and-swap on the target or power-loss durability.
+  // ReplaceFileW preserves an existing target's ACLs; new files use the staged-file rename.
+  // Neither operation provides a compare-and-swap or power-loss durability.
   const size_t bytes = offsetof(FILE_RENAME_INFO, FileName) +
       (targetPath.size() + 1) * sizeof(wchar_t);
   std::vector<BYTE> renameBytes(bytes);
@@ -908,8 +910,15 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   rename->FileNameLength = static_cast<DWORD>(targetPath.size() * sizeof(wchar_t));
   std::memcpy(rename->FileName, targetPath.c_str(),
               (targetPath.size() + 1) * sizeof(wchar_t));
-  const bool renameReportedSuccess = SetFileInformationByHandle(stage.value,
-      FileRenameInfoEx, rename, static_cast<DWORD>(renameBytes.size())) != FALSE;
+  bool publicationReportedSuccess = false;
+  if (existed) {
+    stage.close();
+    publicationReportedSuccess = ReplaceFileW(targetPath.c_str(), stagePath.c_str(),
+        nullptr, 0, nullptr, nullptr) != FALSE;
+  } else {
+    publicationReportedSuccess = SetFileInformationByHandle(stage.value,
+        FileRenameInfoEx, rename, static_cast<DWORD>(renameBytes.size())) != FALSE;
+  }
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
   if (std::strcmp(fault, "terminate-after-publish") == 0) ExitProcess(86);
 #endif
@@ -946,7 +955,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       return {Outcome::cleanupWarning, "Published, but private staging directory cleanup failed"};
     return {Outcome::published, ""};
   }
-  if (!renameReportedSuccess) {
+  if (!publicationReportedSuccess) {
     Handle remaining = openTarget(stagePath, needsSecurityPrivilege);
     FILE_ID_INFO remainingId{};
     const bool stageStillThere = remaining.valid() && fileId(remaining.value, remainingId) &&
@@ -962,19 +971,20 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
            std::memcmp(originalDigest.data(), failedTargetDigest.data(), originalDigest.size()) == 0)
         : finalMissing;
     if (stageStillThere && originalStillThere) {
-      remaining.close();
+      if (!stage.valid()) stage = std::move(remaining);
+      else remaining.close();
       final.close();
       const StageCleanup cleanup = cleanupStage(stage, stageDir, stagePath,
                                                  stageDirectory, privateSecurity);
       if (cleanup.removed)
-        return {Outcome::notPublished, "The NTFS rename did not publish the staging file"};
+        return {Outcome::notPublished, "The native replacement did not publish the staging file"};
       return {Outcome::notPublished, cleanup.ownerOnly
-          ? "The NTFS rename did not publish; cleanup was incomplete and retained data remains owner-only"
-          : "The NTFS rename did not publish; cleanup was incomplete and retained data protection could not be verified"};
+          ? "The native replacement did not publish; cleanup was incomplete and retained data remains owner-only"
+          : "The native replacement did not publish; cleanup was incomplete and retained data protection could not be verified"};
     }
   }
   return {Outcome::indeterminate,
-      "Cannot prove the final target after the NTFS rename attempt; private staging was retained"};
+      "Cannot prove the final target after the native replacement attempt; private staging was retained"};
 }
 
 } // namespace

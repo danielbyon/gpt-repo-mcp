@@ -134,6 +134,9 @@ describe("configuration publisher", () => {
       const peerPath = join(sandbox, `peer-${protection}.json`);
       await writeFile(configPath, "original security fixture\n");
       if (protection === "inherited") await writeFile(peerPath, "peer security fixture\n");
+      const peerDescriptorBefore = protection === "inherited"
+        ? readWindowsDaclSddl(peerPath)
+        : undefined;
       if (protection === "protected") {
         execFileSync("icacls.exe", [configPath, "/inheritance:d"], { stdio: "ignore" });
       }
@@ -144,15 +147,9 @@ describe("configuration publisher", () => {
 
       expect(result).toEqual({ outcome: "published" });
       expect(await readFile(configPath, "utf8")).toBe("replacement security fixture\n");
-      const comparableDescriptorBefore = protection === "inherited"
-        ? withoutAutoInheritedDaclFlag(descriptorBefore)
-        : descriptorBefore;
-      const comparableDescriptorAfter = protection === "inherited"
-        ? withoutAutoInheritedDaclFlag(descriptorAfter)
-        : descriptorAfter;
-      expect(comparableDescriptorAfter).toBe(comparableDescriptorBefore);
+      expect(descriptorAfter).toBe(descriptorBefore);
 
-      if (protection === "inherited") {
+      if (protection === "inherited" && peerDescriptorBefore !== undefined) {
         const inheritedPrincipal = "*S-1-5-7";
         expect(readWindowsDaclSddl(sandbox, "Directory")).not.toMatch(/;;;(?:AN|S-1-5-7)\)/);
         execFileSync("icacls.exe", [sandbox, "/grant", `${inheritedPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
@@ -163,6 +160,10 @@ describe("configuration publisher", () => {
         } finally {
           execFileSync("icacls.exe", [sandbox, "/remove:g", inheritedPrincipal], { stdio: "ignore" });
         }
+        expect(withoutAutoInheritedDaclFlag(readWindowsDaclSddl(configPath)))
+          .toBe(withoutAutoInheritedDaclFlag(descriptorAfter));
+        expect(withoutAutoInheritedDaclFlag(readWindowsDaclSddl(peerPath)))
+          .toBe(withoutAutoInheritedDaclFlag(peerDescriptorBefore));
       }
     }
   );
