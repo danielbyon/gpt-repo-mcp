@@ -712,23 +712,33 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   }
   FILE_ID_INFO stageId{};
   bool prepared = fileId(stage.value, stageId);
-  const char *stagingFailure = "Cannot prepare staged configuration before publication";
+  const char *stagingFailure = "Cannot inspect staged file identity";
   BYTE buffer[65536];
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
   while (prepared) {
     DWORD received = 0;
-    if (!ReadFile(input, buffer, sizeof(buffer), &received, nullptr)) { prepared = false; break; }
+    if (!ReadFile(input, buffer, sizeof(buffer), &received, nullptr)) {
+      prepared = false;
+      stagingFailure = "Cannot read configuration input for staging";
+      break;
+    }
     if (received == 0) break;
     DWORD written = 0;
     if (!WriteFile(stage.value, buffer, received, &written, nullptr) || written != received) {
       prepared = false;
+      stagingFailure = "Cannot write configuration contents to staging file";
       break;
     }
   }
-  if (prepared) prepared = FlushFileBuffers(stage.value) != FALSE;
-  if (prepared && existed)
-    prepared = applyExistingSecurity(stage.value, originalSecurity, saclFields,
-                                     preserveSaclInheritance);
+  if (prepared && !FlushFileBuffers(stage.value)) {
+    prepared = false;
+    stagingFailure = "Cannot flush staged configuration contents";
+  }
+  if (prepared && existed && !applyExistingSecurity(stage.value, originalSecurity,
+                                                     saclFields, preserveSaclInheritance)) {
+    prepared = false;
+    stagingFailure = "Cannot preserve existing access-control metadata on staging file";
+  }
   Security stageSecurity;
   if (prepared && !stageSecurity.read(stage.value, existed)) {
     prepared = false;
