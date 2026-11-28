@@ -102,6 +102,34 @@ bool getAce(const ACL *acl, DWORD index, void **ace) {
   return GetAce(const_cast<PACL>(acl), index, ace) != FALSE;
 }
 
+const char *aclMismatch(const ACL *left, const ACL *right) {
+  if (!left || !right)
+    return left == right ? nullptr : "Staged DACL presence differs from the original";
+  if (left->AclRevision != right->AclRevision)
+    return "Staged DACL revision differs from the original";
+  if (left->AceCount != right->AceCount)
+    return "Staged DACL ACE count differs from the original";
+  for (DWORD index = 0; index < left->AceCount; ++index) {
+    void *leftAce = nullptr;
+    void *rightAce = nullptr;
+    if (!getAce(left, index, &leftAce) || !getAce(right, index, &rightAce))
+      return "Staged DACL entries could not be inspected";
+    const auto *leftHeader = reinterpret_cast<ACE_HEADER *>(leftAce);
+    const auto *rightHeader = reinterpret_cast<ACE_HEADER *>(rightAce);
+    if (leftHeader->AceType != rightHeader->AceType)
+      return "Staged DACL entry type differs from the original";
+    if (leftHeader->AceFlags != rightHeader->AceFlags)
+      return "Staged DACL inheritance flags differ from the original";
+    if (leftHeader->AceSize != rightHeader->AceSize)
+      return "Staged DACL entry size differs from the original";
+    if (std::memcmp(leftAce, rightAce, leftHeader->AceSize) != 0)
+      return "Staged DACL access entry differs from the original";
+  }
+  if (left->AclSize != right->AclSize)
+    return "Staged DACL allocation size differs from the original";
+  return nullptr;
+}
+
 bool sameAccessSacl(const ACL *left, const ACL *right) {
   DWORD leftIndex = 0;
   DWORD rightIndex = 0;
@@ -141,7 +169,8 @@ const char *securityMismatch(const Security &left, const Security &right) {
   if (!EqualSid(left.owner, right.owner)) return "Staged owner differs from the original";
   if (!left.group || !right.group) return "Staged group could not be inspected";
   if (!EqualSid(left.group, right.group)) return "Staged group differs from the original";
-  if (!sameAcl(left.dacl, right.dacl)) return "Staged DACL differs from the original";
+  if (const char *daclDifference = aclMismatch(left.dacl, right.dacl))
+    return daclDifference;
   if (!sameAccessSacl(left.sacl, right.sacl))
     return "Staged access-control SACL fields differ from the original";
   constexpr SECURITY_DESCRIPTOR_CONTROL daclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
