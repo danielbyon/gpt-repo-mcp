@@ -353,8 +353,9 @@ struct PrivateSecurity {
     directoryAclBytes.resize(directorySize);
     auto *ownerAcl = reinterpret_cast<PACL>(ownerAclBytes.data());
     auto *directoryAcl = reinterpret_cast<PACL>(directoryAclBytes.data());
-    if (!InitializeAcl(ownerAcl, static_cast<DWORD>(ownerSize), ACL_REVISION_DS) ||
-        !AddAccessAllowedAce(ownerAcl, ACL_REVISION_DS, FILE_ALL_ACCESS, user->User.Sid) ||
+    // Keep the file-only ACL at the basic revision so publication can preserve the target revision.
+    if (!InitializeAcl(ownerAcl, static_cast<DWORD>(ownerSize), ACL_REVISION) ||
+        !AddAccessAllowedAce(ownerAcl, ACL_REVISION, FILE_ALL_ACCESS, user->User.Sid) ||
         !InitializeAcl(directoryAcl, static_cast<DWORD>(directorySize), ACL_REVISION_DS) ||
         !AddAccessAllowedAce(directoryAcl, ACL_REVISION_DS, FILE_ALL_ACCESS,
                              user->User.Sid)) return false;
