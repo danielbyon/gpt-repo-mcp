@@ -205,6 +205,9 @@ REGISTRY="/absolute/path/to/intended-server-config.json"
 `TASK_ROOT` is the physical, canonical root; `gpt-repo add` checks and stores
 that absolute path.
 
+Give this task worktree a `repo_id` that is distinct from every other
+registration, even when another registration points into the same repository.
+
 Use the absolute registry path confirmed for the intended server. Check it before
 editing. Confirm that the status response shows the intended server PID and
 that its `Source` matches the exact registry path. If several instances use that
@@ -230,8 +233,9 @@ through `repo_list_roots` on the intended connection. If no matching endpoint is
 reachable, the file may be saved while activation remains unconfirmed. Use the
 printed reload command to retry that saved edit; it retains the selected PID
 when one was specified. After an uncertain acknowledgement, check
-`config:status` first. Do not repeat `add` or `remove` to recover. Only the MCP
-server owner may start, stop, or restart that server or change its live
+`config:status` first. If the endpoint is stopped, its owner can restart it
+with this registry path. Do not repeat `add` or `remove` to recover. Only the
+MCP server owner may start, stop, or restart that server or change its live
 connection.
 
 ## List Repositories

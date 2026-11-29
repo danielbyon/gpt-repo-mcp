@@ -1005,9 +1005,23 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       std::fflush(stdout);
     }
 #endif
-    // Close the destination directory before verification. NTFS can finish DACL inheritance
-    // after the rename's directory handles are released.
+    // Release the destination-directory handle before the final fresh-handle check.
     parent.close();
+    const auto recordPublishedSecurityMismatch = [&](const Security &observed,
+                                                      const char *phase) {
+      const SecurityMismatch mismatch = securityMismatch(originalSecurity, observed, true);
+      if (!mismatch.message) return;
+      if (mismatch.category == SecurityMismatchCategory::daclControlFlags) {
+        char details[224] = {};
+        std::snprintf(details, sizeof(details),
+            "%s %s (original=0x%04X published=0x%04X)", mismatch.message, phase,
+            static_cast<unsigned int>(originalSecurity.control),
+            static_cast<unsigned int>(observed.control));
+        verificationFailure = details;
+      } else {
+        verificationFailure = std::string(mismatch.message) + " " + phase;
+      }
+    };
     if (verificationFailure.empty()) {
       Handle settled = openTarget(targetPath, needsSecurityPrivilege);
       if (!settled.valid() || !regularNonReparse(settled.value)) {
@@ -1017,25 +1031,26 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
         if (!settledSecurity.read(settled.value, true)) {
           verificationFailure = "Published target security could not be inspected after staging cleanup";
         } else {
-          const SecurityMismatch mismatch = securityMismatch(originalSecurity, settledSecurity, true);
-          if (mismatch.message) {
-            if (mismatch.category == SecurityMismatchCategory::daclControlFlags) {
-              char details[192] = {};
-              std::snprintf(details, sizeof(details),
-                  "%s after staging cleanup (original=0x%04X published=0x%04X)",
-                  mismatch.message,
-                  static_cast<unsigned int>(originalSecurity.control),
-                  static_cast<unsigned int>(settledSecurity.control));
-              verificationFailure = details;
-            } else {
-              verificationFailure = std::string(mismatch.message) + " after staging cleanup";
-            }
-          }
+          recordPublishedSecurityMismatch(settledSecurity, "after staging cleanup");
         }
       } else if (!privateSecurity.verify(settled.value, false, true)) {
         verificationFailure = "Published target security could not be verified after staging cleanup";
       }
       settled.close();
+    }
+    if (verificationFailure.empty() && existed) {
+      Handle afterHandleClose = openTarget(targetPath, needsSecurityPrivilege);
+      if (!afterHandleClose.valid() || !regularNonReparse(afterHandleClose.value)) {
+        verificationFailure = "Published target could not be inspected after the final handle close";
+      } else {
+        Security afterHandleCloseSecurity;
+        if (!afterHandleCloseSecurity.read(afterHandleClose.value, true)) {
+          verificationFailure = "Published target security could not be inspected after the final handle close";
+        }
+        afterHandleClose.close();
+        if (verificationFailure.empty())
+          recordPublishedSecurityMismatch(afterHandleCloseSecurity, "after the final handle close");
+      }
     }
     if (!verificationFailure.empty()) {
       if (!stageDirectoryRemoved)

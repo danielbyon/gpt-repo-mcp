@@ -31,20 +31,25 @@ worktree path is omitted from this repository record.
 
 ## Worktree contents and naming
 
-The correction delta covers these eight paths:
+The correction delta from starting candidate
+`b9ed989eff081d2c3d7dc34eb5adce12dd61628d` covers these eleven paths:
 
 1. `docs/CONFIGURATION_PUBLICATION.md`
 2. `docs/SETUP.md`
-3. `docs/evidence/issue-8/windows-inheritance-diagnosis.md`
-4. `native/windows/config-publisher.cpp`
-5. `src/cli/connect-gpt.ts`
-6. `tests/configuration-publisher.test.ts`
-7. `tests/connect-gpt-cli.test.ts`
-8. `docs/evidence/issue-8/review-handoff.md`
+3. `docs/evidence/issue-8/review-handoff.md`
+4. `docs/evidence/issue-8/windows-inheritance-diagnosis.md`
+5. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46261699722.jsonl`
+6. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46265909496.jsonl`
+7. `native/windows/config-publisher.cpp`
+8. `src/cli/connect-gpt.ts`
+9. `tests/configuration-publisher.test.ts`
+10. `tests/connect-gpt-cli.test.ts`
+11. `tests/fixtures/windows-security-inspector.ps1`
 
-The raw Windows capture `windows-ntfs-inheritance-run-46234338225-node22.jsonl`
-is unchanged. Test fixtures and temporary resources use generic names such as
-`dacl-category-final-mismatch.json` and `gpt-repo-argv-stub-*`. No
+The cumulative range from approved baseline `cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9`
+contains 33 paths. Historical and production Windows captures are preserved as
+separate evidence. Test fixtures and temporary resources use generic names such
+as `dacl-category-final-mismatch.json` and `gpt-repo-argv-stub-*`. No
 task-numbered implementation fixture names, including `Issue 8 Test`, remain in
 `tests` or `native`.
 
@@ -55,15 +60,16 @@ untracked files before this handoff was added.
 
 ## Windows diagnosis
 
-The preserved raw checkpoint capture disproved the previous inherited-ACE-loss
-claim within its Windows Server 2025 Datacenter x64 local NTFS diagnostic
-fixture. The parent change added an inheritable Guests ACE and removed the
-pre-existing inherited Anonymous ACE. In the protected fixture, PowerShell's
-full SDDL observation listed the same ACEs in a different order from native
-descriptor queries both before and after publication. The diagnosis note records
-these API-view differences and distinguishes the temporary diagnostic publisher
-from production-publisher qualification. The current publication mechanism and
-narrow `SE_DACL_AUTO_INHERITED` allowance remain in place.
+The preserved temporary diagnostic capture disproved the previous ACE-loss
+claim within its Windows Server 2025 Datacenter x64 local NTFS fixtures. Its
+parent-change records add inherited Guests and remove pre-existing inherited
+Anonymous. PowerShell's protected full-SDDL view used a different ACE order
+from native descriptor queries. A separate production-publisher capture in
+run `46265909496` found that an unmarked inherited DACL changes its ACE
+inheritance flags after the helper reports `published`. That mismatch is
+recorded separately; it blocks Windows qualification for this case. The
+approved replacement mechanism and narrow `SE_DACL_AUTO_INHERITED` allowance
+remain unchanged.
 
 ## Review record
 
@@ -210,7 +216,7 @@ published ACEs and control flags still match the original descriptor. The
 production publisher and its default, protected, and inherited DACL
 qualification paths are unchanged.
 
-## Current Cubic reviews
+## Earlier Cubic reviews through `475d48e5`
 
 The latest cumulative and correction-delta reviews covered all eight worktree
 paths, including this handoff. The cumulative range starts at approved baseline
@@ -250,7 +256,7 @@ The final read-only recheck confirmed this clarification and found no other
 substantive handoff inaccuracies. The reviewer made no changes and ran no
 validation or GitHub/live MCP operations.
 
-## Local validation
+## Prior local validation on `475d48e5`
 
 These checks ran on Darwin 27.2.0 arm64 with Node `v26.13.1`, after the current
 publisher and test changes:
@@ -271,5 +277,125 @@ correction. Run [46252898720](https://github.com/danielbyon/gpt-repo-mcp/actions
 on `475d48e5ebd65cb6dcadb5dab765d40884295f13` had three failures: both Windows
 jobs hit the descriptor-mutating diagnostic fixture described above, and the
 Ubuntu Node 22 job failed the secure supervisor process-group test. Its focused
-Darwin run passed once, but that does not qualify the Linux result. A new
-six-job CI run on the pushed correction candidate remains required.
+Darwin run passed once, but that does not qualify the Linux result. At that
+point, a six-job CI run on the newer correction candidate was still required.
+The later candidate run and its Windows finding are recorded below.
+
+## Latest production qualification evidence
+
+The production source and test candidate at `6eb4961e0474cb9d6b529b14daa3f5b642f340ad`
+was tested by [CI run 46265909496](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46265909496).
+All six jobs completed. Ubuntu Node 20 and 22, and macOS 15 Intel Node 20 and
+22 passed. Both Windows jobs failed the same unmarked inherited-DACL
+qualification test; each reported 26 passing, one failing, and five skipped
+publisher tests.
+
+The failed production test ran on Windows Server 2025 Datacenter x64, local
+NTFS, with Node 20.20.2 and 22.23.5. In both runs, named-path and handle
+queries agreed before and after publication. The original descriptor had
+control flags `0x8004` and three ordered allow ACEs with `INHERITED_ACE`
+(`0x10`). After helper exit, the replacement descriptor had control flags
+`0x8404`; the same ACEs had flags `0x00`. PowerShell SDDL showed the same
+change. The helper nevertheless returned `published`. The complete snapshots,
+including ACE bytes, SIDs, file identities, and SDDL, are in
+`windows-production-unmarked-inherited-run-46265909496.jsonl`.
+
+Commit `2e5c44d139031ec66e3f2d04a26d3da097eb0314` closes the destination-parent
+handle before the helper's final fresh-handle read. It did not change the
+result. Commit `6eb4961e0474cb9d6b529b14daa3f5b642f340ad` moves the existing
+post-publication test observations before the outcome assertion, so CI retains
+the after-helper evidence when that assertion fails. Neither change repairs or
+rolls back the published descriptor. The production test still proves that the
+helper can report `published` before the independent after-exit query observes
+changed inheritance flags. The exact point of the change remains unisolated.
+
+The current worktree adds a second descriptor read after closing the first
+post-cleanup verification handle. The second descriptor is compared only after
+its own handle closes. This uses the same production publisher and replacement
+operation. Its Windows qualification result is pending.
+
+This result blocks Windows qualification for the unmarked inherited-DACL case.
+The narrow `SE_DACL_AUTO_INHERITED` allowance applies only to the approved
+control-flag difference; it does not allow ACE inheritance flags to change.
+No replacement API, postpublication ACL repair, rollback, or broader platform
+architecture was introduced. Windows support must remain unqualified until the
+approved preservation contract is met or the owner adjudicates a scoped
+alternative.
+
+The following local checks passed on the Darwin arm64 host after the current
+publisher, regression-test, and documentation changes: `npm run build`, the
+focused CLI suite (34 tests), `npm run test:configuration-publisher`,
+`npm run typecheck`, `npm run lint`, `npm run check:public`,
+`npm run verify:package-archive`, and `git diff --check`. The Windows-only
+publisher regression is skipped on this host; its CI failure is recorded above.
+The package verifier reported the Darwin publisher binary SHA-256
+`c9e2852e00743f81b9bea6d37272b84d6373ee91b7c209773c750b395c3007d4`.
+
+## Final Cubic findings
+
+The latest full correction-delta review used
+`cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` and
+covered the eleven paths listed above. It exited 0 with an empty `issues`
+list. The immediately preceding delta review raised P1 at
+`native/windows/config-publisher.cpp:1059`: “Publisher can report success
+before inherited ACE changes settle.” The new second read closes the first
+post-cleanup verification handle before inspecting the descriptor again.
+Windows CI must confirm that this catches the observed mismatch.
+
+The latest cumulative review used
+`cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` and
+covered the 33 paths in the inventory below. It exited 1 with P1 at
+`docs/evidence/issue-8/windows-inheritance-diagnosis.md:15`, describing the
+production mismatch captured in run `46265909496`. That finding is accepted
+for the candidate tested by that run. The new after-close check is not yet
+qualified, so the Windows support boundary remains blocked until CI confirms
+it. Earlier cumulative P2 suggestions proposed splitting the Windows publisher
+or moving activation orchestration out of the CLI module. Those architecture
+refactors are outside Issue #8's approved scope and were deferred. Cubic
+reported that authenticated repository context was unavailable and reviewed
+the local diff and source. No separate Codex review was run because Cubic was
+available; the requested ChatGPT inspection of the final source and tests
+remains the next review gate. No GitHub review was requested.
+
+## Cumulative source inventory
+
+The cumulative review range from `cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9`
+contains 33 paths:
+
+1. `.github/workflows/ci.yml`
+2. `.gitignore`
+3. `README.md`
+4. `docs/CONFIGURATION_PUBLICATION.md`
+5. `docs/MIGRATION.md`
+6. `docs/RELEASE_CHECKLIST.md`
+7. `docs/SETUP.md`
+8. `docs/evidence/issue-8/review-handoff.md`
+9. `docs/evidence/issue-8/windows-inheritance-diagnosis.md`
+10. `docs/evidence/issue-8/windows-ntfs-inheritance-run-46234338225-node22.jsonl`
+11. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46261699722.jsonl`
+12. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46265909496.jsonl`
+13. `native/configuration-publisher/posix.cpp`
+14. `native/windows/config-publisher.cpp`
+15. `package.json`
+16. `scripts/build-configuration-publisher.mjs`
+17. `scripts/build-windows-configuration-publisher.mjs`
+18. `scripts/check-package-hygiene.mjs`
+19. `scripts/verify-windows-package.d.mts`
+20. `scripts/verify-windows-package.mjs`
+21. `src/cli/connect-gpt.ts`
+22. `src/config/store.ts`
+23. `src/runtime/configuration-admin-client.ts`
+24. `src/runtime/configuration-admin-error.ts`
+25. `src/runtime/configuration-publisher-process.ts`
+26. `src/runtime/configuration-publisher.ts`
+27. `tests/configuration-admin-client.test.ts`
+28. `tests/configuration-publisher.test.ts`
+29. `tests/connect-gpt-cli.test.ts`
+30. `tests/fixtures/windows-security-inspector.ps1`
+31. `tests/mcp-configuration-activation.test.ts`
+32. `tests/package-archive-verification.test.ts`
+33. `tests/package-hygiene.test.ts`
+
+The exact task-root disposition remains `never-enrolled`; the approved plan,
+bootstrap evidence, and rationale are recorded at the start of this handoff.
+The owner retains all live MCP lifecycle and configuration control.
