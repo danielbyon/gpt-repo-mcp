@@ -100,6 +100,7 @@ jobs:
         run: npm run typecheck
 
       - name: Build production package and Windows helper
+        id: build_production_package
         run: npm run build
 
       - name: Build Windows fault-injection helper
@@ -120,6 +121,7 @@ jobs:
         run: npm run verify:package-archive
 
       - name: Qualify the built Windows configuration publisher
+        if: ${{ !cancelled() && steps.build_production_package.outcome == 'success' }}
         env:
           GPT_REPO_CONFIG_PUBLISHER_DIAGNOSTICS_DIR: ${{ runner.temp }}\gpt-repo-mcp-windows-descriptor-diagnostics
         run: npm run test:configuration-publisher
