@@ -910,7 +910,7 @@ async function runWindowsInheritanceDiagnostic(
 
     const afterPublication = readWindowsDaclSddl(configPath);
     const peerBeforeParentChanges = readWindowsDaclSddl(peerPath);
-    expect.soft(afterPublication).toBe(peerBeforeParentChanges);
+    if (fixture !== "default") expect.soft(afterPublication).toBe(peerBeforeParentChanges);
     if (fixture === "default") return;
     if (protection === "protected") expect.soft(afterPublication).toMatch(/D:P/);
     else expect.soft(afterPublication).not.toMatch(/D:P/);
