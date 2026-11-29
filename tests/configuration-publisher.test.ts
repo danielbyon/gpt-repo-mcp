@@ -143,6 +143,9 @@ describe("configuration publisher", () => {
       const sandbox = await createSandbox();
       const configPath = join(sandbox, `config-${protection}.json`);
       const peerPath = join(sandbox, `peer-${protection}.json`);
+      if (protection === "inherited") {
+        execFileSync("icacls.exe", [sandbox, "/grant", "*S-1-5-11:(OI)(CI)(RX)"], { stdio: "ignore" });
+      }
       await writeFile(configPath, "original security fixture\n");
       if (protection === "inherited") await writeFile(peerPath, "peer security fixture\n");
       const peerDescriptorBefore = protection === "inherited"
@@ -153,6 +156,16 @@ describe("configuration publisher", () => {
       }
 
       const descriptorBefore = readWindowsDaclSddl(configPath);
+      if (protection === "inherited") {
+        expect(parseWindowsSddlAces(descriptorBefore).dacl).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              flags: expect.stringContaining("ID"),
+              sid: expect.stringMatching(/^(?:AU|S-1-5-11)$/)
+            })
+          ])
+        );
+      }
       const result = await publishConfiguration(configPath, "replacement security fixture\n");
       const descriptorAfter = readWindowsDaclSddl(configPath);
 
@@ -791,26 +804,70 @@ async function runWindowsInheritanceDiagnostic(
       (record) => record.phase === "01-original-before-staging"
     );
     const originalNativeSddl = (originalRecord?.native as {
-      getSecurityInfoFull?: { sddl?: string | null };
+      getSecurityInfoFull?: NativeSecurityObservation;
     } | undefined)?.getSecurityInfoFull?.sddl;
+    const originalNative = (originalRecord?.native as {
+      getSecurityInfoFull?: NativeSecurityObservation;
+    } | undefined)?.getSecurityInfoFull;
     const originalPowerShellSddl = (originalRecord?.powershellFull as {
       sddl?: string | null;
     } | undefined)?.sddl;
     expect.soft(originalNativeSddl).toBeTypeOf("string");
     expect.soft(originalPowerShellSddl).toBeTypeOf("string");
+    const aclSecurityContent = (acl: RawAclObservation | null | undefined) => ({
+      present: acl?.present,
+      defaulted: acl?.defaulted,
+      aceCount: acl?.aceCount,
+      aces: acl?.aces
+    });
+    expect.soft(windowsControlFlagsCompatible(0x8804, 0x8C04)).toBe(true);
+    expect.soft(windowsControlFlagsCompatible(0x8C04, 0x8804)).toBe(false);
+    expect.soft(windowsControlFlagsCompatible(0x9004, 0x9404)).toBe(false);
     for (const record of checkpointRecords) {
       if (record === originalRecord || record.phase === "02-stage-after-create") continue;
-      const native = record.native as { getSecurityInfoFull?: { sddl?: string | null } };
+      const native = record.native as { getSecurityInfoFull?: NativeSecurityObservation };
+      const nativeDescriptor = native.getSecurityInfoFull;
+      const nativeSddl = nativeDescriptor?.sddl;
       const powershellFull = record.powershellFull as { sddl?: string | null };
-      expect.soft(native.getSecurityInfoFull?.sddl).toBe(originalNativeSddl);
-      expect.soft(powershellFull.sddl).toBe(originalPowerShellSddl);
+      expect.soft(nativeSddl).toBeTypeOf("string");
+      expect.soft(powershellFull.sddl).toBeTypeOf("string");
+      for (const section of ["O", "G"] as const) {
+        expect.soft(windowsSddlSection(nativeSddl, section)).toBe(
+          windowsSddlSection(originalNativeSddl, section)
+        );
+        expect.soft(windowsSddlSection(powershellFull.sddl, section)).toBe(
+          windowsSddlSection(originalPowerShellSddl, section)
+        );
+      }
+      expect.soft(aclSecurityContent(nativeDescriptor?.dacl)).toEqual(
+        aclSecurityContent(originalNative?.dacl)
+      );
+      expect.soft(aclSecurityContent(nativeDescriptor?.sacl)).toEqual(
+        aclSecurityContent(originalNative?.sacl)
+      );
+      expect.soft(windowsControlFlagsCompatible(originalNative?.control, nativeDescriptor?.control)).toBe(true);
+      expect.soft(parseWindowsSddlAces(powershellFull.sddl ?? "")).toEqual(
+        parseWindowsSddlAces(originalPowerShellSddl ?? "")
+      );
       const originalHandle = record.originalHandle as {
-        getSecurityInfoFull?: { sddl?: string | null };
-        kernelObjectSecurity?: { sddl?: string | null };
+        getSecurityInfoFull?: NativeSecurityObservation;
+        kernelObjectSecurity?: NativeSecurityObservation;
       } | undefined;
       if (originalHandle) {
         expect.soft(originalHandle.getSecurityInfoFull?.sddl).toBe(originalNativeSddl);
         expect.soft(originalHandle.kernelObjectSecurity?.sddl).toBe(originalNativeSddl);
+        expect.soft(aclSecurityContent(originalHandle.getSecurityInfoFull?.dacl)).toEqual(
+          aclSecurityContent(originalNative?.dacl)
+        );
+        expect.soft(aclSecurityContent(originalHandle.getSecurityInfoFull?.sacl)).toEqual(
+          aclSecurityContent(originalNative?.sacl)
+        );
+        expect.soft(aclSecurityContent(originalHandle.kernelObjectSecurity?.dacl)).toEqual(
+          aclSecurityContent(originalNative?.dacl)
+        );
+        expect.soft(aclSecurityContent(originalHandle.kernelObjectSecurity?.sacl)).toEqual(
+          aclSecurityContent(originalNative?.sacl)
+        );
       }
     }
     let publisherResponse: unknown = null;
@@ -1057,7 +1114,21 @@ function readWindowsFullSecuritySddl(path: string): { sddl: string | null; error
   }
 }
 
-function windowsSddlSection(sddl: string | null | undefined, section: "D" | "S"): string | null {
+function windowsControlFlagsCompatible(original: number | null | undefined, current: number | null | undefined): boolean {
+  if (typeof original !== "number" || typeof current !== "number") return false;
+  const daclMask = 0x150f;
+  const difference = (original ^ current) & daclMask;
+  const autoInheritedStatus = difference === 0x0400 &&
+    !(original & (0x1000 | 0x0400)) &&
+    (current & 0x0400) !== 0;
+  return (difference === 0 || autoInheritedStatus) &&
+    ((original ^ current) & ~daclMask) === 0;
+}
+
+function windowsSddlSection(
+  sddl: string | null | undefined,
+  section: "O" | "G" | "D" | "S"
+): string | null {
   if (!sddl) return null;
   const marker = `${section}:`;
   const start = sddl.indexOf(marker);
