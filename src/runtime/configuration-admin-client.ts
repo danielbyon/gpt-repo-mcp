@@ -41,7 +41,12 @@ export type ConfigurationAdminTargetErrorCode =
   | "AMBIGUOUS_INSTANCE";
 
 export class ConfigurationAdminTargetError extends Error {
-  constructor(readonly code: ConfigurationAdminTargetErrorCode, message: string) {
+  constructor(
+    readonly code: ConfigurationAdminTargetErrorCode,
+    message: string,
+    /** Matching server PIDs when the selection is ambiguous. */
+    readonly matchingPids?: readonly number[]
+  ) {
     super(message);
     this.name = "ConfigurationAdminTargetError";
   }
@@ -280,9 +285,11 @@ async function selectTarget(options: {
   }
 
   if (options.instancePid === undefined && matching.length > 1) {
+    const matchingPids = matching.map(({ record }) => record.server_pid);
     throw new ConfigurationAdminTargetError(
       "AMBIGUOUS_INSTANCE",
-      `Several reachable servers use the selected configuration source (PIDs: ${matching.map(({ record }) => record.server_pid).join(", ")}); specify --instance <PID>.`
+      `Several reachable servers use the selected configuration source (PIDs: ${matchingPids.join(", ")}); specify --instance <PID>.`,
+      matchingPids
     );
   }
 

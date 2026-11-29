@@ -396,11 +396,14 @@ async function activateSavedConfiguration(
   if (sourceIdentity.status !== "available") {
     if (instancePid !== undefined) {
       const reason = sourceIdentity.status === "unavailable" ? sourceIdentity.reason : "no selected configuration source";
-      io.stderr(`Configuration was saved, but explicit server PID ${instancePid} cannot be matched to this source (${reason}).`);
-      return 1;
+      io.stderr(`Configuration was saved, but activation was not attempted because explicit server PID ${instancePid} cannot be matched to this source (${reason}).`);
+    } else {
+      const reason = sourceIdentity.status === "unavailable"
+        ? `unavailable (${sourceIdentity.reason})`
+        : "not selected";
+      io.stderr(`Configuration was saved to ${configPath}, but activation was not attempted because its source identity is ${reason}.`);
     }
-    reportManualActivation(configPath, io);
-    return 0;
+    return 1;
   }
 
   const reload = io.configurationAdminReload ?? reloadConfigurationAdmin;
@@ -412,12 +415,24 @@ async function activateSavedConfiguration(
     });
   } catch (error) {
     if (error instanceof ConfigurationAdminTargetError && error.code === "AMBIGUOUS_INSTANCE") {
-      io.stderr(`Configuration was saved, but activation was not attempted. ${error.message}`);
+      const matchingPids = error.matchingPids;
+      if (matchingPids && matchingPids.length > 0) {
+        io.stderr(
+          `Configuration was saved to ${configPath}, but activation was not attempted because multiple reachable servers match (matching PIDs: ${matchingPids.join(", ")}). ` +
+          `Choose one of those PIDs and run: gpt-repo config reload --instance <PID> --config ${JSON.stringify(configPath)}.`
+        );
+      } else {
+        io.stderr(`Configuration was saved, but activation was not attempted. ${error.message}`);
+      }
+      return 1;
+    }
+    if (error instanceof ConfigurationAdminTargetError && error.code === "ADMIN_SOURCE_UNAVAILABLE") {
+      io.stderr(`Configuration was saved, but activation was not attempted because the source identity is unavailable. ${error.message}`);
       return 1;
     }
     if (instancePid === undefined && (
       error instanceof ConfigurationAdminTargetError
-        && (error.code === "NO_MATCHING_INSTANCE" || error.code === "ADMIN_SOURCE_UNAVAILABLE")
+        && error.code === "NO_MATCHING_INSTANCE"
     )) {
       reportManualActivation(configPath, io);
       return 0;
@@ -431,9 +446,15 @@ async function activateSavedConfiguration(
       io.stderr(`Configuration activation outcome is indeterminate for ${target}. Check status first: ${statusCommand}. ${error.message}`);
       return 1;
     }
-    if (instancePid === undefined && error instanceof ConfigurationAdminIpcError && error.phase === "pre-dispatch") {
-      reportManualActivation(configPath, io);
-      return 0;
+    if (error instanceof ConfigurationAdminIpcError && error.phase === "pre-dispatch") {
+      const target = instancePid === undefined ? "" : ` for server PID ${instancePid}`;
+      io.stderr(`Configuration was saved, but activation was not dispatched${target}. ${error.message}`);
+      return 1;
+    }
+    if (error instanceof ConfigurationAdminTargetError) {
+      const target = instancePid === undefined ? "" : ` for server PID ${instancePid}`;
+      io.stderr(`Configuration was saved, but activation was not attempted${target}. ${error.message}`);
+      return 1;
     }
     io.stderr(`Configuration was saved, but activation failed${instancePid === undefined ? "" : ` for server PID ${instancePid}`}. ${error instanceof Error ? error.message : String(error)}`);
     return 1;

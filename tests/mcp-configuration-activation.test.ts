@@ -580,8 +580,8 @@ test("built CLI registers an ordinary linked worktree and activates it for repo_
 
   try {
     execFileSync("git", ["init", "-q"], { cwd: fixture.oldRoot });
-    execFileSync("git", ["config", "user.name", "Issue 8 Test"], { cwd: fixture.oldRoot });
-    execFileSync("git", ["config", "user.email", "issue-8-test@example.invalid"], { cwd: fixture.oldRoot });
+    execFileSync("git", ["config", "user.name", "Worktree Fixture"], { cwd: fixture.oldRoot });
+    execFileSync("git", ["config", "user.email", "worktree-fixture@example.invalid"], { cwd: fixture.oldRoot });
     execFileSync("git", ["add", "-A"], { cwd: fixture.oldRoot });
     execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "test fixture"], { cwd: fixture.oldRoot });
     execFileSync("git", ["worktree", "add", "--quiet", "--detach", linkedRoot, "HEAD"], { cwd: fixture.oldRoot });

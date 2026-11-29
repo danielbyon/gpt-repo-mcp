@@ -114,7 +114,7 @@ describe("configuration admin target selection", () => {
       records: [record(41, "instance-a"), record(42, "instance-b")],
       selectedSourceIdentity: sourceA,
       probe: async (entry) => probe(entry, sourceA)
-    })).rejects.toMatchObject({ code: "AMBIGUOUS_INSTANCE" });
+    })).rejects.toMatchObject({ code: "AMBIGUOUS_INSTANCE", matchingPids: [41, 42] });
   });
 
   test("does not let an explicit PID bypass the source identity guard", async () => {

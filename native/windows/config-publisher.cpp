@@ -18,9 +18,6 @@
 #include <aclapi.h>
 #include <bcrypt.h>
 #include <rpc.h>
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-#include <sddl.h>
-#endif
 
 #include <array>
 #include <cstddef>
@@ -267,9 +264,6 @@ struct SecurityPrivilege {
     if (enabled) AdjustTokenPrivileges(token.value, FALSE, &previous, 0, nullptr, nullptr);
   }
   bool enable() {
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-    if (enabled && hasTestFault("security-privilege-unavailable")) return false;
-#endif
     if (enabled) return true;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
                           &token.value)) return false;
@@ -689,438 +683,6 @@ std::string escapeJson(const std::string &value) {
   return escaped;
 }
 
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-std::string utf8(const std::wstring &value) {
-  if (value.empty()) return "";
-  const int length = WideCharToMultiByte(CP_UTF8, 0, value.data(),
-      static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-  if (length <= 0) return "";
-  std::string converted(static_cast<size_t>(length), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
-                      converted.data(), length, nullptr, nullptr);
-  return converted;
-}
-
-std::string jsonString(const std::wstring &value) {
-  return "\"" + escapeJson(utf8(value)) + "\"";
-}
-
-std::wstring securityDescriptorSddl(PSECURITY_DESCRIPTOR descriptor, DWORD &error) {
-  LPWSTR text = nullptr;
-  constexpr SECURITY_INFORMATION fields = OWNER_SECURITY_INFORMATION |
-      GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
-  if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(
-          descriptor, SDDL_REVISION_1, fields, &text, nullptr)) {
-    error = GetLastError();
-    return L"";
-  }
-  std::wstring result(text);
-  LocalFree(text);
-  error = ERROR_SUCCESS;
-  return result;
-}
-
-std::string aceTypeName(BYTE type) {
-  switch (type) {
-    case ACCESS_ALLOWED_ACE_TYPE: return "ACCESS_ALLOWED_ACE";
-    case ACCESS_DENIED_ACE_TYPE: return "ACCESS_DENIED_ACE";
-    case SYSTEM_AUDIT_ACE_TYPE: return "SYSTEM_AUDIT_ACE";
-    case SYSTEM_ALARM_ACE_TYPE: return "SYSTEM_ALARM_ACE";
-    case ACCESS_ALLOWED_COMPOUND_ACE_TYPE: return "ACCESS_ALLOWED_COMPOUND_ACE";
-    case ACCESS_ALLOWED_OBJECT_ACE_TYPE: return "ACCESS_ALLOWED_OBJECT_ACE";
-    case ACCESS_DENIED_OBJECT_ACE_TYPE: return "ACCESS_DENIED_OBJECT_ACE";
-    case SYSTEM_AUDIT_OBJECT_ACE_TYPE: return "SYSTEM_AUDIT_OBJECT_ACE";
-    case SYSTEM_ALARM_OBJECT_ACE_TYPE: return "SYSTEM_ALARM_OBJECT_ACE";
-    case ACCESS_ALLOWED_CALLBACK_ACE_TYPE: return "ACCESS_ALLOWED_CALLBACK_ACE";
-    case ACCESS_DENIED_CALLBACK_ACE_TYPE: return "ACCESS_DENIED_CALLBACK_ACE";
-    case ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: return "ACCESS_ALLOWED_CALLBACK_OBJECT_ACE";
-    case ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: return "ACCESS_DENIED_CALLBACK_OBJECT_ACE";
-    case SYSTEM_AUDIT_CALLBACK_ACE_TYPE: return "SYSTEM_AUDIT_CALLBACK_ACE";
-    case SYSTEM_ALARM_CALLBACK_ACE_TYPE: return "SYSTEM_ALARM_CALLBACK_ACE";
-    case SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE: return "SYSTEM_AUDIT_CALLBACK_OBJECT_ACE";
-    case SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE: return "SYSTEM_ALARM_CALLBACK_OBJECT_ACE";
-    case SYSTEM_MANDATORY_LABEL_ACE_TYPE: return "SYSTEM_MANDATORY_LABEL_ACE";
-    case SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE: return "SYSTEM_RESOURCE_ATTRIBUTE_ACE";
-    case SYSTEM_SCOPED_POLICY_ID_ACE_TYPE: return "SYSTEM_SCOPED_POLICY_ID_ACE";
-    case SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE: return "SYSTEM_PROCESS_TRUST_LABEL_ACE";
-    case SYSTEM_ACCESS_FILTER_ACE_TYPE: return "SYSTEM_ACCESS_FILTER_ACE";
-    default: return "unknown";
-  }
-}
-
-bool aceTypeHasMaskAndSid(BYTE type) {
-  return type <= SYSTEM_ACCESS_FILTER_ACE_TYPE;
-}
-
-bool aceTypeHasObjectFields(BYTE type) {
-  return type == ACCESS_ALLOWED_OBJECT_ACE_TYPE ||
-         type == ACCESS_DENIED_OBJECT_ACE_TYPE ||
-         type == SYSTEM_AUDIT_OBJECT_ACE_TYPE ||
-         type == SYSTEM_ALARM_OBJECT_ACE_TYPE ||
-         type == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE ||
-         type == ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE ||
-         type == SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE ||
-         type == SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE;
-}
-
-std::string aceFlagNamesJson(BYTE flags) {
-  std::string json = "[";
-  bool first = true;
-  const auto append = [&](BYTE flag, const char *name) {
-    if ((flags & flag) == 0) return;
-    if (!first) json += ",";
-    json += "\"" + std::string(name) + "\"";
-    first = false;
-  };
-  append(OBJECT_INHERIT_ACE, "OBJECT_INHERIT_ACE");
-  append(CONTAINER_INHERIT_ACE, "CONTAINER_INHERIT_ACE");
-  append(NO_PROPAGATE_INHERIT_ACE, "NO_PROPAGATE_INHERIT_ACE");
-  append(INHERIT_ONLY_ACE, "INHERIT_ONLY_ACE");
-  append(INHERITED_ACE, "INHERITED_ACE");
-  append(SUCCESSFUL_ACCESS_ACE_FLAG, "SUCCESSFUL_ACCESS_ACE_FLAG");
-  append(FAILED_ACCESS_ACE_FLAG, "FAILED_ACCESS_ACE_FLAG");
-  json += "]";
-  return json;
-}
-
-std::string aceBytesHex(const BYTE *bytes, size_t length) {
-  constexpr char digits[] = "0123456789ABCDEF";
-  std::string hex;
-  hex.reserve(length * 2);
-  for (size_t index = 0; index < length; ++index) {
-    hex += digits[bytes[index] >> 4];
-    hex += digits[bytes[index] & 0x0F];
-  }
-  return hex;
-}
-
-size_t aceSidOffset(BYTE type, const BYTE *bytes, size_t size) {
-  if (!aceTypeHasMaskAndSid(type)) return 0;
-  size_t offset = sizeof(ACE_HEADER) + sizeof(ACCESS_MASK);
-  if (aceTypeHasObjectFields(type)) {
-    if (size < offset + sizeof(DWORD)) return 0;
-    DWORD objectFlags = 0;
-    std::memcpy(&objectFlags, bytes + offset, sizeof(objectFlags));
-    offset += sizeof(DWORD);
-    if (objectFlags & ACE_OBJECT_TYPE_PRESENT) offset += sizeof(GUID);
-    if (objectFlags & ACE_INHERITED_OBJECT_TYPE_PRESENT) offset += sizeof(GUID);
-  } else if (type == ACCESS_ALLOWED_COMPOUND_ACE_TYPE) {
-    offset += sizeof(USHORT) * 2;
-  }
-  return offset <= size ? offset : 0;
-}
-
-std::string aceSidString(const BYTE *bytes, size_t size, size_t offset, bool &valid) {
-  valid = false;
-  if (offset == 0 || size < offset + 8) return "";
-  const auto *sidBytes = bytes + offset;
-  const size_t sidSize = 8 + static_cast<size_t>(sidBytes[1]) * sizeof(DWORD);
-  if (sidSize > size - offset || !IsValidSid(const_cast<BYTE *>(sidBytes))) return "";
-  LPWSTR text = nullptr;
-  if (!ConvertSidToStringSidW(const_cast<BYTE *>(sidBytes), &text)) return "";
-  const std::wstring sid(text);
-  LocalFree(text);
-  valid = true;
-  return escapeJson(utf8(sid));
-}
-
-std::string aceObservationJson(void *value, DWORD order) {
-  const auto *header = static_cast<const ACE_HEADER *>(value);
-  const auto *bytes = reinterpret_cast<const BYTE *>(value);
-  const size_t size = header->AceSize;
-  const bool hasMask = aceTypeHasMaskAndSid(header->AceType) &&
-                       size >= sizeof(ACE_HEADER) + sizeof(ACCESS_MASK);
-  ACCESS_MASK accessMask = 0;
-  if (hasMask)
-    std::memcpy(&accessMask, bytes + sizeof(ACE_HEADER), sizeof(accessMask));
-  const size_t sidOffset = aceSidOffset(header->AceType, bytes, size);
-  bool sidValid = false;
-  const std::string sid = aceSidString(bytes, size, sidOffset, sidValid);
-  const bool expectsSid = aceTypeHasMaskAndSid(header->AceType);
-  const bool expectsMask = aceTypeHasMaskAndSid(header->AceType);
-  char flagsHex[5] = {};
-  std::snprintf(flagsHex, sizeof(flagsHex), "0x%02X", static_cast<unsigned int>(header->AceFlags));
-  char maskHex[11] = {};
-  if (hasMask)
-    std::snprintf(maskHex, sizeof(maskHex), "0x%08lX", static_cast<unsigned long>(accessMask));
-  return "{\"order\":" + std::to_string(order) +
-         ",\"type\":" + std::to_string(static_cast<unsigned int>(header->AceType)) +
-         ",\"typeName\":\"" + aceTypeName(header->AceType) +
-         "\",\"flags\":" + std::to_string(static_cast<unsigned int>(header->AceFlags)) +
-         ",\"flagsHex\":\"" + flagsHex + "\",\"flagNames\":" + aceFlagNamesJson(header->AceFlags) +
-         ",\"accessMask\":" + (hasMask ? std::to_string(static_cast<unsigned long>(accessMask)) : "null") +
-         ",\"accessMaskHex\":" + (hasMask ? "\"" + std::string(maskHex) + "\"" : "null") +
-         ",\"accessMaskError\":" + ((expectsMask && !hasMask) ? "true" : "false") +
-         ",\"sid\":" + (sidValid ? "\"" + sid + "\"" : "null") +
-         ",\"sidError\":" + ((expectsSid && !sidValid) ? "true" : "false") +
-         ",\"size\":" + std::to_string(size) +
-         ",\"bytesHex\":\"" + aceBytesHex(bytes, size) + "\"}";
-}
-
-std::string aclObservationJson(PACL acl, bool present, bool defaulted) {
-  std::string json = "{\"present\":" + std::string(present ? "true" : "false") +
-                     ",\"defaulted\":" + (defaulted ? "true" : "false");
-  if (!present) {
-    json += ",\"revision\":null,\"size\":null,\"bytesInUse\":null,\"bytesFree\":null,\"aceCount\":0,\"aces\":[],\"error\":null}";
-    return json;
-  }
-  if (!acl) {
-    json += ",\"revision\":null,\"size\":null,\"bytesInUse\":null,\"bytesFree\":null,\"aceCount\":null,\"aces\":null,\"error\":\"present ACL pointer is null\"}";
-    return json;
-  }
-  ACL_SIZE_INFORMATION size{};
-  if (!GetAclInformation(acl, &size, sizeof(size), AclSizeInformation)) {
-    json += ",\"revision\":" + std::to_string(static_cast<unsigned int>(acl->AclRevision)) +
-            ",\"size\":" + std::to_string(static_cast<unsigned int>(acl->AclSize)) +
-            ",\"bytesInUse\":null,\"bytesFree\":null,\"aceCount\":null,\"aces\":null,\"error\":" +
-            std::to_string(GetLastError()) + "}";
-    return json;
-  }
-  json += ",\"revision\":" + std::to_string(static_cast<unsigned int>(acl->AclRevision)) +
-          ",\"size\":" + std::to_string(static_cast<unsigned int>(acl->AclSize)) +
-          ",\"bytesInUse\":" + std::to_string(static_cast<unsigned long>(size.AclBytesInUse)) +
-          ",\"bytesFree\":" + std::to_string(static_cast<unsigned long>(size.AclBytesFree)) +
-          ",\"aceCount\":" + std::to_string(static_cast<unsigned long>(size.AceCount)) + ",\"aces\":[";
-  DWORD observed = 0;
-  DWORD error = ERROR_SUCCESS;
-  for (; observed < size.AceCount; ++observed) {
-    void *ace = nullptr;
-    if (!GetAce(acl, observed, &ace)) {
-      error = GetLastError();
-      break;
-    }
-    if (observed) json += ",";
-    json += aceObservationJson(ace, observed);
-  }
-  json += "],\"error\":";
-  json += error == ERROR_SUCCESS ? "null" : std::to_string(error);
-  json += "}";
-  return json;
-}
-
-std::string descriptorAclJson(PSECURITY_DESCRIPTOR descriptor, bool sacl) {
-  PACL acl = nullptr;
-  BOOL present = FALSE;
-  BOOL defaulted = FALSE;
-  const BOOL readable = sacl
-      ? GetSecurityDescriptorSacl(descriptor, &present, &acl, &defaulted)
-      : GetSecurityDescriptorDacl(descriptor, &present, &acl, &defaulted);
-  if (!readable)
-    return "{\"present\":null,\"defaulted\":null,\"revision\":null,\"size\":null,\"bytesInUse\":null,\"bytesFree\":null,\"aceCount\":null,\"aces\":null,\"error\":" +
-           std::to_string(GetLastError()) + "}";
-  return aclObservationJson(acl, present != FALSE, defaulted != FALSE);
-}
-
-std::string descriptorObservationJson(DWORD status, PSECURITY_DESCRIPTOR descriptor) {
-  std::string json = "{\"status\":" + std::to_string(status);
-  if (status != ERROR_SUCCESS || !descriptor) {
-    json += ",\"sddl\":null,\"control\":null,\"controlHex\":null,\"dacl\":null,\"sacl\":null}";
-    return json;
-  }
-
-  SECURITY_DESCRIPTOR_CONTROL control = 0;
-  DWORD revision = 0;
-  const bool controlReadable = GetSecurityDescriptorControl(descriptor, &control, &revision) != FALSE;
-  const DWORD controlError = controlReadable ? ERROR_SUCCESS : GetLastError();
-  char controlHex[8] = {};
-  if (controlReadable)
-    std::snprintf(controlHex, sizeof(controlHex), "0x%04X", static_cast<unsigned int>(control));
-  DWORD sddlError = ERROR_SUCCESS;
-  const std::wstring sddl = securityDescriptorSddl(descriptor, sddlError);
-  json += ",\"sddl\":" + (sddlError == ERROR_SUCCESS ? jsonString(sddl) : "null") +
-      ",\"control\":";
-  json += controlReadable ? std::to_string(static_cast<unsigned int>(control)) : "null";
-  json += ",\"controlHex\":";
-  json += controlReadable ? jsonString(std::wstring(controlHex, controlHex + std::strlen(controlHex))) : "null";
-  json += ",\"controlError\":";
-  json += controlReadable ? "null" : std::to_string(controlError);
-  json += ",\"sddlError\":";
-  json += sddlError == ERROR_SUCCESS ? "null" : std::to_string(sddlError);
-  json += ",\"dacl\":" + descriptorAclJson(descriptor, false) +
-          ",\"sacl\":" + descriptorAclJson(descriptor, true);
-  json += "}";
-  return json;
-}
-
-std::string fileIdentityJson(HANDLE file) {
-  FILE_ID_INFO identity{};
-  if (!fileId(file, identity))
-    return "{\"status\":" + std::to_string(GetLastError()) + ",\"value\":null}";
-  char id[33] = {};
-  for (size_t index = 0; index < sizeof(identity.FileId.Identifier); ++index)
-    std::snprintf(id + index * 2, 3, "%02X", identity.FileId.Identifier[index]);
-  char volume[24] = {};
-  std::snprintf(volume, sizeof(volume), "0x%016llX",
-      static_cast<unsigned long long>(identity.VolumeSerialNumber));
-  return "{\"status\":0,\"volumeSerial\":\"" + std::string(volume) +
-      "\",\"fileId\":\"" + std::string(id) + "\"}";
-}
-
-std::string volumeInformationJson(const std::wstring &path) {
-  wchar_t root[MAX_PATH] = {};
-  if (!GetVolumePathNameW(path.c_str(), root, static_cast<DWORD>(ARRAYSIZE(root))))
-    return "{\"status\":" + std::to_string(GetLastError()) +
-        ",\"fileSystem\":null,\"volumeSerial\":null}";
-  wchar_t fileSystem[MAX_PATH] = {};
-  DWORD volumeSerial = 0;
-  if (!GetVolumeInformationW(root, nullptr, 0, &volumeSerial, nullptr, nullptr,
-                             fileSystem, static_cast<DWORD>(ARRAYSIZE(fileSystem))))
-    return "{\"status\":" + std::to_string(GetLastError()) +
-        ",\"fileSystem\":null,\"volumeSerial\":null}";
-  char serial[16] = {};
-  std::snprintf(serial, sizeof(serial), "0x%08lX", volumeSerial);
-  return "{\"status\":0,\"fileSystem\":" + jsonString(fileSystem) +
-      ",\"volumeSerial\":\"" + std::string(serial) + "\"}";
-}
-
-constexpr SECURITY_INFORMATION diagnosticSecurityFields = OWNER_SECURITY_INFORMATION |
-    GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION |
-    ATTRIBUTE_SECURITY_INFORMATION | SCOPE_SECURITY_INFORMATION |
-    PROCESS_TRUST_LABEL_SECURITY_INFORMATION | ACCESS_FILTER_SECURITY_INFORMATION;
-
-std::string getSecurityInfoObservation(HANDLE file, bool includeFullSacl) {
-  PSID owner = nullptr;
-  PSID group = nullptr;
-  PACL dacl = nullptr;
-  PACL sacl = nullptr;
-  PSECURITY_DESCRIPTOR descriptor = nullptr;
-  SECURITY_INFORMATION fields = diagnosticSecurityFields;
-  if (includeFullSacl) fields |= SACL_SECURITY_INFORMATION;
-  const DWORD status = GetSecurityInfo(file, SE_FILE_OBJECT, fields, &owner, &group,
-                                       &dacl, &sacl, &descriptor);
-  const std::string result = descriptorObservationJson(status, descriptor);
-  if (descriptor) LocalFree(descriptor);
-  return result;
-}
-
-std::string getNamedSecurityInfoObservation(const std::wstring &path, bool includeFullSacl) {
-  PSID owner = nullptr;
-  PSID group = nullptr;
-  PACL dacl = nullptr;
-  PACL sacl = nullptr;
-  PSECURITY_DESCRIPTOR descriptor = nullptr;
-  SECURITY_INFORMATION fields = diagnosticSecurityFields;
-  if (includeFullSacl) fields |= SACL_SECURITY_INFORMATION;
-  const DWORD status = GetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
-      fields, &owner, &group, &dacl, &sacl, &descriptor);
-  const std::string result = descriptorObservationJson(status, descriptor);
-  if (descriptor) LocalFree(descriptor);
-  return result;
-}
-
-std::string getKernelObjectSecurityObservation(HANDLE file) {
-  constexpr SECURITY_INFORMATION fields = OWNER_SECURITY_INFORMATION |
-      GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
-  DWORD required = 0;
-  if (GetKernelObjectSecurity(file, fields, nullptr, 0, &required))
-    return descriptorObservationJson(ERROR_INVALID_DATA, nullptr);
-  DWORD status = GetLastError();
-  if (status != ERROR_INSUFFICIENT_BUFFER || required == 0)
-    return descriptorObservationJson(status, nullptr);
-
-  std::vector<BYTE> buffer(required);
-  if (!GetKernelObjectSecurity(file, fields,
-      reinterpret_cast<PSECURITY_DESCRIPTOR>(buffer.data()), required, &required)) {
-    status = GetLastError();
-    return descriptorObservationJson(status, nullptr);
-  }
-  return descriptorObservationJson(ERROR_SUCCESS,
-      reinterpret_cast<PSECURITY_DESCRIPTOR>(buffer.data()));
-}
-
-std::string handleObservationJson(HANDLE file) {
-  return "{\"fileIdentity\":" + fileIdentityJson(file) +
-      ",\"getSecurityInfo\":" + getSecurityInfoObservation(file, false) +
-      ",\"getSecurityInfoFull\":" + getSecurityInfoObservation(file, true) +
-      ",\"kernelObjectSecurity\":" + getKernelObjectSecurityObservation(file) + "}";
-}
-
-bool diagnosticDirectory(std::wstring &directory) {
-  const DWORD length = GetEnvironmentVariableW(
-      L"GPT_REPO_CONFIG_PUBLISHER_TEST_DIAGNOSTIC_DIR", nullptr, 0);
-  if (!length || length > 32768) return false;
-  std::vector<wchar_t> buffer(length);
-  const DWORD copied = GetEnvironmentVariableW(
-      L"GPT_REPO_CONFIG_PUBLISHER_TEST_DIAGNOSTIC_DIR", buffer.data(), length);
-  if (!copied || copied >= length) return false;
-  directory.assign(buffer.data(), copied);
-  return true;
-}
-
-bool diagnosticEnabled() {
-  std::wstring directory;
-  return diagnosticDirectory(directory);
-}
-
-// Test builds enable this handshake with GPT_REPO_CONFIG_PUBLISHER_TEST_DIAGNOSTIC_DIR.
-// Each phase writes a .json snapshot and waits up to 120 seconds for the harness to
-// create a matching .ack file. Phase names describe the publisher transition. A missed
-// acknowledgement stops before replacement or returns an indeterminate result afterward.
-bool diagnosticCheckpoint(const wchar_t *phase, const std::wstring &path,
-                          HANDLE currentHandle, HANDLE originalHandle,
-                          const wchar_t *stagingDirectory = nullptr,
-                          bool stagingDirectoryRemoved = false) {
-  std::wstring directory;
-  if (!diagnosticDirectory(directory)) return true;
-  std::string json = "{\"phase\":" + jsonString(phase) +
-      ",\"path\":" + jsonString(path);
-  if (currentHandle && currentHandle != INVALID_HANDLE_VALUE)
-    json += ",\"currentHandle\":" + handleObservationJson(currentHandle);
-  if (originalHandle && originalHandle != INVALID_HANDLE_VALUE)
-    json += ",\"originalHandle\":" + handleObservationJson(originalHandle);
-  if (stagingDirectory) {
-    json += ",\"stagingDirectoryPath\":" + jsonString(stagingDirectory) +
-        ",\"stagingDirectoryRemoved\":" +
-        (stagingDirectoryRemoved ? "true" : "false");
-  }
-  json += "}";
-
-  std::wstring phaseName(phase);
-  const std::wstring checkpointPath = childPath(directory, phaseName + L".json");
-  Handle trace;
-  trace.value = CreateFileW(checkpointPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-      nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (!trace.valid()) return false;
-  DWORD written = 0;
-  const bool saved = WriteFile(trace.value, json.data(), static_cast<DWORD>(json.size()),
-                               &written, nullptr) != FALSE && written == json.size();
-  trace.close();
-  if (!saved) return false;
-
-  const std::wstring acknowledgement = childPath(directory, phaseName + L".ack");
-  for (DWORD attempt = 0; attempt < 12000; ++attempt) {
-    if (GetFileAttributesW(acknowledgement.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
-    Sleep(10);
-  }
-  return false;
-}
-
-std::string inspectPathJson(const std::wstring &path) {
-  SecurityPrivilege privilege;
-  const bool canInspectFullSecurity = privilege.enable();
-  Handle file = openTarget(path, canInspectFullSecurity);
-  if (!file.valid())
-    return "{\"path\":" + jsonString(path) + ",\"openError\":" +
-        std::to_string(GetLastError()) + "}";
-  return "{\"path\":" + jsonString(path) +
-      ",\"volume\":" + volumeInformationJson(path) +
-      ",\"fileIdentity\":" + fileIdentityJson(file.value) +
-      ",\"getSecurityInfo\":" + getSecurityInfoObservation(file.value, false) +
-      ",\"getSecurityInfoFull\":" + getSecurityInfoObservation(file.value, true) +
-      ",\"kernelObjectSecurity\":" + getKernelObjectSecurityObservation(file.value) +
-      ",\"getNamedSecurityInfo\":" + getNamedSecurityInfoObservation(path, false) +
-      ",\"getNamedSecurityInfoFull\":" + getNamedSecurityInfoObservation(path, true) +
-      ",\"securityPrivilegeEnabled\":" + (canInspectFullSecurity ? "true" : "false") + "}";
-}
-
-int emitDiagnosticInspection(const std::wstring &path) {
-  const std::string json = inspectPathJson(path);
-  std::fwrite(json.data(), 1, json.size(), stdout);
-  std::fputc('\n', stdout);
-  return 0;
-}
-#endif
-
 int emit(const Result &result) {
   switch (result.outcome) {
     case Outcome::ready:
@@ -1158,27 +720,12 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   if (validateOnly && !parentExists) return {Outcome::ready, ""};
   const std::wstring targetPath = childPath(parentCanonical, name);
 
-  SecurityPrivilege privilege;
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  const bool diagnosticFullSecurity = diagnosticEnabled();
-  bool securityPrivilegeEnabled = false;
-  if (diagnosticFullSecurity) {
-    securityPrivilegeEnabled = privilege.enable();
-    if (!securityPrivilegeEnabled)
-      return {Outcome::notPublished, "Complete security diagnostics need SeSecurityPrivilege"};
-  }
-  Handle original = openOriginal(targetPath, diagnosticFullSecurity);
-#else
   Handle original = openOriginal(targetPath, false);
-#endif
   const bool existed = original.valid();
   if (!existed && GetLastError() != ERROR_FILE_NOT_FOUND)
     return {Outcome::notPublished, "Cannot inspect the existing target"};
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  bool securityQueryNeedsPrivilege = diagnosticFullSecurity;
-#else
+  SecurityPrivilege privilege;
   bool securityQueryNeedsPrivilege = false;
-#endif
   if (existed) {
     if (!regularNonReparse(original.value))
       return {Outcome::notPublished, "Existing target is not a writable regular file"};
@@ -1193,15 +740,8 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     securityReadable = false;
 #endif
   if (!securityReadable) {
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-    if (!securityPrivilegeEnabled && !privilege.enable())
-#else
     if (!privilege.enable())
-#endif
       return {Outcome::notPublished, "Cannot inspect existing access-control policy fields"};
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-    securityPrivilegeEnabled = true;
-#endif
     securityQueryNeedsPrivilege = true;
     original.close();
     original = openOriginal(targetPath, true);
@@ -1221,24 +761,11 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       (existed && (saclFields & (SCOPE_SECURITY_INFORMATION |
           PROCESS_TRUST_LABEL_SECURITY_INFORMATION | ACCESS_FILTER_SECURITY_INFORMATION)) != 0) ||
       preserveSaclInheritance;
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  if (needsSecurityPrivilege && !securityPrivilegeEnabled) {
-    if (!privilege.enable())
-      return {Outcome::notPublished, "Existing access-control policy needs an unavailable security privilege"};
-    securityPrivilegeEnabled = true;
-  }
-#else
   if (needsSecurityPrivilege && !privilege.enable())
     return {Outcome::notPublished, "Existing access-control policy needs an unavailable security privilege"};
-#endif
   FileDigest originalDigest{};
   if (existed && !validateOnly && !digestFile(original.value, originalDigest))
     return {Outcome::notPublished, "Cannot snapshot the existing configuration contents"};
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  if (existed && !validateOnly && !diagnosticCheckpoint(
-          L"01-original-before-staging", targetPath, original.value, INVALID_HANDLE_VALUE))
-    return {Outcome::notPublished, "Could not record the original security diagnostic checkpoint"};
-#endif
   if (validateOnly)
     return {Outcome::ready, ""};
 
@@ -1286,13 +813,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   bool prepared = fileId(stage.value, stageId);
   char stagingFailureDetails[160] = {};
   const char *stagingFailure = "Cannot inspect staged file identity";
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  if (prepared && !diagnosticCheckpoint(L"02-stage-after-create", stagePath,
-                                        stage.value, original.value)) {
-    prepared = false;
-    stagingFailure = "Could not record the staging creation diagnostic checkpoint";
-  }
-#endif
   BYTE buffer[65536];
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
   while (prepared) {
@@ -1322,10 +842,15 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     stagingFailure = "Cannot preserve existing access-control metadata on staging file";
   }
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  if (prepared && existed && !diagnosticCheckpoint(L"03-stage-after-security", stagePath,
-                                                    stage.value, original.value)) {
-    prepared = false;
-    stagingFailure = "Could not record the staged security diagnostic checkpoint";
+  if (prepared && existed && originalSecurity.dacl &&
+      hasTestFault("security-stage-dacl-control-mismatch")) {
+    const DWORD status = SetSecurityInfo(stage.value, SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        nullptr, nullptr, originalSecurity.dacl, nullptr);
+    if (status != ERROR_SUCCESS) {
+      prepared = false;
+      stagingFailure = "Cannot create the staged DACL control mismatch fixture";
+    }
   }
 #endif
   Security stageSecurity;
@@ -1391,14 +916,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   if (std::strcmp(fault, "terminate-before-publish") == 0) ExitProcess(86);
 #endif
 
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  if (diagnosticEnabled() && !diagnosticCheckpoint(L"04-before-replacement", stagePath,
-                                                    stage.value, original.value)) {
-    cleanupStage(stage, stageDir, stagePath, stageDirectory, privateSecurity);
-    return {Outcome::notPublished, "Could not record the prepublication security diagnostic checkpoint"};
-  }
-#endif
-
   // Replace the target with one handle-based rename; this provides no compare-and-swap
   // or power-loss durability guarantee.
   const size_t bytes = offsetof(FILE_RENAME_INFO, FileName) +
@@ -1413,9 +930,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   const bool publicationReportedSuccess = SetFileInformationByHandle(stage.value,
       FileRenameInfoEx, rename, static_cast<DWORD>(renameBytes.size())) != FALSE;
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  if (diagnosticEnabled() && !diagnosticCheckpoint(L"05-after-replacement", targetPath,
-                                                    stage.value, original.value))
-    return {Outcome::indeterminate, "Could not record the postpublication security diagnostic checkpoint"};
   if (std::strcmp(fault, "terminate-after-publish") == 0) ExitProcess(86);
 #endif
 
@@ -1425,59 +939,27 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   const bool finalIsStage = final.valid() && regularNonReparse(final.value) &&
       fileId(final.value, finalId) &&
       sameId(finalId, stageId);
-  std::string finalSecurityFailure;
   if (finalIsStage) {
     Security finalSecurity;
     if (existed) {
-      if (!finalSecurity.read(final.value, true)) {
-        finalSecurityFailure = "Published target security could not be inspected";
-#if !defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-        return {Outcome::indeterminate, finalSecurityFailure};
-#else
-        if (!diagnosticEnabled()) return {Outcome::indeterminate, finalSecurityFailure};
-#endif
-      } else if (const char *mismatch = securityMismatch(originalSecurity, finalSecurity, true)) {
-        if (std::strcmp(mismatch, "Security DACL control flags differ from the original") == 0 &&
-            daclControlFlagsMismatch(originalSecurity, finalSecurity, true)) {
+      if (!finalSecurity.read(final.value, true))
+        return {Outcome::indeterminate, "Published target security could not be inspected"};
+    if (const char *mismatch = securityMismatch(originalSecurity, finalSecurity, true)) {
+        if (daclControlFlagsMismatch(originalSecurity, finalSecurity)) {
           char details[160] = {};
           std::snprintf(details, sizeof(details),
               "Security DACL control flags differ from the original (original=0x%04X published=0x%04X)",
               static_cast<unsigned int>(originalSecurity.control),
               static_cast<unsigned int>(finalSecurity.control));
-          finalSecurityFailure = details;
-        } else {
-          finalSecurityFailure = mismatch;
+          return {Outcome::indeterminate, details};
         }
-#if !defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-        return {Outcome::indeterminate, finalSecurityFailure};
-#else
-        if (!diagnosticEnabled()) return {Outcome::indeterminate, finalSecurityFailure};
-#endif
+        return {Outcome::indeterminate, mismatch};
       }
     } else if (!privateSecurity.verify(final.value, false, true)) {
-      finalSecurityFailure = "Published target security could not be verified";
-#if !defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-      return {Outcome::indeterminate, finalSecurityFailure};
-#else
-      if (!diagnosticEnabled()) return {Outcome::indeterminate, finalSecurityFailure};
-#endif
+      return {Outcome::indeterminate, "Published target security could not be verified"};
     }
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-    if (diagnosticEnabled()) {
-      original.close();
-      if (!diagnosticCheckpoint(L"06-after-original-handle-close", targetPath,
-                                stage.value, INVALID_HANDLE_VALUE))
-        return {Outcome::indeterminate, "Could not record the original-handle-close diagnostic checkpoint"};
-    }
-#endif
     final.close();
     stage.close();
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-    if (diagnosticEnabled() && !diagnosticCheckpoint(
-            L"07-after-replacement-handles-close", targetPath,
-            INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE))
-      return {Outcome::indeterminate, "Could not record the replacement-handle-close diagnostic checkpoint"};
-#endif
     stageDir.close();
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
     if (std::strcmp(fault, "output-overflow-after-publish") == 0) {
@@ -1491,17 +973,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     if (std::strcmp(fault, "cleanup-warning") == 0)
       return {Outcome::cleanupWarning, "Injected staging cleanup failure after publication"};
 #endif
-    const bool stageDirectoryRemoved = RemoveDirectoryW(stageDirectory.c_str()) != FALSE;
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-    if (diagnosticEnabled() && !diagnosticCheckpoint(
-            L"08-after-stage-directory-removal", targetPath,
-        INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE,
-        stageDirectory.c_str(), stageDirectoryRemoved))
-      return {Outcome::indeterminate, "Could not record the staging-directory-removal diagnostic checkpoint"};
-#endif
-    if (!finalSecurityFailure.empty())
-      return {Outcome::indeterminate, finalSecurityFailure};
-    if (!stageDirectoryRemoved)
+    if (!RemoveDirectoryW(stageDirectory.c_str()))
       return {Outcome::cleanupWarning, "Published, but private staging directory cleanup failed"};
     return {Outcome::published, ""};
   }
@@ -1539,10 +1011,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  if (argc == 3 && std::wcscmp(argv[1], L"--diagnostic-inspect") == 0)
-    return emitDiagnosticInspection(argv[2]);
-#endif
   if (argc != 3 || (std::wcscmp(argv[1], L"--validate") != 0 &&
                     std::wcscmp(argv[1], L"--publish") != 0))
     return emit({Outcome::notPublished, "Expected --validate or --publish and one absolute path"});
