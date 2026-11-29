@@ -531,7 +531,7 @@ test("production CLI recovers a lost reload response and reports restart-only st
 
 test("a running MCP server without administrative IPC keeps its loaded generation after CLI registration", async () => {
   const fixture = await createFixture();
-  const ipcDirectory = await mkdtemp(join("/tmp", "gpt-admin-disabled-"));
+  const ipcDirectory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "gpt-admin-disabled-"));
   await chmod(ipcDirectory, 0o700);
   const httpApp = createMcpHttpApp({ revisionStore: fixture.store, maxSessions: 4, sessionIdleTtlMs: 60_000 });
   const server = createServer(httpApp.app);
@@ -569,7 +569,7 @@ test("a running MCP server without administrative IPC keeps its loaded generatio
 
 test("built CLI registers an ordinary linked worktree and activates it for repo_list_roots", async () => {
   const fixture = await createFixture();
-  const ipcDirectory = await mkdtemp(join("/tmp", "gpt-worktree-admin-"));
+  const ipcDirectory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "gpt-worktree-admin-"));
   await chmod(ipcDirectory, 0o700);
   const linkedRoot = join(fixture.directory, "linked worktree");
   let localAppData: string | undefined;
