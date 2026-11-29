@@ -1005,8 +1005,9 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       std::fflush(stdout);
     }
 #endif
-    // Recheck from a fresh handle after closing the original and staging handles;
-    // NTFS can finish inherited-DACL updates as the moved file's staging parent is removed.
+    // Close the destination directory before verification. NTFS can finish DACL inheritance
+    // after the rename's directory handles are released.
+    parent.close();
     if (verificationFailure.empty()) {
       Handle settled = openTarget(targetPath, needsSecurityPrivilege);
       if (!settled.valid() || !regularNonReparse(settled.value)) {
