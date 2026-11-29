@@ -191,6 +191,49 @@ Permission mode summary:
 | `write` | Read tools plus broad repo-local writes guarded by hard denied paths, secret checks, path sandboxing, and size limits. |
 | `ship` | Same write policy as `write`, plus local validation, stage, commit, recover, and cleanup operations. |
 
+## Register a Task Worktree
+
+Register a worktree only after creating it explicitly. Give it a distinct `repo_id`
+and use its canonical absolute root so it remains separate from the primary checkout:
+
+```bash
+git worktree add -b feature/review /worktrees/repo-review
+TASK_ROOT="$(cd "$(git -C /worktrees/repo-review rev-parse --show-toplevel)" && pwd -P)"
+REGISTRY="/absolute/path/to/intended-server-config.json"
+```
+
+`TASK_ROOT` is the physical, canonical root; `gpt-repo add` checks and stores
+that absolute path.
+
+Use the absolute registry path confirmed for the intended server. Check it before
+editing. Confirm that the status response shows the intended server PID and
+that its `Source` matches the exact registry path. If several instances use that
+source, select the intended PID. The example path and PID are illustrative.
+Rehearse the procedure with a disposable registry and isolated server. The
+owner retains control of any live MCP instance.
+
+```bash
+npm run config:status -- --instance 24190 --config "$REGISTRY"
+npm run check:config -- --config "$REGISTRY"
+npm run add -- "$TASK_ROOT" --id repo-review --mode read --config "$REGISTRY" --instance 24190
+```
+
+Use `--instance` when a server PID must be selected. Choose the least permission
+authorized for the work, normally `read`; use `write` or `ship` only when that
+broader access has been explicitly approved. `check:config` validates the saved
+document offline and does not activate it.
+
+A saved registration and a confirmed activation are separate results. Treat the
+worktree as active only after the intended server acknowledges the accepted
+generation and fingerprint, then verify the exact `repo_id` and canonical root
+through `repo_list_roots` on the intended connection. If no matching endpoint is
+reachable, the file may be saved while activation remains unconfirmed. Use the
+printed reload command to retry that saved edit; it retains the selected PID
+when one was specified. After an uncertain acknowledgement, check
+`config:status` first. Do not repeat `add` or `remove` to recover. Only the MCP
+server owner may start, stop, or restart that server or change its live
+connection.
+
 ## List Repositories
 
 Run `npm run list`. Use the listed `repo_id` in prompts such as:

@@ -9,6 +9,57 @@ import { runConnectGptCli } from "../src/cli/connect-gpt.js";
 import { ConfigurationAdminIpcError } from "../src/runtime/configuration-admin-error.js";
 import { ConfigurationAdminTargetError } from "../src/runtime/configuration-admin-client.js";
 
+function recoveryBoundaryConfigPath(sandbox: string): string {
+  const filename = process.platform === "win32"
+    ? "settings with $value `tick 'quote' & [brackets] (group);#.json"
+    : "settings with $value `tick 'quote' \"double\" \\backslash & [brackets] (group);#.json";
+  return join(sandbox, filename);
+}
+
+function recoveryCommandLine(output: string | readonly string[], operation: "reload" | "status"): string {
+  const lines = typeof output === "string" ? output.split(/\r?\n/) : output;
+  const commands = lines.filter((line) => line.startsWith(`gpt-repo config ${operation} `));
+  expect(commands).toHaveLength(1);
+  const command = commands[0];
+  if (!command) throw new Error(`Expected one standalone ${operation} recovery command.`);
+  expect(command).not.toMatch(/[.!?]$/);
+  return command;
+}
+
+async function captureRecoveryCommandArguments(command: string): Promise<string[]> {
+  if (process.platform === "win32") {
+    const script = [
+      "function gpt-repo {",
+      "  foreach ($argument in $args) {",
+      "    [Console]::Out.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$argument)))",
+      "  }",
+      "}",
+      command
+    ].join("\n");
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      encoding: "utf8",
+      windowsHide: true
+    });
+    if (result.error) throw result.error;
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim().split(/\r?\n/).map((argument) => Buffer.from(argument, "base64").toString("utf8"));
+  }
+
+  const stubDirectory = await mkdtemp(join(tmpdir(), "gpt-repo-argv-stub-"));
+  try {
+    await writeFile(join(stubDirectory, "gpt-repo"), "#!/bin/sh\nprintf '%s\\0' \"$@\"\n", { mode: 0o700 });
+    const result = spawnSync("/bin/sh", ["-c", command], {
+      windowsHide: true,
+      env: { ...process.env, PATH: `${stubDirectory}:${process.env.PATH ?? ""}` }
+    });
+    if (result.error) throw result.error;
+    expect(result.status, result.stderr?.toString("utf8")).toBe(0);
+    return result.stdout.toString("utf8").split("\0").filter((argument) => argument.length > 0);
+  } finally {
+    await rm(stubDirectory, { recursive: true, force: true });
+  }
+}
+
 describe("connect-gpt config CLI", () => {
   test("add and remove preserve unrelated registrations and configuration settings", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-preserve-"));
@@ -46,7 +97,7 @@ describe("connect-gpt config CLI", () => {
 
   test("prints the resolved config path with spaces when activation has no matching endpoint", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-space-"));
-    const configPath = join(sandbox, "settings with spaces.json");
+    const configPath = recoveryBoundaryConfigPath(sandbox);
     const repoRoot = join(sandbox, "repo");
     await mkdir(join(repoRoot, ".git"), { recursive: true });
 
@@ -54,7 +105,9 @@ describe("connect-gpt config CLI", () => {
 
     expect(result.code).toBe(0);
     expect(result.stdout).toContain(`saved to ${configPath}`);
-    expect(result.stdout).toContain(`--config ${JSON.stringify(configPath)}`);
+    expect(await captureRecoveryCommandArguments(recoveryCommandLine(result.stdout, "reload"))).toEqual([
+      "config", "reload", "--config", configPath
+    ]);
     expect(result.stdout).toContain("restart it with this configuration path");
   });
 
@@ -150,8 +203,9 @@ describe("connect-gpt config CLI", () => {
     const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-rejected-"));
     const repoRoot = join(sandbox, "repo");
     await mkdir(join(repoRoot, ".git"), { recursive: true });
+    const configPath = recoveryBoundaryConfigPath(sandbox);
     const stderr: string[] = [];
-    const code = await runConnectGptCli(["add", repoRoot, "--id", "added", "--instance", "42", "--config", "config.json"], {
+    const code = await runConnectGptCli(["add", repoRoot, "--id", "added", "--instance", "42", "--config", configPath], {
       cwd: sandbox,
       env: {},
       stdout: () => undefined,
@@ -169,7 +223,9 @@ describe("connect-gpt config CLI", () => {
 
     expect(code).toBe(1);
     expect(stderr.join("\n")).toContain("This attempt published no active configuration");
-    expect(stderr.join("\n")).toContain(`--instance 42 --config ${JSON.stringify(join(sandbox, "config.json"))}`);
+    expect(await captureRecoveryCommandArguments(recoveryCommandLine(stderr, "reload"))).toEqual([
+      "config", "reload", "--instance", "42", "--config", configPath
+    ]);
     expect(stderr.join("\n")).not.toContain("active generation=");
     expect(stderr.join("\n")).not.toContain("active source_sha256=");
   });
@@ -178,13 +234,14 @@ describe("connect-gpt config CLI", () => {
     const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-recovery-"));
     const repoRoot = join(sandbox, "repo");
     await mkdir(join(repoRoot, ".git"), { recursive: true });
+    const configPath = recoveryBoundaryConfigPath(sandbox);
     const ambiguousOutput: string[] = [];
     const ambiguousError = new ConfigurationAdminTargetError(
       "AMBIGUOUS_INSTANCE",
       "Several reachable servers match.",
       [41, 42]
     );
-    const ambiguous = await runConnectGptCli(["add", repoRoot, "--id", "added", "--config", "config.json"], {
+    const ambiguous = await runConnectGptCli(["add", repoRoot, "--id", "added", "--config", configPath], {
       cwd: sandbox,
       env: {},
       stdout: () => undefined,
@@ -193,20 +250,20 @@ describe("connect-gpt config CLI", () => {
       configurationAdminReload: async () => { throw ambiguousError; }
     });
     expect(ambiguous).toBe(1);
-    expect(ambiguousOutput.join("\n")).toContain("matching PIDs: 41, 42");
-    expect(ambiguousOutput.join("\n")).toContain(
-      `gpt-repo config reload --instance <PID> --config ${JSON.stringify(join(sandbox, "config.json"))}`
-    );
+    expect(ambiguousOutput.join("\n")).toContain("PIDs: 41, 42");
+    expect(ambiguousOutput.join("\n")).toContain("Replace <PID> with one of the listed PIDs");
+    expect(await captureRecoveryCommandArguments(recoveryCommandLine(ambiguousOutput, "reload"))).toEqual([
+      "config", "reload", "--instance", "<PID>", "--config", configPath
+    ]);
     expect(ambiguousOutput.join("\n")).not.toContain("gpt-repo config add");
     expect(ambiguousOutput.join("\n")).not.toContain("gpt-repo config remove");
 
-    const configPath = join(sandbox, "config.json");
     await writeFile(configPath, JSON.stringify({
       repos: [{ repo_id: "old", display_name: "Old", root: repoRoot }],
       limits: {}
     }));
     const indeterminateOutput: string[] = [];
-    const indeterminate = await runConnectGptCli(["remove", "old", "--instance", "42", "--config", "config.json"], {
+    const indeterminate = await runConnectGptCli(["remove", "old", "--instance", "42", "--config", configPath], {
       cwd: sandbox,
       env: {},
       stdout: () => undefined,
@@ -217,7 +274,9 @@ describe("connect-gpt config CLI", () => {
       }
     });
     expect(indeterminate).toBe(1);
-    expect(indeterminateOutput.join("\n")).toContain(`gpt-repo config status --instance 42 --config ${JSON.stringify(configPath)}`);
+    expect(await captureRecoveryCommandArguments(recoveryCommandLine(indeterminateOutput, "status"))).toEqual([
+      "config", "status", "--instance", "42", "--config", configPath
+    ]);
   });
 
   test("fails after saving when the selected source identity is unavailable", async () => {
@@ -315,7 +374,9 @@ describe("connect-gpt config CLI", () => {
     });
 
     expect(code).toBe(0);
-    expect(stdout.join("\n")).toContain(`gpt-repo config reload --config ${JSON.stringify(configPath)}`);
+    expect(await captureRecoveryCommandArguments(recoveryCommandLine(stdout, "reload"))).toEqual([
+      "config", "reload", "--config", configPath
+    ]);
     expect(stdout.join("\n")).toContain("restart it with this configuration path");
     expect(stdout.join("\n")).not.toContain("gpt-repo config add");
     expect(stdout.join("\n")).not.toContain("gpt-repo config remove");
@@ -503,7 +564,9 @@ describe("connect-gpt config CLI", () => {
     expect(added.stdout).toContain("repo_id=demo-repo");
     expect(added.stdout).toContain("mode=read");
     expect(added.stdout).toContain("activation is unconfirmed because no matching endpoint is reachable");
-    expect(added.stdout).toContain(`gpt-repo config reload --config ${JSON.stringify(configPath)}`);
+    expect(await captureRecoveryCommandArguments(recoveryCommandLine(added.stdout, "reload"))).toEqual([
+      "config", "reload", "--config", configPath
+    ]);
 
     const listed = await runCli(["list", "--config", configPath], sandbox);
     expect(listed.code).toBe(0);

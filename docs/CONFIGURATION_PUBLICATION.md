@@ -63,6 +63,13 @@ A saved removal may leave the previous server revision active until reload or
 restart. Configuration edits use last-writer-wins behavior; a later edit may
 replace an earlier one.
 
+Recovery commands are printed on their own lines with the resolved config path
+quoted for POSIX-compatible shells on macOS/Linux and PowerShell on Windows.
+The Windows form is for PowerShell 5.1 or PowerShell 7; Command Prompt and fish
+are not supported for copied recovery commands. The [setup guide](SETUP.md#register-a-task-worktree)
+describes registering an explicitly created task worktree and verifying that
+the intended connection recognizes it.
+
 ## Filesystem protections
 
 The adapter creates a private staging directory on the destination volume and

@@ -417,10 +417,9 @@ async function activateSavedConfiguration(
     if (error instanceof ConfigurationAdminTargetError && error.code === "AMBIGUOUS_INSTANCE") {
       const matchingPids = error.matchingPids;
       if (matchingPids && matchingPids.length > 0) {
-        io.stderr(
-          `Configuration was saved to ${configPath}, but activation was not attempted because multiple reachable servers match (matching PIDs: ${matchingPids.join(", ")}). ` +
-          `Choose one of those PIDs and run: gpt-repo config reload --instance <PID> --config ${JSON.stringify(configPath)}.`
-        );
+        io.stderr(`Configuration was saved to ${configPath}, but activation was not attempted because multiple reachable servers match (PIDs: ${matchingPids.join(", ")}).`);
+        io.stderr("Replace <PID> with one of the listed PIDs before running this reload command:");
+        io.stderr(renderRecoveryCommand("reload", configPath, "<PID>"));
       } else {
         io.stderr(`Configuration was saved, but activation was not attempted. ${error.message}`);
       }
@@ -440,10 +439,10 @@ async function activateSavedConfiguration(
     if (error instanceof ConfigurationAdminIpcError && error.phase === "indeterminate") {
       const pid = error.serverPid ?? instancePid;
       const target = pid === undefined ? "the selected server" : `server PID ${pid}`;
-      const statusCommand = pid === undefined
-        ? `gpt-repo config status --config ${JSON.stringify(configPath)}`
-        : `gpt-repo config status --instance ${pid} --config ${JSON.stringify(configPath)}`;
-      io.stderr(`Configuration activation outcome is indeterminate for ${target}. Check status first: ${statusCommand}. ${error.message}`);
+      io.stderr(`Configuration activation outcome is indeterminate for ${target}; do not repeat add or remove.`);
+      io.stderr("Check status before taking further action:");
+      io.stderr(renderRecoveryCommand("status", configPath, pid));
+      io.stderr(error.message);
       return 1;
     }
     if (error instanceof ConfigurationAdminIpcError && error.phase === "pre-dispatch") {
@@ -461,11 +460,10 @@ async function activateSavedConfiguration(
   }
 
   if (response.outcome === "rejected") {
-    io.stderr(
-      `Server PID ${response.server_pid} rejected this activation attempt [${response.rejection_code}]: ${response.rejection_message} ` +
-      `This attempt published no active configuration. The saved file remains at ${configPath}; correct it, then reload with: ` +
-      `gpt-repo config reload --instance ${response.server_pid} --config ${JSON.stringify(configPath)}.`
-    );
+    io.stderr(`Server PID ${response.server_pid} rejected this activation attempt [${response.rejection_code}]: ${response.rejection_message}`);
+    io.stderr(`This attempt published no active configuration. The saved file remains at ${configPath}.`);
+    io.stderr("After correcting the saved file, reload it with:");
+    io.stderr(renderRecoveryCommand("reload", configPath, response.server_pid));
     return 1;
   }
 
@@ -479,10 +477,31 @@ async function activateSavedConfiguration(
 
 function reportManualActivation(configPath: string, io: CliIo): void {
   io.stdout(`Configuration saved to ${configPath}; activation is unconfirmed because no matching endpoint is reachable.`);
-  io.stdout(
-    `Manually reload it with: gpt-repo config reload --config ${JSON.stringify(configPath)}. ` +
-    "If no matching server is running, restart it with this configuration path."
-  );
+  io.stdout("Reload the saved configuration when the intended server is available:");
+  io.stdout(renderRecoveryCommand("reload", configPath));
+  io.stdout("If the intended server is stopped, restart it with this configuration path.");
+}
+
+/**
+ * Renders recovery commands for POSIX-compatible shells on macOS/Linux and PowerShell on Windows.
+ * The Windows form is not intended for Command Prompt, and neither form targets fish.
+ */
+function renderRecoveryCommand(
+  operation: "reload" | "status",
+  configPath: string,
+  instancePid?: number | string
+): string {
+  const pidOption = instancePid === undefined
+    ? ""
+    : ` --instance ${quoteRecoveryArgument(String(instancePid))}`;
+  return `gpt-repo config ${operation}${pidOption} --config ${quoteRecoveryArgument(configPath)}`;
+}
+
+function quoteRecoveryArgument(value: string): string {
+  if (process.platform === "win32") {
+    return `'${value.replace(/'/g, "''")}'`;
+  }
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 async function handleCheck(configPath: string, io: CliIo): Promise<number> {
