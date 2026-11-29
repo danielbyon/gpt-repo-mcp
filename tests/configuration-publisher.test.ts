@@ -324,12 +324,7 @@ describe("configuration publisher", () => {
       expect(before.aces.every((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
 
       const result = await publishConfiguration(configPath, "replacement unmarked inherited registry\n");
-
-      expect(result).toMatchObject({
-        outcome: "indeterminate",
-        reason: expect.stringContaining("DACL inheritance flags differ from the original")
-      });
-      expect(await readFile(configPath, "utf8")).toBe("replacement unmarked inherited registry\n");
+      const contentsAfter = await readFile(configPath, "utf8");
       const after = inspectWindowsDescriptor(configPath);
       const handleAfter = inspectWindowsDescriptor(configPath, "handle");
       const sddlAfter = readWindowsDaclSddl(configPath);
@@ -338,6 +333,11 @@ describe("configuration publisher", () => {
         handle: handleAfter,
         sddl: sddlAfter
       })}`);
+      expect(result).toMatchObject({
+        outcome: "indeterminate",
+        reason: expect.stringContaining("DACL inheritance flags differ from the original")
+      });
+      expect(contentsAfter).toBe("replacement unmarked inherited registry\n");
       expect(handleAfter).toEqual(after);
       expect(after.fileIdentity).not.toBe(before.fileIdentity);
       expect(after.controlFlags & 0x0400).toBe(0x0400);
