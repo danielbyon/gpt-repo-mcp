@@ -92,7 +92,7 @@ public static class WindowsSecurityInspector
         IntPtr descriptorPointer = IntPtr.Zero;
         IntPtr file = IntPtr.Zero;
         file = CreateFile(path, 0x00020000 | 0x00000080, 0x00000001 | 0x00000002 | 0x00000004,
-            IntPtr.Zero, 3, 0x00000080, IntPtr.Zero);
+            IntPtr.Zero, 3, 0x00000080 | 0x02000000, IntPtr.Zero);
         if (file == new IntPtr(-1))
             throw new InvalidOperationException("CreateFileW failed with error " + Marshal.GetLastWin32Error() + ".");
 

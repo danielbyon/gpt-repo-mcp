@@ -187,8 +187,7 @@ describe("configuration publisher", () => {
     "default",
     "protected",
     "inherited",
-    "inherited-only",
-    "unmarked-inherited-only"
+    "inherited-only"
   ] as const)(
     "preserves the %s DACL through the production publisher",
     async (fixture) => {
@@ -198,7 +197,7 @@ describe("configuration publisher", () => {
       const existingParentPrincipal = "*S-1-5-11";
       const addedParentPrincipal = "*S-1-5-7";
       const explicitChildPrincipal = "*S-1-5-32-546";
-      const inheritedOnly = fixture === "inherited-only" || fixture === "unmarked-inherited-only";
+      const inheritedOnly = fixture === "inherited-only";
       const hasExistingParentAce = fixture === "protected" || fixture === "inherited" || fixture === "inherited-only";
 
       if (hasExistingParentAce) {
@@ -230,7 +229,6 @@ describe("configuration publisher", () => {
       } else {
         expect(original.aces.length).toBeGreaterThan(0);
         expect(original.aces.every((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
-        if (fixture === "unmarked-inherited-only") expect(original.controlFlags & 0x0400).toBe(0);
       }
       expect(original.daclProtected).toBe(fixture === "protected");
       if (fixture === "inherited" || fixture === "inherited-only")
@@ -305,6 +303,57 @@ describe("configuration publisher", () => {
     30_000
   );
 
+  test.skipIf(process.platform !== "win32")(
+    "reports indeterminate persistence when cleanup changes an unmarked inherited DACL",
+    async () => {
+      const sandbox = await createSandbox();
+      const configPath = join(sandbox, "unmarked-inherited.json");
+      await writeFile(configPath, "original unmarked inherited registry\n");
+      const before = inspectWindowsDescriptor(configPath);
+      const handleBefore = inspectWindowsDescriptor(configPath, "handle");
+      const sddlBefore = readWindowsDaclSddl(configPath);
+      console.info(`Windows unmarked inherited DACL before publication ${JSON.stringify({
+        named: before,
+        handle: handleBefore,
+        sddl: sddlBefore
+      })}`);
+      expect(handleBefore).toEqual(before);
+      expect(before.daclProtected).toBe(false);
+      expect(before.controlFlags & 0x0400).toBe(0);
+      expect(before.aces.length).toBeGreaterThan(0);
+      expect(before.aces.every((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
+
+      const result = await publishConfiguration(configPath, "replacement unmarked inherited registry\n");
+
+      expect(result).toMatchObject({
+        outcome: "indeterminate",
+        reason: expect.stringContaining("DACL inheritance flags differ from the original")
+      });
+      expect(await readFile(configPath, "utf8")).toBe("replacement unmarked inherited registry\n");
+      const after = inspectWindowsDescriptor(configPath);
+      const handleAfter = inspectWindowsDescriptor(configPath, "handle");
+      const sddlAfter = readWindowsDaclSddl(configPath);
+      console.info(`Windows unmarked inherited DACL after publication ${JSON.stringify({
+        named: after,
+        handle: handleAfter,
+        sddl: sddlAfter
+      })}`);
+      expect(handleAfter).toEqual(after);
+      expect(after.fileIdentity).not.toBe(before.fileIdentity);
+      expect(after.controlFlags & 0x0400).toBe(0x0400);
+      expect(after.aces.every((ace) => (ace.flags & 0x10) === 0)).toBe(true);
+      const aceFields = (descriptor: WindowsDescriptorSnapshot) => descriptor.aces.map((ace) => ({
+        order: ace.order,
+        type: ace.type,
+        accessMask: ace.accessMask,
+        sid: ace.sid
+      }));
+      expect(aceFields(after)).toEqual(aceFields(before));
+      expect(sddlAfter).not.toBe(sddlBefore);
+    },
+    30_000
+  );
+
   test.skipIf(process.platform !== "win32")("reports the staged DACL control mismatch category", async () => {
     const sandbox = await createSandbox();
     const configPath = join(sandbox, "dacl-control-mismatch.json");
@@ -350,6 +399,7 @@ describe("configuration publisher", () => {
     const sandbox = await createSandbox();
     const configPath = join(sandbox, "dacl-control-final-mismatch.json");
     await writeFile(configPath, "original final mismatch registry\n");
+    execFileSync("icacls.exe", [configPath, "/grant", "*S-1-5-32-546:(R)"], { stdio: "ignore" });
     const descriptorBefore = inspectWindowsDescriptor(configPath);
     const handleBefore = inspectWindowsDescriptor(configPath, "handle");
     const sddlBefore = readWindowsDaclSddl(configPath);
@@ -390,6 +440,7 @@ describe("configuration publisher", () => {
     const sandbox = await createSandbox();
     const configPath = join(sandbox, "dacl-category-final-mismatch.json");
     await writeFile(configPath, "original final category registry\n");
+    execFileSync("icacls.exe", [configPath, "/grant", "*S-1-5-32-546:(R)"], { stdio: "ignore" });
     const descriptorBefore = inspectWindowsDescriptor(configPath);
     expect(descriptorBefore.daclProtected).toBe(false);
 

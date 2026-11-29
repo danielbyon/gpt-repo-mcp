@@ -1004,6 +1004,37 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       std::fflush(stdout);
     }
 #endif
+    // Recheck from a fresh handle after closing the staging handles; NTFS can finish
+    // inherited-DACL updates as the moved file's staging parent is removed.
+    if (verificationFailure.empty()) {
+      Handle settled = openTarget(targetPath, needsSecurityPrivilege);
+      if (!settled.valid() || !regularNonReparse(settled.value)) {
+        verificationFailure = "Published target could not be inspected after staging cleanup";
+      } else if (existed) {
+        Security settledSecurity;
+        if (!settledSecurity.read(settled.value, true)) {
+          verificationFailure = "Published target security could not be inspected after staging cleanup";
+        } else {
+          const SecurityMismatch mismatch = securityMismatch(originalSecurity, settledSecurity, true);
+          if (mismatch.message) {
+            if (mismatch.category == SecurityMismatchCategory::daclControlFlags) {
+              char details[192] = {};
+              std::snprintf(details, sizeof(details),
+                  "%s after staging cleanup (original=0x%04X published=0x%04X)",
+                  mismatch.message,
+                  static_cast<unsigned int>(originalSecurity.control),
+                  static_cast<unsigned int>(settledSecurity.control));
+              verificationFailure = details;
+            } else {
+              verificationFailure = std::string(mismatch.message) + " after staging cleanup";
+            }
+          }
+        }
+      } else if (!privateSecurity.verify(settled.value, false, true)) {
+        verificationFailure = "Published target security could not be verified after staging cleanup";
+      }
+      settled.close();
+    }
     if (!verificationFailure.empty()) {
       if (!stageDirectoryRemoved)
         verificationFailure += "; private staging directory cleanup also failed";
