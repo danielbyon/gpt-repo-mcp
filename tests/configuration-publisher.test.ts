@@ -502,7 +502,6 @@ async function runWindowsInheritanceDiagnostic(
   const configPath = join(directory, fixture === "default" ? "default-config.json" : "config.json");
   const peerPath = join(directory, fixture === "default" ? "default-peer.json" : "untouched-peer.json");
   const traceDirectory = join(directory, fixture === "default" ? "default-trace" : "trace");
-  await mkdir(traceDirectory);
 
   const preexistingPrincipal = "*S-1-5-7";
   const addedPrincipal = "*S-1-5-32-546";
@@ -519,6 +518,7 @@ async function runWindowsInheritanceDiagnostic(
     for (const path of [configPath, peerPath])
       execFileSync("icacls.exe", [path, "/grant", `${explicitPrincipal}:(W)`], { stdio: "ignore" });
   }
+  await mkdir(traceDirectory);
 
   const helper = startWindowsDiagnosticPublisher(configPath, traceDirectory);
   const checkpointRecords: Array<Record<string, unknown>> = [];
