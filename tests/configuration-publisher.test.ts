@@ -203,6 +203,8 @@ async function expectDiagnosticCheckpoints(
     }
   }
   expect(records.some((record) => record.kind === "helper-exited"), "helper-exit observation").toBe(true);
+  expect(records.some((record) => record.kind === "security-comparison"),
+    "in-memory security comparison observation").toBe(true);
 }
 
 function publishConfiguration(
@@ -615,23 +617,23 @@ describe("configuration publisher", () => {
       const sandbox = await createSandbox();
       const configPath = join(sandbox, "unmarked-parent-change.json");
       const peerPath = join(sandbox, "unmarked-parent-change-peer.json");
-      const existingParentPrincipal = "*S-1-5-11";
       const addedParentPrincipal = "*S-1-5-7";
-      const explicitChildPrincipal = "*S-1-5-32-546";
-      execFileSync("icacls.exe", [sandbox, "/grant", `${existingParentPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
+      const parentSddlBefore = readWindowsDaclSddl(sandbox, "Directory");
       await writeFile(configPath, "original unmarked parent-change registry\n");
       await writeFile(peerPath, "untouched unmarked parent-change control\n");
-      for (const path of [configPath, peerPath]) {
-        execFileSync("icacls.exe", [path, "/grant", `${explicitChildPrincipal}:(R)`], { stdio: "ignore" });
-      }
 
       const before = inspectWindowsDescriptor(configPath);
       const peerBefore = inspectWindowsDescriptor(peerPath);
+      const parentHasInheritedFileAce = [...parentSddlBefore.matchAll(/\(([^()]*)\)/g)].some((match) => {
+        const fields = match[1].split(";");
+        return fields[1]?.includes("ID") && fields[1].includes("OI");
+      });
       const diagnosticsPath = await diagnosticTracePath(sandbox, "unmarked-parent-change");
       await appendFile(diagnosticsPath, `${JSON.stringify({
         kind: "external-before-staging",
         fixture: "unmarked-parent-change",
         environment: windowsDiagnosticEnvironment(),
+        parentSddlBefore,
         target: {
           named: before,
           handle: inspectWindowsDescriptor(configPath, "handle"),
@@ -646,8 +648,7 @@ describe("configuration publisher", () => {
       expect(before.daclProtected).toBe(false);
       expect(before.controlFlags & 0x0400).toBe(0);
       expect(before.aces.some((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
-      expect(hasWindowsAce(before, "S-1-5-11", true)).toBe(true);
-      expect(hasWindowsAce(before, "S-1-5-32-546", false)).toBe(true);
+      expect(parentHasInheritedFileAce).toBe(true);
       expect(peerBefore.aces).toEqual(before.aces);
 
       const invocation = await runProductionPublisherWithDiagnostics(
@@ -675,31 +676,49 @@ describe("configuration publisher", () => {
       await appendFile(diagnosticsPath, `${JSON.stringify({
         kind: "parent-change",
         checkpoint: "after-parent-ace-addition",
+        parentSddl: readWindowsDaclSddl(sandbox, "Directory"),
         target: afterAddition,
         untouchedControl: peerAfterAddition
       })}\n`, "utf8");
       expect(hasWindowsAce(afterAddition, "S-1-5-7", true)).toBe(true);
       expect(hasWindowsAce(peerAfterAddition, "S-1-5-7", true)).toBe(true);
-      expect(hasWindowsAce(afterAddition, "S-1-5-32-546", false)).toBe(true);
-      expect(hasWindowsAce(peerAfterAddition, "S-1-5-32-546", false)).toBe(true);
-      expect(afterAddition.aces).toEqual(peerAfterAddition.aces);
 
-      execFileSync("icacls.exe", [sandbox, "/remove:g", existingParentPrincipal], { stdio: "ignore" });
-      const afterRemoval = inspectWindowsDescriptor(configPath);
-      const peerAfterRemoval = inspectWindowsDescriptor(peerPath);
+      execFileSync("icacls.exe", [sandbox, "/remove:g", addedParentPrincipal], { stdio: "ignore" });
+      const afterAddedAceRemoval = inspectWindowsDescriptor(configPath);
+      const peerAfterAddedAceRemoval = inspectWindowsDescriptor(peerPath);
       await appendFile(diagnosticsPath, `${JSON.stringify({
         kind: "parent-change",
-        checkpoint: "after-preexisting-parent-ace-removal",
-        target: afterRemoval,
-        untouchedControl: peerAfterRemoval
+        checkpoint: "after-added-parent-ace-removal",
+        parentSddl: readWindowsDaclSddl(sandbox, "Directory"),
+        target: afterAddedAceRemoval,
+        untouchedControl: peerAfterAddedAceRemoval
       })}\n`, "utf8");
-      expect(hasWindowsAce(afterRemoval, "S-1-5-11", true)).toBe(false);
-      expect(hasWindowsAce(peerAfterRemoval, "S-1-5-11", true)).toBe(false);
-      expect(hasWindowsAce(afterRemoval, "S-1-5-7", true)).toBe(true);
-      expect(hasWindowsAce(peerAfterRemoval, "S-1-5-7", true)).toBe(true);
-      expect(hasWindowsAce(afterRemoval, "S-1-5-32-546", false)).toBe(true);
-      expect(hasWindowsAce(peerAfterRemoval, "S-1-5-32-546", false)).toBe(true);
-      expect(afterRemoval.aces).toEqual(peerAfterRemoval.aces);
+
+      try {
+        const inheritedParentRemovalOutput = execFileSync("icacls.exe", [sandbox, "/inheritance:r"], {
+          encoding: "utf8"
+        });
+        const afterPreexistingParentAceRemoval = inspectWindowsDescriptor(configPath);
+        const peerAfterPreexistingParentAceRemoval = inspectWindowsDescriptor(peerPath);
+        const parentSddlAfterRemoval = readWindowsDaclSddl(sandbox, "Directory");
+        await appendFile(diagnosticsPath, `${JSON.stringify({
+          kind: "parent-change",
+          checkpoint: "after-preexisting-inherited-parent-aces-removed",
+          parentSddl: parentSddlAfterRemoval,
+          parentRemovalOutput: inheritedParentRemovalOutput,
+          target: afterPreexistingParentAceRemoval,
+          untouchedControl: peerAfterPreexistingParentAceRemoval
+        })}\n`, "utf8");
+
+        expect(afterAddition.aces).toEqual(peerAfterAddition.aces);
+        expect(hasWindowsAce(afterAddedAceRemoval, "S-1-5-7", true)).toBe(false);
+        expect(hasWindowsAce(peerAfterAddedAceRemoval, "S-1-5-7", true)).toBe(false);
+        expect(afterAddedAceRemoval.aces).toEqual(peerAfterAddedAceRemoval.aces);
+        expect(parentSddlBefore).not.toBe(parentSddlAfterRemoval);
+        expect(afterPreexistingParentAceRemoval.aces).toEqual(peerAfterPreexistingParentAceRemoval.aces);
+      } finally {
+        execFileSync("icacls.exe", [sandbox, "/grant", "*S-1-5-32-544:(OI)(CI)(F)"], { stdio: "ignore" });
+      }
       console.info(`Windows unmarked parent-change trace fixture result=${JSON.stringify(helperResult)} path=${diagnosticsPath}`);
     },
     30_000

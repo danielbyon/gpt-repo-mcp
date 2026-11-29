@@ -550,6 +550,27 @@ class DiagnosticTrace {
     }
   }
 
+  void securityComparison(const Security &original, const Security &staged,
+                          const SecurityMismatch &mismatch) const {
+    if (!enabled()) return;
+    const char *category = mismatch.category == SecurityMismatchCategory::daclControlFlags
+        ? "dacl-control-flags" : "other";
+    const std::string reason = mismatch.message
+        ? "\"" + std::string(mismatch.message) + "\"" : "null";
+    append(std::string("{\"kind\":\"security-comparison\",\"checkpoint\":\"before-replacement\"") +
+        ",\"originalControlFlags\":" + std::to_string(original.control) +
+        ",\"stagedControlFlags\":" + std::to_string(staged.control) +
+        ",\"originalDaclPresent\":" + (original.dacl ? "true" : "false") +
+        ",\"stagedDaclPresent\":" + (staged.dacl ? "true" : "false") +
+        ",\"originalDaclAceCount\":" +
+            std::to_string(original.dacl ? original.dacl->AceCount : 0) +
+        ",\"stagedDaclAceCount\":" +
+            std::to_string(staged.dacl ? staged.dacl->AceCount : 0) +
+        ",\"originalDescriptorHex\":\"" + descriptorHex(original.descriptor) +
+        "\",\"stagedDescriptorHex\":\"" + descriptorHex(staged.descriptor) +
+        "\",\"mismatchCategory\":\"" + category + "\",\"mismatch\":" + reason + "}");
+  }
+
  private:
   void append(const std::string &line) const {
     HANDLE output = CreateFileW(outputPath_.c_str(), FILE_APPEND_DATA,
@@ -696,6 +717,12 @@ void diagnosticCheckpoint(const char *name, HANDLE file, bool includeAccessSacl,
   if (activeDiagnosticTrace)
     activeDiagnosticTrace->checkpoint(name, file, includeAccessSacl, operation,
                                       operationMask, operationStatus);
+}
+
+void diagnosticSecurityComparison(const Security &original, const Security &staged,
+                                  const SecurityMismatch &mismatch) {
+  if (activeDiagnosticTrace)
+    activeDiagnosticTrace->securityComparison(original, staged, mismatch);
 }
 
 bool eligiblePath(const std::wstring &path, std::wstring &parent, std::wstring &name) {
@@ -1104,6 +1131,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
 #endif
   if (prepared && existed) {
     const SecurityMismatch mismatch = securityMismatch(originalSecurity, stageSecurity, true);
+    diagnosticSecurityComparison(originalSecurity, stageSecurity, mismatch);
     if (mismatch.message) {
       prepared = false;
       stagingFailure = mismatch.message;
