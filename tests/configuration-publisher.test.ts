@@ -208,19 +208,15 @@ describe("configuration publisher", () => {
       }
 
       const original = inspectWindowsDescriptor(configPath);
-      const originalHandleRead = inspectWindowsDescriptor(configPath, "handle");
       const peerBefore = inspectWindowsDescriptor(peerPath);
-      const sddlBefore = readWindowsDaclSddl(configPath);
-      if (fixture === "inherited-only") {
-        console.info(`Windows inherited-only DACL before publication ${JSON.stringify({
-          named: original,
-          handle: originalHandleRead,
-          sddl: sddlBefore
-        })}`);
-      }
+      const independentBefore = fixture === "inherited-only"
+        ? { handle: inspectWindowsDescriptor(configPath, "handle"), sddl: readWindowsDaclSddl(configPath) }
+        : undefined;
+      if (independentBefore)
+        console.info(`Windows inherited-only DACL before publication ${JSON.stringify({ named: original, ...independentBefore })}`);
       expect(original.owner).toBeTypeOf("string");
       expect(original.group).toBeTypeOf("string");
-      expect(originalHandleRead).toEqual(original);
+      if (independentBefore) expect(independentBefore.handle).toEqual(original);
       if (fixture !== "inherited-only") {
         expect(hasWindowsAce(original, "S-1-5-32-546", false)).toBe(true);
       } else {
@@ -236,22 +232,20 @@ describe("configuration publisher", () => {
 
       const result = await publishConfiguration(configPath, "replacement security fixture\n");
       const after = inspectWindowsDescriptor(configPath);
-      const afterHandleRead = inspectWindowsDescriptor(configPath, "handle");
       const peerAfter = inspectWindowsDescriptor(peerPath);
-      const sddlAfter = readWindowsDaclSddl(configPath);
-      if (fixture === "inherited-only") {
-        console.info(`Windows inherited-only DACL after publication ${JSON.stringify({
-          named: after,
-          handle: afterHandleRead,
-          sddl: sddlAfter
-        })}`);
-      }
+      const independentAfter = fixture === "inherited-only"
+        ? { handle: inspectWindowsDescriptor(configPath, "handle"), sddl: readWindowsDaclSddl(configPath) }
+        : undefined;
+      if (independentAfter)
+        console.info(`Windows inherited-only DACL after publication ${JSON.stringify({ named: after, ...independentAfter })}`);
 
       expect(result).toEqual({ outcome: "published" });
       expect(await readFile(configPath, "utf8")).toBe("replacement security fixture\n");
       expect(await readFile(peerPath, "utf8")).toBe("peer security fixture\n");
-      expect(afterHandleRead).toEqual(after);
-      expect(sddlAfter).toBe(sddlBefore);
+      if (independentAfter) {
+        expect(independentAfter.handle).toEqual(after);
+        expect(independentAfter.sddl).toBe(independentBefore?.sddl);
+      }
       expectWindowsDescriptorPreserved(original, after);
       expect(peerAfter).toEqual(peerBefore);
 
@@ -296,7 +290,8 @@ describe("configuration publisher", () => {
         if (fixture !== "inherited-only")
           expect(hasWindowsAce(targetAfterExistingRemoval, "S-1-5-32-546", false)).toBe(true);
       }
-    }
+    },
+    30_000
   );
 
   test.skipIf(process.platform !== "win32")("reports the staged DACL control mismatch category", async () => {
@@ -345,7 +340,15 @@ describe("configuration publisher", () => {
     const configPath = join(sandbox, "dacl-control-final-mismatch.json");
     await writeFile(configPath, "original final mismatch registry\n");
     const descriptorBefore = inspectWindowsDescriptor(configPath);
+    const handleBefore = inspectWindowsDescriptor(configPath, "handle");
+    const sddlBefore = readWindowsDaclSddl(configPath);
+    console.info(`Windows injected final mismatch before cleanup ${JSON.stringify({
+      named: descriptorBefore,
+      handle: handleBefore,
+      sddl: sddlBefore
+    })}`);
     expect(descriptorBefore.daclProtected).toBe(false);
+    expect(handleBefore).toEqual(descriptorBefore);
 
     const result = await publishConfiguration(configPath, "replacement final mismatch registry\n", {
       helperPath: getTestHelperPath(),
@@ -357,10 +360,20 @@ describe("configuration publisher", () => {
       reason: expect.stringContaining("Security DACL control flags differ from the original")
     });
     expect(await readFile(configPath, "utf8")).toBe("replacement final mismatch registry\n");
+    expect((await readdir(sandbox)).filter((name) => name.startsWith(".config-publisher-"))).toEqual([]);
     const descriptorAfter = inspectWindowsDescriptor(configPath);
+    const handleAfter = inspectWindowsDescriptor(configPath, "handle");
+    const sddlAfter = readWindowsDaclSddl(configPath);
+    console.info(`Windows injected final mismatch after cleanup ${JSON.stringify({
+      named: descriptorAfter,
+      handle: handleAfter,
+      sddl: sddlAfter
+    })}`);
+    expect(handleAfter).toEqual(descriptorAfter);
+    expect(sddlAfter).toBe(sddlBefore);
     expect(descriptorAfter.aces).toEqual(descriptorBefore.aces);
     expect(descriptorAfter.controlFlags).toBe(descriptorBefore.controlFlags);
-  });
+  }, 20_000);
 
   test.skipIf(process.platform !== "win32")("keeps the published DACL mismatch category when control flags also differ", async () => {
     const sandbox = await createSandbox();

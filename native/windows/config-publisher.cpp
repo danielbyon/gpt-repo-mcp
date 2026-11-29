@@ -950,39 +950,50 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       fileId(final.value, finalId) &&
       sameId(finalId, stageId);
   if (finalIsStage) {
+    std::string verificationFailure;
     Security finalSecurity;
     if (existed) {
       if (!finalSecurity.read(final.value, true))
-        return {Outcome::indeterminate, "Published target security could not be inspected"};
+        verificationFailure = "Published target security could not be inspected";
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-      if (std::strcmp(fault, "security-final-dacl-control-mismatch") == 0) {
+      if (verificationFailure.empty() &&
+          std::strcmp(fault, "security-final-dacl-control-mismatch") == 0) {
         // Exercise final mismatch reporting without mutating the published descriptor.
         finalSecurity.control ^= SE_DACL_PROTECTED;
       }
-      if (std::strcmp(fault, "security-final-dacl-category-mismatch") == 0) {
+      if (verificationFailure.empty() &&
+          std::strcmp(fault, "security-final-dacl-category-mismatch") == 0) {
         // Exercise category precedence without mutating the published descriptor.
         finalSecurity.dacl = nullptr;
         finalSecurity.control ^= SE_DACL_PROTECTED;
       }
 #endif
-      const SecurityMismatch mismatch = securityMismatch(originalSecurity, finalSecurity, true);
-      if (mismatch.message) {
-        if (mismatch.category == SecurityMismatchCategory::daclControlFlags) {
-          char details[160] = {};
-          std::snprintf(details, sizeof(details),
-              "%s (original=0x%04X published=0x%04X)", mismatch.message,
-              static_cast<unsigned int>(originalSecurity.control),
-              static_cast<unsigned int>(finalSecurity.control));
-          return {Outcome::indeterminate, details};
+      if (verificationFailure.empty()) {
+        const SecurityMismatch mismatch = securityMismatch(originalSecurity, finalSecurity, true);
+        if (mismatch.message) {
+          if (mismatch.category == SecurityMismatchCategory::daclControlFlags) {
+            char details[160] = {};
+            std::snprintf(details, sizeof(details),
+                "%s (original=0x%04X published=0x%04X)", mismatch.message,
+                static_cast<unsigned int>(originalSecurity.control),
+                static_cast<unsigned int>(finalSecurity.control));
+            verificationFailure = details;
+          } else {
+            verificationFailure = mismatch.message;
+          }
         }
-        return {Outcome::indeterminate, mismatch.message};
       }
     } else if (!privateSecurity.verify(final.value, false, true)) {
-      return {Outcome::indeterminate, "Published target security could not be verified"};
+      verificationFailure = "Published target security could not be verified";
     }
     final.close();
     stage.close();
     stageDir.close();
+    bool stageDirectoryRemoved = false;
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    if (std::strcmp(fault, "cleanup-warning") != 0)
+#endif
+      stageDirectoryRemoved = RemoveDirectoryW(stageDirectory.c_str()) != FALSE;
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
     if (std::strcmp(fault, "output-overflow-after-publish") == 0) {
       char overflow[16 * 1024];
@@ -992,10 +1003,17 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       }
       std::fflush(stdout);
     }
+#endif
+    if (!verificationFailure.empty()) {
+      if (!stageDirectoryRemoved)
+        verificationFailure += "; private staging directory cleanup also failed";
+      return {Outcome::indeterminate, verificationFailure};
+    }
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
     if (std::strcmp(fault, "cleanup-warning") == 0)
       return {Outcome::cleanupWarning, "Injected staging cleanup failure after publication"};
 #endif
-    if (!RemoveDirectoryW(stageDirectory.c_str()))
+    if (!stageDirectoryRemoved)
       return {Outcome::cleanupWarning, "Published, but private staging directory cleanup failed"};
     return {Outcome::published, ""};
   }
