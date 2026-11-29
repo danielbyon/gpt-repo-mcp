@@ -986,6 +986,7 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     } else if (!privateSecurity.verify(final.value, false, true)) {
       verificationFailure = "Published target security could not be verified";
     }
+    original.close();
     final.close();
     stage.close();
     stageDir.close();
@@ -1004,8 +1005,8 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       std::fflush(stdout);
     }
 #endif
-    // Recheck from a fresh handle after closing the staging handles; NTFS can finish
-    // inherited-DACL updates as the moved file's staging parent is removed.
+    // Recheck from a fresh handle after closing the original and staging handles;
+    // NTFS can finish inherited-DACL updates as the moved file's staging parent is removed.
     if (verificationFailure.empty()) {
       Handle settled = openTarget(targetPath, needsSecurityPrivilege);
       if (!settled.valid() || !regularNonReparse(settled.value)) {
