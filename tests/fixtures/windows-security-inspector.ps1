@@ -49,6 +49,34 @@ public static class WindowsSecurityInspector
     [DllImport("kernel32.dll", EntryPoint = "CloseHandle")]
     private static extern bool CloseHandle(IntPtr handle);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileTime
+    {
+        public uint lowDateTime;
+        public uint highDateTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint fileAttributes;
+        public FileTime creationTime;
+        public FileTime lastAccessTime;
+        public FileTime lastWriteTime;
+        public uint volumeSerialNumber;
+        public uint fileSizeHigh;
+        public uint fileSizeLow;
+        public uint numberOfLinks;
+        public uint fileIndexHigh;
+        public uint fileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandle", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(
+        IntPtr handle,
+        out ByHandleFileInformation information);
+
     [DllImport("advapi32.dll", EntryPoint = "GetSecurityDescriptorLength")]
     private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
 
@@ -63,13 +91,20 @@ public static class WindowsSecurityInspector
         IntPtr sacl = IntPtr.Zero;
         IntPtr descriptorPointer = IntPtr.Zero;
         IntPtr file = IntPtr.Zero;
-        if (useFreshHandle)
+        file = CreateFile(path, 0x00020000 | 0x00000080, 0x00000001 | 0x00000002 | 0x00000004,
+            IntPtr.Zero, 3, 0x00000080, IntPtr.Zero);
+        if (file == new IntPtr(-1))
+            throw new InvalidOperationException("CreateFileW failed with error " + Marshal.GetLastWin32Error() + ".");
+
+        ByHandleFileInformation fileInformation;
+        if (!GetFileInformationByHandle(file, out fileInformation))
         {
-            file = CreateFile(path, 0x00020000, 0x00000001 | 0x00000002 | 0x00000004,
-                IntPtr.Zero, 3, 0x00000080, IntPtr.Zero);
-            if (file == new IntPtr(-1))
-                throw new InvalidOperationException("CreateFileW failed with error " + Marshal.GetLastWin32Error() + ".");
+            int error = Marshal.GetLastWin32Error();
+            CloseHandle(file);
+            throw new InvalidOperationException("GetFileInformationByHandle failed with error " + error + ".");
         }
+        string fileIdentity = fileInformation.volumeSerialNumber.ToString("X8") + ":" +
+            fileInformation.fileIndexHigh.ToString("X8") + fileInformation.fileIndexLow.ToString("X8");
 
         uint status = useFreshHandle
             ? GetSecurityInfo(file, 1, 7, out owner, out group, out dacl, out sacl, out descriptorPointer)
@@ -112,6 +147,7 @@ public static class WindowsSecurityInspector
             {
                 { "owner", descriptor.Owner == null ? null : descriptor.Owner.Value },
                 { "group", descriptor.Group == null ? null : descriptor.Group.Value },
+                { "fileIdentity", fileIdentity },
                 { "controlFlags", (int)descriptor.ControlFlags },
                 { "daclProtected", (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 },
                 { "aces", aces.ToArray() }
