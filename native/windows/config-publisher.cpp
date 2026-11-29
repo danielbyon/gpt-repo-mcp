@@ -634,9 +634,10 @@ class DiagnosticTrace {
       SECURITY_INFORMATION mask;
       bool useKernelObjectSecurity;
     };
-    const std::array<Query, 2> queries{{
+    const std::array<Query, 3> queries{{
       {"production-mask", "GetSecurityInfo", productionMask, false},
-      {"owner-group-dacl-only", "GetKernelObjectSecurity", independentMask, true}
+      {"owner-group-dacl-only", "GetKernelObjectSecurity", independentMask, true},
+      {"owner-group-dacl-only-security-info", "GetSecurityInfo", independentMask, false}
     }};
     for (const Query &query : queries) {
       PSID owner = nullptr;

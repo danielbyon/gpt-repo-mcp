@@ -20,7 +20,7 @@ type WindowsPublisherDiagnosticRecord = {
   kind: "descriptor";
   checkpoint: string;
   objectRole: "target" | "untouched-control";
-  query: "production-mask" | "owner-group-dacl-only";
+  query: "production-mask" | "owner-group-dacl-only" | "owner-group-dacl-only-security-info";
   api: "GetSecurityInfo" | "GetKernelObjectSecurity";
   requestMask: number;
   requestStatus: number;
@@ -168,21 +168,26 @@ async function expectDiagnosticCheckpoints(
 
   for (const checkpoint of checkpoints) {
     for (const objectRole of ["target", "untouched-control"] as const) {
-      const pair = descriptors.filter((record) => record.checkpoint === checkpoint && record.objectRole === objectRole);
+      const observations = descriptors.filter((record) => record.checkpoint === checkpoint && record.objectRole === objectRole);
       expect(
-        pair.map(({ query, api }) => ({ query, api })).sort((left, right) => left.query.localeCompare(right.query)),
-        `${checkpoint} ${objectRole} query pair`
+        observations.map(({ query, api }) => ({ query, api })).sort((left, right) => left.query.localeCompare(right.query)),
+        `${checkpoint} ${objectRole} query set`
       ).toEqual([
         { query: "owner-group-dacl-only", api: "GetKernelObjectSecurity" },
+        { query: "owner-group-dacl-only-security-info", api: "GetSecurityInfo" },
         { query: "production-mask", api: "GetSecurityInfo" }
       ]);
-      const productionQuery = pair.find((record) => record.query === "production-mask");
-      const independentQuery = pair.find((record) => record.query === "owner-group-dacl-only");
+      const productionQuery = observations.find((record) => record.query === "production-mask");
+      const independentQuery = observations.find((record) => record.query === "owner-group-dacl-only");
+      const sameApiIndependentQuery = observations.find((record) => record.query === "owner-group-dacl-only-security-info");
       expect(productionQuery?.requestMask, `${checkpoint} ${objectRole} production mask`).toBeGreaterThan(7);
-      expect(independentQuery?.requestMask, `${checkpoint} ${objectRole} owner/group/DACL mask`).toBe(7);
-      expect(pair[0]?.handleValue, `${checkpoint} ${objectRole} same handle`).toBe(pair[1]?.handleValue);
-      expect(pair[0]?.fileIdentity, `${checkpoint} ${objectRole} same file identity`).toBe(pair[1]?.fileIdentity);
-      for (const record of pair) {
+      expect(independentQuery?.requestMask, `${checkpoint} ${objectRole} kernel owner/group/DACL mask`).toBe(7);
+      expect(sameApiIndependentQuery?.requestMask, `${checkpoint} ${objectRole} GetSecurityInfo owner/group/DACL mask`).toBe(7);
+      expect(observations.every((record) => record.handleValue === observations[0]?.handleValue),
+        `${checkpoint} ${objectRole} same handle`).toBe(true);
+      expect(observations.every((record) => record.fileIdentity === observations[0]?.fileIdentity),
+        `${checkpoint} ${objectRole} same file identity`).toBe(true);
+      for (const record of observations) {
         expect(record.requestStatus, `${checkpoint} ${objectRole} ${record.query} status`).toBe(0);
         expect(record.identityStatus, `${checkpoint} ${objectRole} file identity status`).toBe(0);
         expect(record.grantedAccessStatus, `${checkpoint} ${objectRole} handle access status`).toBe(0);
@@ -197,7 +202,7 @@ async function expectDiagnosticCheckpoints(
         "immediately-after-replacement",
         "after-staging-directory-removal"
       ].includes(checkpoint)) {
-        expect(pair.every((record) => record.operationStatus === 0),
+        expect(observations.every((record) => record.operationStatus === 0),
           `${checkpoint} ${objectRole} operation status`).toBe(true);
       }
     }
