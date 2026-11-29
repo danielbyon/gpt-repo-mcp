@@ -117,10 +117,15 @@ packed publisher binary with the built host binary and checks that test-only
 fault-injection helpers are absent from the archive.
 
 The supplemental local run passed on Darwin kernel `27.2.0`, arm64, Node
-`v26.13.1`, using a local POSIX filesystem. The hosted Linux, macOS, and Windows
-matrix remains the qualification gate for this change; Windows support is
-limited to the exact Windows builds and local NTFS environments reported by
-passing matrix jobs.
+`v26.13.1`, using a local POSIX filesystem. Hosted run
+[46268263380](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46268263380)
+passed the Ubuntu and macOS 15 Intel jobs on Node 20 and 22. Both Windows jobs
+failed the production unmarked inherited-DACL case on Windows Server 2025
+Datacenter x64, local NTFS, with Node `20.20.2` and `22.23.5`: after publication,
+the three inherited ACE markers were cleared even though the publisher reported
+`published`. Windows qualification remains blocked for this case. See the
+[diagnosis](evidence/issue-8/windows-inheritance-diagnosis.md) and its
+[raw capture](evidence/issue-8/windows-production-unmarked-inherited-run-46268263380.jsonl).
 
 Run the focused checks with:
 
