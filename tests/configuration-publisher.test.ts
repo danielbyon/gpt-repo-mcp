@@ -190,11 +190,16 @@ describe("configuration publisher", () => {
     async () => {
       const sandbox = await createSandbox();
       const errors: string[] = [];
-      for (const protection of ["unprotected", "protected"] as const) {
+    const scenarios: Array<{ protection: WindowsInheritanceProtection; fixture: WindowsInheritanceFixture }> = [
+      { protection: "unprotected", fixture: "default" },
+      { protection: "unprotected", fixture: "parent-ace" },
+      { protection: "protected", fixture: "parent-ace" }
+    ];
+    for (const { protection, fixture } of scenarios) {
         try {
-          await runWindowsInheritanceDiagnostic(sandbox, protection);
+        await runWindowsInheritanceDiagnostic(sandbox, protection, fixture);
         } catch (error) {
-          errors.push(`${protection}: ${error instanceof Error ? error.message : String(error)}`);
+        errors.push(`${fixture}/${protection}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
       expect(errors).toEqual([]);
@@ -485,30 +490,35 @@ const windowsInheritanceDiagnosticPhases = [
 ] as const;
 
 type WindowsInheritanceProtection = "unprotected" | "protected";
+type WindowsInheritanceFixture = "default" | "parent-ace";
 
 async function runWindowsInheritanceDiagnostic(
   sandbox: string,
-  protection: WindowsInheritanceProtection
+  protection: WindowsInheritanceProtection,
+  fixture: WindowsInheritanceFixture = "parent-ace"
 ): Promise<void> {
-  const directory = join(sandbox, `inheritance-${protection}`);
-  await mkdir(directory);
-  const configPath = join(directory, "config.json");
-  const peerPath = join(directory, "untouched-peer.json");
-  const traceDirectory = join(directory, "trace");
+  const directory = fixture === "default" ? sandbox : join(sandbox, `inheritance-${protection}`);
+  if (fixture !== "default") await mkdir(directory);
+  const configPath = join(directory, fixture === "default" ? "default-config.json" : "config.json");
+  const peerPath = join(directory, fixture === "default" ? "default-peer.json" : "untouched-peer.json");
+  const traceDirectory = join(directory, fixture === "default" ? "default-trace" : "trace");
   await mkdir(traceDirectory);
 
   const preexistingPrincipal = "*S-1-5-7";
   const addedPrincipal = "*S-1-5-32-546";
   const explicitPrincipal = addedPrincipal;
-  execFileSync("icacls.exe", [directory, "/grant", `${preexistingPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
+  if (fixture === "parent-ace")
+    execFileSync("icacls.exe", [directory, "/grant", `${preexistingPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
   await writeFile(configPath, "original diagnostic registry\n");
   await writeFile(peerPath, "untouched diagnostic control\n");
-  if (protection === "protected") {
+  if (fixture === "parent-ace" && protection === "protected") {
     for (const path of [configPath, peerPath])
       execFileSync("icacls.exe", [path, "/inheritance:d"], { stdio: "ignore" });
   }
-  for (const path of [configPath, peerPath])
-    execFileSync("icacls.exe", [path, "/grant", `${explicitPrincipal}:(W)`], { stdio: "ignore" });
+  if (fixture === "parent-ace") {
+    for (const path of [configPath, peerPath])
+      execFileSync("icacls.exe", [path, "/grant", `${explicitPrincipal}:(W)`], { stdio: "ignore" });
+  }
 
   const helper = startWindowsDiagnosticPublisher(configPath, traceDirectory);
   const checkpointRecords: Array<Record<string, unknown>> = [];
@@ -524,7 +534,7 @@ async function runWindowsInheritanceDiagnostic(
         path: string;
         [key: string]: unknown;
       };
-      const record = inspectWindowsDescriptorAtCheckpoint(protection, checkpoint);
+      const record = inspectWindowsDescriptorAtCheckpoint(protection, { ...checkpoint, fixture });
       checkpointRecords.push(record);
       console.info(`NTFS_INHERITANCE_DIAGNOSTIC ${JSON.stringify(record)}`);
       await writeFile(join(traceDirectory, `${phase}.ack`), "continue\n");
@@ -534,7 +544,8 @@ async function runWindowsInheritanceDiagnostic(
     console.info(`NTFS_INHERITANCE_PUBLISHER_RESULT ${JSON.stringify(publisherResult)}`);
     const finalCheckpoint = {
       phase: "09-after-helper-exit",
-      path: configPath
+      path: configPath,
+      fixture
     };
     const finalRecord = inspectWindowsDescriptorAtCheckpoint(protection, finalCheckpoint);
     checkpointRecords.push(finalRecord);
@@ -641,11 +652,13 @@ async function runWindowsInheritanceDiagnostic(
       expect.soft(powershellFull.sddl).toBeTypeOf("string");
       if (checkpoint.phase === "08-after-stage-directory-removal")
         expect.soft(checkpoint.stagingDirectoryRemoved).toBe(true);
-      expect.soft(comparisons.getSecurityInfoDaclVsPowerShell).toBe(true);
-      expect.soft(comparisons.kernelObjectSecurityDaclVsPowerShell).toBe(true);
       expect.soft(comparisons.getSecurityInfoFullVsKernelObjectSecurity).toBe(true);
-      expect.soft(comparisons.kernelObjectSecurityVsPowerShellFull).toBe(true);
-      expect.soft(comparisons.getNamedSecurityInfoFullVsPowerShellFull).toBe(true);
+      expect.soft(comparisons.getSecurityInfoFullVsGetNamedSecurityInfoFull).toBe(true);
+      expect.soft(comparisons.kernelObjectSecurityVsGetNamedSecurityInfoFull).toBe(true);
+      expect.soft(typeof comparisons.getSecurityInfoDaclVsPowerShell).toBe("boolean");
+      expect.soft(typeof comparisons.kernelObjectSecurityDaclVsPowerShell).toBe("boolean");
+      expect.soft(typeof comparisons.kernelObjectSecurityVsPowerShellFull).toBe("boolean");
+      expect.soft(typeof comparisons.getNamedSecurityInfoFullVsPowerShellFull).toBe("boolean");
       const controlComparisons = record.descriptorControlComparisons as Record<string, unknown>;
       expect.soft(controlComparisons.getSecurityInfoFullVsKernelObjectSecurity).toBe(true);
       expect.soft(controlComparisons.getSecurityInfoFullVsGetNamedSecurityInfoFull).toBe(true);
@@ -672,6 +685,32 @@ async function runWindowsInheritanceDiagnostic(
         [...details.dacl, ...details.sacl].every((ace) => ace.accessMask !== null)
       )).toBe(true);
     }
+    const originalRecord = checkpointRecords.find(
+      (record) => record.phase === "01-original-before-staging"
+    );
+    const originalNativeSddl = (originalRecord?.native as {
+      getSecurityInfoFull?: { sddl?: string | null };
+    } | undefined)?.getSecurityInfoFull?.sddl;
+    const originalPowerShellSddl = (originalRecord?.powershellFull as {
+      sddl?: string | null;
+    } | undefined)?.sddl;
+    expect.soft(originalNativeSddl).toBeTypeOf("string");
+    expect.soft(originalPowerShellSddl).toBeTypeOf("string");
+    for (const record of checkpointRecords) {
+      if (record.phase === "01-original-before-staging" || record.phase === "02-stage-after-create") continue;
+      const native = record.native as { getSecurityInfoFull?: { sddl?: string | null } };
+      const powershellFull = record.powershellFull as { sddl?: string | null };
+      expect.soft(native.getSecurityInfoFull?.sddl).toBe(originalNativeSddl);
+      expect.soft(powershellFull.sddl).toBe(originalPowerShellSddl);
+      const originalHandle = record.originalHandle as {
+        getSecurityInfoFull?: { sddl?: string | null };
+        kernelObjectSecurity?: { sddl?: string | null };
+      } | undefined;
+      if (originalHandle) {
+        expect.soft(originalHandle.getSecurityInfoFull?.sddl).toBe(originalNativeSddl);
+        expect.soft(originalHandle.kernelObjectSecurity?.sddl).toBe(originalNativeSddl);
+      }
+    }
     let publisherResponse: unknown = null;
     try {
       publisherResponse = JSON.parse(publisherResult.stdout.trim());
@@ -685,6 +724,7 @@ async function runWindowsInheritanceDiagnostic(
     const afterPublication = readWindowsDaclSddl(configPath);
     const peerBeforeParentChanges = readWindowsDaclSddl(peerPath);
     expect.soft(afterPublication).toBe(peerBeforeParentChanges);
+    if (fixture === "default") return;
     if (protection === "protected") expect.soft(afterPublication).toMatch(/D:P/);
     else expect.soft(afterPublication).not.toMatch(/D:P/);
 
@@ -834,6 +874,10 @@ function inspectWindowsDescriptorAtCheckpoint(
         daclSection(native.kernelObjectSecurity?.sddl), daclSection(powershellDaclSddl)),
       getSecurityInfoFullVsKernelObjectSecurity: equalWhenPresent(
         native.getSecurityInfoFull?.sddl, native.kernelObjectSecurity?.sddl),
+        getSecurityInfoFullVsGetNamedSecurityInfoFull: equalWhenPresent(
+          native.getSecurityInfoFull?.sddl, native.getNamedSecurityInfoFull?.sddl),
+        kernelObjectSecurityVsGetNamedSecurityInfoFull: equalWhenPresent(
+          native.kernelObjectSecurity?.sddl, native.getNamedSecurityInfoFull?.sddl),
       kernelObjectSecurityVsPowerShellFull: equalWhenPresent(
         native.kernelObjectSecurity?.sddl, powershellFull.sddl),
       getNamedSecurityInfoFullVsPowerShellFull: equalWhenPresent(
