@@ -183,7 +183,7 @@ describe("configuration publisher", () => {
     }
   });
 
-  test.skipIf(process.platform !== "win32").each(["default", "protected", "inherited"] as const)(
+  test.skipIf(process.platform !== "win32").each(["default", "protected", "inherited", "inherited-only"] as const)(
     "preserves the %s DACL through the production publisher",
     async (fixture) => {
       const sandbox = await createSandbox();
@@ -198,31 +198,60 @@ describe("configuration publisher", () => {
       }
       await writeFile(configPath, "original security fixture\n");
       await writeFile(peerPath, "peer security fixture\n");
-      for (const path of [configPath, peerPath]) {
-        execFileSync("icacls.exe", [path, "/grant", `${explicitChildPrincipal}:(R)`], { stdio: "ignore" });
+      if (fixture !== "inherited-only") {
+        for (const path of [configPath, peerPath]) {
+          execFileSync("icacls.exe", [path, "/grant", `${explicitChildPrincipal}:(R)`], { stdio: "ignore" });
+        }
       }
       if (fixture === "protected") {
         execFileSync("icacls.exe", [configPath, "/inheritance:d"], { stdio: "ignore" });
       }
 
       const original = inspectWindowsDescriptor(configPath);
+      const originalHandleRead = inspectWindowsDescriptor(configPath, "handle");
       const peerBefore = inspectWindowsDescriptor(peerPath);
+      const sddlBefore = readWindowsDaclSddl(configPath);
+      if (fixture === "inherited-only") {
+        console.info(`Windows inherited-only DACL before publication ${JSON.stringify({
+          named: original,
+          handle: originalHandleRead,
+          sddl: sddlBefore
+        })}`);
+      }
       expect(original.owner).toBeTypeOf("string");
       expect(original.group).toBeTypeOf("string");
-      expect(hasWindowsAce(original, "S-1-5-32-546", false)).toBe(true);
+      expect(originalHandleRead).toEqual(original);
+      if (fixture !== "inherited-only") {
+        expect(hasWindowsAce(original, "S-1-5-32-546", false)).toBe(true);
+      } else {
+        expect(original.aces.length).toBeGreaterThan(0);
+        expect(original.aces.every((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
+      }
       expect(original.daclProtected).toBe(fixture === "protected");
-      if (fixture === "inherited") expect(hasWindowsAce(original, "S-1-5-11", true)).toBe(true);
+      if (fixture === "inherited" || fixture === "inherited-only")
+        expect(hasWindowsAce(original, "S-1-5-11", true)).toBe(true);
       if (fixture === "protected")
         expect(original.aces.some((ace) => (ace.flags & 0x10) !== 0)).toBe(false);
       if (fixture !== "protected") expect(original.aces).toEqual(peerBefore.aces);
 
       const result = await publishConfiguration(configPath, "replacement security fixture\n");
       const after = inspectWindowsDescriptor(configPath);
+      const afterHandleRead = inspectWindowsDescriptor(configPath, "handle");
       const peerAfter = inspectWindowsDescriptor(peerPath);
+      const sddlAfter = readWindowsDaclSddl(configPath);
+      if (fixture === "inherited-only") {
+        console.info(`Windows inherited-only DACL after publication ${JSON.stringify({
+          named: after,
+          handle: afterHandleRead,
+          sddl: sddlAfter
+        })}`);
+      }
 
       expect(result).toEqual({ outcome: "published" });
       expect(await readFile(configPath, "utf8")).toBe("replacement security fixture\n");
       expect(await readFile(peerPath, "utf8")).toBe("peer security fixture\n");
+      expect(afterHandleRead).toEqual(after);
+      expect(sddlAfter).toBe(sddlBefore);
       expectWindowsDescriptorPreserved(original, after);
       expect(peerAfter).toEqual(peerBefore);
 
@@ -264,7 +293,8 @@ describe("configuration publisher", () => {
           expect(hasWindowsAce(peerAfterExistingRemoval, "S-1-5-11", true)).toBe(false);
           expect(targetAfterExistingRemoval.aces).toEqual(peerAfterExistingRemoval.aces);
         }
-        expect(hasWindowsAce(targetAfterExistingRemoval, "S-1-5-32-546", false)).toBe(true);
+        if (fixture !== "inherited-only")
+          expect(hasWindowsAce(targetAfterExistingRemoval, "S-1-5-32-546", false)).toBe(true);
       }
     }
   );
@@ -632,7 +662,7 @@ type WindowsDescriptorSnapshot = {
   }>;
 };
 
-function inspectWindowsDescriptor(path: string): WindowsDescriptorSnapshot {
+function inspectWindowsDescriptor(path: string, api: "named" | "handle" = "named"): WindowsDescriptorSnapshot {
   const output = execFileSync("powershell.exe", [
     "-NoProfile",
     "-NonInteractive",
@@ -640,7 +670,8 @@ function inspectWindowsDescriptor(path: string): WindowsDescriptorSnapshot {
     "Bypass",
     "-File",
     windowsSecurityInspectorPath,
-    path
+    path,
+    api
   ], { encoding: "utf8" });
   return JSON.parse(output.trim()) as WindowsDescriptorSnapshot;
 }

@@ -1,4 +1,7 @@
-param([Parameter(Mandatory = $true)][string]$Path)
+param(
+    [Parameter(Mandatory = $true)][string]$Path,
+    [ValidateSet("named", "handle")][string]$Api = "named"
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -22,22 +25,61 @@ public static class WindowsSecurityInspector
         out IntPtr sacl,
         out IntPtr descriptor);
 
+    [DllImport("advapi32.dll", EntryPoint = "GetSecurityInfo")]
+    private static extern uint GetSecurityInfo(
+        IntPtr handle,
+        uint objectType,
+        uint securityInformation,
+        out IntPtr owner,
+        out IntPtr group,
+        out IntPtr dacl,
+        out IntPtr sacl,
+        out IntPtr descriptor);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFile(
+        string path,
+        uint desiredAccess,
+        uint shareMode,
+        IntPtr securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
+
+    [DllImport("kernel32.dll", EntryPoint = "CloseHandle")]
+    private static extern bool CloseHandle(IntPtr handle);
+
     [DllImport("advapi32.dll", EntryPoint = "GetSecurityDescriptorLength")]
     private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
 
     [DllImport("kernel32.dll", EntryPoint = "LocalFree")]
     private static extern IntPtr LocalFree(IntPtr memory);
 
-    public static Dictionary<string, object> Read(string path)
+    public static Dictionary<string, object> Read(string path, bool useFreshHandle)
     {
-        IntPtr owner;
-        IntPtr group;
-        IntPtr dacl;
-        IntPtr sacl;
-        IntPtr descriptorPointer;
-        uint status = GetNamedSecurityInfo(path, 1, 7, out owner, out group, out dacl, out sacl, out descriptorPointer);
+        IntPtr owner = IntPtr.Zero;
+        IntPtr group = IntPtr.Zero;
+        IntPtr dacl = IntPtr.Zero;
+        IntPtr sacl = IntPtr.Zero;
+        IntPtr descriptorPointer = IntPtr.Zero;
+        IntPtr file = IntPtr.Zero;
+        if (useFreshHandle)
+        {
+            file = CreateFile(path, 0x00020000, 0x00000001 | 0x00000002 | 0x00000004,
+                IntPtr.Zero, 3, 0x00000080, IntPtr.Zero);
+            if (file == new IntPtr(-1))
+                throw new InvalidOperationException("CreateFileW failed with error " + Marshal.GetLastWin32Error() + ".");
+        }
+
+        uint status = useFreshHandle
+            ? GetSecurityInfo(file, 1, 7, out owner, out group, out dacl, out sacl, out descriptorPointer)
+            : GetNamedSecurityInfo(path, 1, 7, out owner, out group, out dacl, out sacl, out descriptorPointer);
         if (status != 0)
-            throw new InvalidOperationException("GetNamedSecurityInfoW failed with status " + status + ".");
+        {
+            if (file != IntPtr.Zero) CloseHandle(file);
+            throw new InvalidOperationException((useFreshHandle ? "GetSecurityInfo" : "GetNamedSecurityInfoW") +
+                " failed with status " + status + ".");
+        }
 
         try
         {
@@ -79,11 +121,13 @@ public static class WindowsSecurityInspector
         {
             if (descriptorPointer != IntPtr.Zero)
                 LocalFree(descriptorPointer);
+            if (file != IntPtr.Zero)
+                CloseHandle(file);
         }
     }
 }
 '@
 
 Add-Type -TypeDefinition $source -Language CSharp
-$observation = [WindowsSecurityInspector]::Read($Path)
+$observation = [WindowsSecurityInspector]::Read($Path, $Api -eq "handle")
 ConvertTo-Json -InputObject $observation -Depth 8 -Compress
