@@ -112,7 +112,10 @@ jobs:
         run: npm run test:configuration-admin:coverage
 
       - name: Windows CLI recovery command quoting
-        run: node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts --reporter=verbose
+        run: >-
+          node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts
+          --reporter=verbose
+          --testNamePattern="prints the resolved config path with spaces when activation has no matching endpoint|reports rejection as this attempt publishing no active configuration|reports ambiguous instances and offers status first after an indeterminate acknowledgement|returns success with reload guidance only when no matching endpoint is reachable"
 
       - name: Verify actual Windows npm package archive
         run: npm run verify:package-archive
