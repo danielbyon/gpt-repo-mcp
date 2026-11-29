@@ -174,6 +174,23 @@ describe("configuration publisher", () => {
     }
   );
 
+  test.skipIf(process.platform !== "win32")(
+    "records Windows descriptor checkpoints and compares live inheritance with an untouched sibling",
+    async () => {
+      const sandbox = await createSandbox();
+      const errors: string[] = [];
+      for (const protection of ["unprotected", "protected"] as const) {
+        try {
+          await runWindowsInheritanceDiagnostic(sandbox, protection);
+        } catch (error) {
+          errors.push(`${protection}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      expect(errors).toEqual([]);
+    },
+    180_000
+  );
+
   test.skipIf(process.platform !== "win32")("retries access-control inspection and preserves the mandatory label", async () => {
     const sandbox = await createSandbox();
     const configPath = join(sandbox, "config-security-retry.json");
@@ -443,6 +460,254 @@ function readWindowsDaclSddl(path: string, objectType: "File" | "Directory" = "F
     "-Command",
     `([System.IO.${objectType}]::GetAccessControl(${escapedPath}, [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access)`
   ], { encoding: "utf8" }).trim();
+}
+
+const windowsInheritanceDiagnosticPhases = [
+  "01-original-before-staging",
+  "02-stage-after-create",
+  "03-stage-after-security",
+  "04-before-replacement",
+  "05-after-replacement",
+  "06-after-original-handle-close",
+  "07-after-replacement-handles-close",
+  "08-after-stage-directory-removal"
+] as const;
+
+type WindowsInheritanceProtection = "unprotected" | "protected";
+
+async function runWindowsInheritanceDiagnostic(
+  sandbox: string,
+  protection: WindowsInheritanceProtection
+): Promise<void> {
+  const directory = join(sandbox, `inheritance-${protection}`);
+  await mkdir(directory);
+  const configPath = join(directory, "config.json");
+  const peerPath = join(directory, "untouched-peer.json");
+  const traceDirectory = join(directory, "trace");
+  await mkdir(traceDirectory);
+
+  const preexistingPrincipal = "*S-1-5-7";
+  const addedPrincipal = "*S-1-5-32-546";
+  const explicitPrincipal = "*S-1-5-21-111111111-222222222-333333333-4444";
+  execFileSync("icacls.exe", [directory, "/grant", `${preexistingPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
+  await writeFile(configPath, "original diagnostic registry\n");
+  await writeFile(peerPath, "untouched diagnostic control\n");
+  if (protection === "protected") {
+    for (const path of [configPath, peerPath])
+      execFileSync("icacls.exe", [path, "/inheritance:d"], { stdio: "ignore" });
+  }
+  for (const path of [configPath, peerPath])
+    execFileSync("icacls.exe", [path, "/grant", `${explicitPrincipal}:(W)`], { stdio: "ignore" });
+
+  const helper = startWindowsDiagnosticPublisher(configPath, traceDirectory);
+  const checkpointRecords: Array<Record<string, unknown>> = [];
+  let publisherResult: { code: number | null; stdout: string; stderr: string } | undefined;
+  try {
+    for (const phase of windowsInheritanceDiagnosticPhases) {
+      const checkpointPath = join(traceDirectory, `${phase}.json`);
+      await waitForDiagnosticFile(checkpointPath, 4_000);
+      const checkpoint = JSON.parse(await readFile(checkpointPath, "utf8")) as {
+        phase: string;
+        path: string;
+        [key: string]: unknown;
+      };
+      const record = inspectWindowsDescriptorAtCheckpoint(protection, checkpoint);
+      checkpointRecords.push(record);
+      console.info(`NTFS_INHERITANCE_DIAGNOSTIC ${JSON.stringify(record)}`);
+      await writeFile(join(traceDirectory, `${phase}.ack`), "continue\n");
+    }
+
+    publisherResult = await helper.closed;
+    const finalCheckpoint = {
+      phase: "09-after-helper-exit",
+      path: configPath
+    };
+    const finalRecord = inspectWindowsDescriptorAtCheckpoint(protection, finalCheckpoint);
+    checkpointRecords.push(finalRecord);
+    console.info(`NTFS_INHERITANCE_DIAGNOSTIC ${JSON.stringify(finalRecord)}`);
+
+    expect.soft(checkpointRecords.map((record) => record.phase)).toEqual([
+      ...windowsInheritanceDiagnosticPhases,
+      "09-after-helper-exit"
+    ]);
+    expect.soft(JSON.parse(publisherResult.stdout.trim())).toEqual({ outcome: "published" });
+    expect.soft(await readFile(configPath, "utf8")).toBe("replacement diagnostic registry\n");
+
+    const afterPublication = readWindowsDaclSddl(configPath);
+    const peerBeforeParentChanges = readWindowsDaclSddl(peerPath);
+    expect.soft(afterPublication).toBe(peerBeforeParentChanges);
+    if (protection === "protected") expect.soft(afterPublication).toMatch(/D:P/);
+    else expect.soft(afterPublication).not.toMatch(/D:P/);
+
+    execFileSync("icacls.exe", [directory, "/grant", `${addedPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
+    const afterAddition = [configPath, peerPath].map((path) => readWindowsDaclSddl(path));
+    console.info(`NTFS_INHERITANCE_CHANGE ${JSON.stringify({ protection, change: "parent-ace-added", target: afterAddition[0], control: afterAddition[1] })}`);
+    expect.soft(afterAddition[0]).toBe(afterAddition[1]);
+    if (protection === "unprotected") expect.soft(afterAddition[0]).toContain(addedPrincipal.slice(1));
+    else {
+      expect.soft(afterAddition[0]).toBe(afterPublication);
+      expect.soft(afterAddition[1]).toBe(peerBeforeParentChanges);
+    }
+
+    execFileSync("icacls.exe", [directory, "/remove:g", preexistingPrincipal], { stdio: "ignore" });
+    const afterRemoval = [configPath, peerPath].map((path) => readWindowsDaclSddl(path));
+    console.info(`NTFS_INHERITANCE_CHANGE ${JSON.stringify({ protection, change: "preexisting-parent-ace-removed", target: afterRemoval[0], control: afterRemoval[1] })}`);
+    expect.soft(afterRemoval[0]).toBe(afterRemoval[1]);
+    if (protection === "unprotected") expect.soft(afterRemoval[0]).not.toContain(preexistingPrincipal.slice(1));
+    else {
+      expect.soft(afterRemoval[0]).toBe(afterAddition[0]);
+      expect.soft(afterRemoval[1]).toBe(afterAddition[1]);
+      expect.soft(afterRemoval[0]).toContain(preexistingPrincipal.slice(1));
+    }
+
+    for (const sddl of [afterRemoval[0], afterRemoval[1]]) {
+      const explicitEntry = parseWindowsSddlAces(sddl).dacl.some((ace) =>
+        ace.sid === explicitPrincipal.slice(1) && !ace.flags.includes("ID")
+      );
+      expect.soft(explicitEntry).toBe(true);
+    }
+  } finally {
+    for (const phase of windowsInheritanceDiagnosticPhases)
+      await writeFile(join(traceDirectory, `${phase}.ack`), "continue\n").catch(() => undefined);
+    const exited = await Promise.race([
+      helper.closed.then(() => true, () => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000))
+    ]);
+    if (!exited) {
+      helper.child.kill();
+      publisherResult = await helper.closed.catch(() => undefined);
+    }
+  }
+}
+
+function startWindowsDiagnosticPublisher(configPath: string, traceDirectory: string) {
+  const child = spawn(getTestHelperPath(), ["--publish", configPath], {
+    env: {
+      ...process.env,
+      GPT_REPO_CONFIG_PUBLISHER_TEST_DIAGNOSTIC_DIR: traceDirectory
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  const closed = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve({ code, stdout, stderr }));
+  });
+  child.stdin.end("replacement diagnostic registry\n");
+  return { child, closed };
+}
+
+async function waitForDiagnosticFile(path: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      await lstat(path);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+  }
+  throw new Error(`Windows publisher did not emit diagnostic checkpoint ${path}`);
+}
+
+function inspectWindowsDescriptorAtCheckpoint(
+  protection: WindowsInheritanceProtection,
+  checkpoint: { phase: string; path: string; [key: string]: unknown }
+): Record<string, unknown> {
+  const native = JSON.parse(execFileSync(getTestHelperPath(), ["--diagnostic-inspect", checkpoint.path], {
+    encoding: "utf8",
+    windowsHide: true
+  })) as { [key: string]: unknown };
+  const powershellDaclSddl = readWindowsDaclSddl(checkpoint.path);
+  const powershellFull = readWindowsFullSecuritySddl(checkpoint.path);
+  return {
+    protection,
+    ...checkpoint,
+    native,
+    powershellDaclSddl,
+    powershellAceDetails: parseWindowsSddlAces(powershellDaclSddl),
+    powershellFull
+  };
+}
+
+function readWindowsFullSecuritySddl(path: string): { sddl: string | null; error: string | null } {
+  const escapedPath = `'${path.replaceAll("'", "''")}'`;
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "$sections = [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Audit",
+    `$acl = [System.IO.File]::GetAccessControl(${escapedPath}, $sections)`,
+    "$acl.GetSecurityDescriptorSddlForm($sections)"
+  ].join("; ");
+  try {
+    const sddl = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+      encoding: "utf8",
+      windowsHide: true
+    }).trim();
+    return { sddl, error: null };
+  } catch (error) {
+    const detail = error instanceof Error && "stderr" in error
+      ? String((error as NodeJS.ErrnoException & { stderr?: Buffer | string }).stderr ?? error.message).trim()
+      : error instanceof Error ? error.message : String(error);
+    return { sddl: null, error: detail };
+  }
+}
+
+function parseWindowsSddlAces(sddl: string): {
+  dacl: Array<{ order: number; type: string; flags: string; rights: string; accessMask: number | null; sid: string }>;
+  sacl: Array<{ order: number; type: string; flags: string; rights: string; accessMask: number | null; sid: string }>;
+} {
+  const parseSection = (section: "D" | "S") => {
+    const start = sddl.indexOf(`${section}:`);
+    if (start < 0) return [];
+    let end = sddl.length;
+    for (const other of ["O:", "G:", "D:", "S:"]) {
+      if (other === `${section}:`) continue;
+      const index = sddl.indexOf(other, start + 2);
+      if (index >= 0 && index < end) end = index;
+    }
+    const body = sddl.slice(start + 2, end);
+    const entries: Array<{ order: number; type: string; flags: string; rights: string; accessMask: number | null; sid: string }> = [];
+    const acePattern = /\(([^()]*)\)/g;
+    for (let match = acePattern.exec(body); match; match = acePattern.exec(body)) {
+      const fields = match[1].split(";");
+      const rights = fields[2] ?? "";
+      entries.push({
+        order: entries.length,
+        type: fields[0] ?? "",
+        flags: fields[1] ?? "",
+        rights,
+        accessMask: parseWindowsSddlRights(rights),
+        sid: fields[5] ?? ""
+      });
+    }
+    return entries;
+  };
+  return { dacl: parseSection("D"), sacl: parseSection("S") };
+}
+
+function parseWindowsSddlRights(rights: string): number | null {
+  if (!rights) return 0;
+  if (/^0x[\da-f]+$/i.test(rights)) return Number.parseInt(rights.slice(2), 16);
+  const masks: Record<string, number> = {
+    CC: 0x00000001, DC: 0x00000002, LC: 0x00000004, SW: 0x00000008,
+    RP: 0x00000010, WP: 0x00000020, DT: 0x00000040, LO: 0x00000080,
+    CR: 0x00000100, SD: 0x00010000, RC: 0x00020000, WD: 0x00008000,
+    WO: 0x00004000, GA: 0x10000000, GR: 0x80000000, GW: 0x40000000,
+    GX: 0x20000000, FA: 0x001f01ff, FR: 0x00120089, FW: 0x00120116,
+    FX: 0x001200a0
+  };
+  if (rights.length % 2 !== 0) return null;
+  let mask = 0;
+  for (let offset = 0; offset < rights.length; offset += 2) {
+    const value = masks[rights.slice(offset, offset + 2)];
+    if (value === undefined) return null;
+    mask |= value;
+  }
+  return mask >>> 0;
 }
 
 function withoutAutoInheritedDaclFlag(sddl: string): string {
