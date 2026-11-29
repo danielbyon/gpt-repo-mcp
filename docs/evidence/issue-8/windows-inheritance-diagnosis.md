@@ -39,3 +39,53 @@ After the helper exited, both query methods agreed on the replacement file ident
 The helper closes the original, replacement, staging-file, staging-directory, and destination-parent handles before its final fresh-handle checks. Closing the destination-parent handle and adding a second descriptor read did not change this result. The production captures establish that the helper can report `published` while independent queries after helper exit observe changed ACE inheritance flags. They do not isolate when NTFS applies that change.
 
 The older temporary diagnostic capture and the production captures answer different questions. The older capture showed no ACE loss in its protected and parent-change fixtures; its PowerShell ordering difference remained an inspection-view difference. The production fixtures demonstrate a separate unmarked inherited-DACL mismatch that the publisher did not detect after the second fresh-handle read. Windows qualification remains blocked until the approved preservation contract can be met for this case.
+
+## Production root-cause checkpoint: run 46287919903
+
+The Windows jobs in [workflow run 46287919903](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46287919903) ran the packaged production publisher on Windows Server 2025 Datacenter x64 with local NTFS. The runner image was `win25-vs2026`, version `20261123.321.1`; the jobs used Node `v20.20.2` and `v22.23.5`. The trace-only environment variables enabled read-only descriptor records in the production binary. They did not select the fault-injection helper or change the replacement path. The raw Node 20 and Node 22 records and their checksums are preserved in [the run 462879 trace bundles](windows-descriptor-traces-run-462879-node20/) and [the Node 22 bundle](windows-descriptor-traces-run-462879-node22/). Earlier raw captures and their findings remain unchanged.
+
+### First observation divergence
+
+For the unmarked inherited-DACL fixture, all three queries ran against the same original target handle before staging. In the Node 20 capture, that handle was `0xEC`, its granted access was `0x120081`, and its `FILE_ID_INFO` was `984CDB174CDAEECE:73EB130000000B000000000000000000`.
+
+| Query | Request mask | Descriptor control flags | Ordered ACE inheritance flags |
+| --- | --- | --- | --- |
+| Production `GetSecurityInfo` | `0x1F7` | `0x8804` | `0, 0, 0` |
+| `GetKernelObjectSecurity` owner/group/DACL query | `0x7` | `0x8004` | `0, 0, 0` |
+| `GetSecurityInfo` owner/group/DACL query | `0x7` | `0x8004` | `0x10, 0x10, 0x10` |
+
+Each ACE was an ordered allow ACE for SYSTEM (`S-1-5-18`), Administrators (`S-1-5-32-544`), and the runner account (`S-1-5-21-2315611937-1800655502-2561009274-500`), with access mask `0x001F01FF`. The independent PowerShell SDDL and named/handle observations retained the three `INHERITED_ACE` markers. The untouched sibling showed the same query-dependent result as the target.
+
+The first difference in observations is therefore present before any staging or security-setting operation. The same `GetSecurityInfo` call returns different ACE flags when its request mask changes, and the two APIs return different ACE flags when they use the same `0x7` mask. The discrepancy depends on the API and request combination. The untouched control and independent path/handle readbacks show no evidence that inspection changed the stored descriptor.
+
+The other source fixtures did not show this divergence. At `original-before-staging`, the production query, the independent query, the same-API `0x7` query, and external inspection agreed on ACE flags for the default fixture (`0,0,0,0,0x10,0x10,0x10`), protected fixture (`0,0,0,0,0`), mixed explicit/inherited fixture (`0,0x10,0x10,0x10,0x10`), and inherited-only fixture (`0x10,0x10,0x10,0x10`). The mismatch is isolated to the unprotected DACL without `SE_DACL_AUTO_INHERITED`.
+
+### Descriptor mutation and replacement
+
+The first actual descriptor change appears on the staging file after the successful `SetSecurityInfo` DACL operation. Its three ACEs have flags `0,0,0`; they remain that way immediately before replacement. The production code filters inherited ACEs by checking `INHERITED_ACE`. Because the combined source query had already returned the original inherited ACEs as explicit, the staging path treated and retained all three as explicit. The in-memory comparison reports no mismatch because both its source and staging descriptors contain that same, incomplete representation. Its `mismatchCategory: "other"` with a null mismatch is not evidence that the external DACLs match.
+
+The `SE_DACL_AUTO_INHERITED` difference is separate. The independent source descriptor has control flags `0x8004`; the replacement reads back as `0x8404`, adding only the previously approved `0x0400` bit. That allowance does not cover the changed ACE flags and has not been widened.
+
+The staging descriptor is already changed before replacement. The same explicit ACE flags remain immediately after replacement, after the original handle closes, after replacement and destination handles close, after staging-directory removal, and after helper exit. The helper nevertheless returns `published` with process status `0`. The destination has the staging file identity, and independent post-exit inspection still shows the three ACEs as explicit. This rules out deferred filesystem behavior as the first cause. It is an API/request representation discrepancy followed by a real staging-DACL mutation and successful replacement, not an inspection-only difference or a fixture setup error.
+
+### Parent inheritance behavior
+
+The corrected production fixture adds an inheritable Anonymous Logon ACE (`S-1-5-7`) to the parent. It appears as inherited on both the published file and untouched sibling, and disappears from both when removed. The fixture then converts the parent’s inherited entries to explicit entries and removes the pre-existing inheritable SYSTEM ACE. `icacls` reports successful processing, and the resulting parent SDDL contains no SYSTEM ACE.
+
+After that removal, the untouched sibling has no SYSTEM ACE. The published target still has an explicit SYSTEM ACE (`flags: 0`), alongside inherited Administrators and runner ACEs. Its ACE list differs from the sibling. The raw trace therefore demonstrates a behavioral difference after the parent’s original SYSTEM ACE is actually removed. The fixture correction matters: `/inheritance:r` alone changes inheritance state but does not delete the SYSTEM ACE; this run also executes `/remove:g *S-1-5-18` and records the resulting parent descriptor.
+
+The existing production matrix still covers the contrasting cases: protected DACLs do not track parent changes, mixed explicit/inherited DACLs preserve explicit child ACEs, and inherited-only DACLs track parent changes. Those cases passed in both Windows jobs. The unmarked inherited case fails the strict comparison and remains a qualification blocker.
+
+### Separate CLI remove failure
+
+The same Windows jobs also reproduce a different failure in `tests/connect-gpt-cli.test.ts`. In the add/list/remove/check flow, `config remove` exits `1`. Its stderr says the configuration was not saved and reports a DACL control difference from `0x9804` to `0x9C04`; stdout is empty. The registry JSON before and after is identical, and the original registration remains. The corresponding native publisher protocol result is `not-published` with helper exit `2`; the CLI test log does not retain the helper's JSON response separately. `handleRemove` returns on that persistence failure, before calling activation, so no activation request is dispatched.
+
+This failure is distinct from the unmarked inherited-ACE case. Here the original DACL is protected, so the narrow `SE_DACL_AUTO_INHERITED` allowance does not apply. The publisher safely rejects the staged control-flag change, but ordinary removal is unavailable for this fixture until the source/staging control comparison can be satisfied. Do not widen the allowance to make this test pass.
+
+### Evidence-supported correction and acceptance
+
+The smallest correction supported by this run is to obtain the source owner/group/DACL through `GetSecurityInfo` with mask `0x7`, which preserved the inherited markers on the same handle. Keep required access-SACL fields in separately inspected data and fail closed if any required field cannot be read or preserved. Then use that intact source descriptor for the existing pre-replacement staging checks. This is a proposed correction to test, not a production change or qualification pass.
+
+Acceptance still requires one of two outcomes for each descriptor class: publication whose pre-replacement checks establish preservation of owner, group, ordered ACE types, flags, masks, SIDs, and required control fields; or rejection before replacement with original contents, file identity, and access controls unchanged. Keep the ACE-marker comparison strict. The only control-bit allowance remains a clear-to-set `SE_DACL_AUTO_INHERITED` transition when the source DACL is unprotected and that bit was initially clear. The built production binary must pass independent descriptor readback and parent-addition/removal comparisons against an untouched sibling for protected, mixed, inherited-only, and unmarked fixtures. Any inability to establish the required fields before replacement is not a successful publication.
+
+If the `0x7` source read cannot support those checks in the production path, the narrow fallback is to reject the positively identified unprotected, unmarked inherited-DACL class before replacement. That would preserve the original safely, but it would make add and remove unavailable for existing registries in that class; creation of a new registry is unaffected. This is a material Windows support restriction and needs owner adjudication before implementation. Postpublication ACL repair, rollback, another replacement API, broader metadata allowances, and additional speculative postpublication reads are not supported by this evidence.

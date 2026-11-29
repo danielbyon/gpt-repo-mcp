@@ -510,3 +510,104 @@ contains 34 paths:
 The exact task-root disposition remains `never-enrolled`; the approved plan,
 bootstrap evidence, and rationale are recorded at the start of this handoff.
 The owner retains all live MCP lifecycle and configuration control.
+
+## 2026-11-29 Windows root-cause checkpoint
+
+The requested starting candidate `c16489b4b72584ffe4c910368571c85d6703f48f`
+is an ancestor of the verified branch candidate
+`5c0f575c7cdd8ec5949dfb4a4bf0d61e0fa4c5ec`. The checkout path and branch are
+the approved worktree and `codex/issue-8-automatic-config-activation`. At
+checkpoint start, there were no tracked edits, but four untracked raw trace
+directories from runs `462843` and `462866` were present. They were preserved;
+the new run `462879` records and checksums were added alongside them. The
+worktree was therefore not clean at inspection. The policy pin remains
+`2026.11.27`; no live MCP registry or lifecycle action was performed.
+
+### Descriptor evidence
+
+Windows CI run [46287919903](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46287919903)
+used Windows Server 2025 Datacenter x64, local NTFS, runner image
+`win25-vs2026` version `20261123.321.1`, and Node `20.20.2` and `22.23.5`.
+The production binary ran with trace-only read instrumentation. The six JSONL
+captures for each Node version and their SHA-256 manifests are preserved in
+[the Node 20 bundle](windows-descriptor-traces-run-462879-node20/) and
+[the Node 22 bundle](windows-descriptor-traces-run-462879-node22/). The earlier
+bundles for runs `462843` and `462866` are also preserved with manifests.
+
+The unmarked source descriptor diverges at the first read, before staging:
+`GetSecurityInfo` with production mask `0x1F7` and `GetKernelObjectSecurity`
+with owner/group/DACL mask `0x7` both return three explicit ACE flags, while
+`GetSecurityInfo` with mask `0x7` on the same handle returns the three
+`INHERITED_ACE` flags. The untouched control shows the same query-dependent
+representation. The same-API mask `0x7` result and external native/PowerShell
+readbacks retain the source markers. This isolates the first difference to the
+API/request combination; the publisher then copies that incomplete view into
+the staging DACL before replacement. The staging descriptor is already changed
+at `SetSecurityInfo-dacl`, and remains unchanged through handle closure,
+staging cleanup, and helper exit. The helper nevertheless returns `published`.
+
+The corrected parent-change fixture now runs an actual parent SYSTEM ACE
+removal: it converts parent inheritance to explicit entries, executes
+`icacls /remove:g *S-1-5-18`, and records successful processing and parent
+SDDL without SYSTEM. The untouched sibling loses its inherited SYSTEM ACE;
+the published file retains an explicit SYSTEM ACE. Existing protected,
+mixed explicit/inherited, and inherited-only production fixtures continue to
+check parent changes and strict ACE equality. The exact observations and
+evidence-supported proposal are in
+[windows-inheritance-diagnosis.md](windows-inheritance-diagnosis.md).
+
+### Separate CLI remove result
+
+Both Windows jobs also fail the full
+`tests/connect-gpt-cli.test.ts` file at `config remove`. The CLI exits `1`,
+prints no stdout, and reports original DACL control flags `0x9804` versus staged
+`0x9C04`. The registry JSON is identical before and after, with the registration
+still present. The native protocol maps this rejection to `not-published` and
+helper exit `2`; the CLI test log does not preserve helper JSON separately.
+The remove handler returns before activation dispatch. This is a protected
+DACL control mismatch, separate from the unmarked inherited-ACE mutation.
+
+The recovery path already has the narrow PowerShell quote correction requested
+for this checkpoint. Its Windows fixture contains spaces, dollar signs,
+backticks, straight apostrophes, both typographic single quotation marks,
+ampersands, brackets, parentheses, semicolons, and `#`. The renderer doubles
+each supported quote, and the PowerShell argument-capture stub asserts the exact
+`--config` path. The Windows suite reports only the separate remove-flow test as
+failed, so this path-boundary test passed on both Node versions. The POSIX
+argument-capture coverage remains in place.
+
+### Current validation and review boundary
+
+Run `46287919903` completed with four of six jobs successful: Node 20, Node 22,
+and macOS configuration IPC on both Node versions. Both Windows jobs failed on
+the CLI remove case and the two strict unmarked-DACL publisher assertions. The
+Windows trace preservation steps succeeded. This is a reproduction, not
+Windows qualification.
+
+Local Darwin checks from candidate `5c0f575c7cdd8ec5949dfb4a4bf0d61e0fa4c5ec`
+remain current because this checkpoint does not change code: the CLI suite
+passed 34 tests, typecheck and lint passed, and the focused publisher test
+command passed with Windows-only cases skipped. The Darwin package archive
+verification also passed. These results do not replace the failing Windows
+run.
+
+The next review is direct ChatGPT and owner inspection of the proposed
+`GetSecurityInfo(0x7)` source read and the strict acceptance assertions. No
+production publication change is included here. Do not treat extra
+postpublication reads as protection. If preservation cannot be established
+before replacement for the identified descriptor class, prepublication
+rejection would block add and remove for existing registries in that class and
+needs owner adjudication. PR #76 remains draft and Issue #8 remains open; no
+GitHub review was requested.
+
+### Cubic review for this checkpoint
+
+| Invocation | Coverage and result | Disposition |
+| --- | --- | --- |
+| `cubic review --base 5c0f575c7cdd8ec5949dfb4a4bf0d61e0fa4c5ec --output-format json` | Final checkpoint delta; exit `0`, `issues: []`. Repository context was unavailable because Cubic lacked access to this repository. | No findings in this local delta review. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Cumulative approved-baseline range; exit `0`, one P1 at `native/windows/config-publisher.cpp:1355`: “Windows publisher reports success despite known inherited-DACL corruption.” Repository context was unavailable. | Accepted as the reproduced publication blocker. The two Windows jobs and raw run `46287919903` confirm it. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Latest cumulative rerun; exit `0`, one P1 at `.github/workflows/ci.yml:126`: “Windows publisher qualification is guaranteed to fail.” Repository context was unavailable. The finding notes that the strict test records the known Windows failure and the workflow runs it on both Node versions. | Keep the qualification check red until the publisher satisfies the contract. Do not suppress the failing test or weaken its assertions. |
+
+Cubic ran, so the pinned process does not call for a separate Codex review.
+The current candidate still needs ChatGPT's direct inspection of the source,
+tests, and diagnostic evidence.
