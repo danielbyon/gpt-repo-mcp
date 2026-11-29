@@ -111,17 +111,26 @@ jobs:
       - name: Configuration admin contract coverage
         run: npm run test:configuration-admin:coverage
 
-      - name: Windows CLI recovery command quoting
+      - name: Windows full connect-gpt CLI suite
         run: >-
           node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts
           --reporter=verbose
-          --testNamePattern="prints the resolved config path with spaces when activation has no matching endpoint|reports rejection as this attempt publishing no active configuration|reports ambiguous instances and offers status first after an indeterminate acknowledgement|returns success with reload guidance only when no matching endpoint is reachable"
 
       - name: Verify actual Windows npm package archive
         run: npm run verify:package-archive
 
       - name: Qualify the built Windows configuration publisher
+        env:
+          GPT_REPO_CONFIG_PUBLISHER_DIAGNOSTICS_DIR: ${{ runner.temp }}\gpt-repo-mcp-windows-descriptor-diagnostics
         run: npm run test:configuration-publisher
+
+      - name: Preserve Windows publisher descriptor traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-publisher-descriptor-traces-node-${{ matrix.node-version }}
+          path: ${{ runner.temp }}\gpt-repo-mcp-windows-descriptor-diagnostics\*.jsonl
+          if-no-files-found: ignore
 
       - name: Windows process supervision, contracts, and receipt mutations
         env:

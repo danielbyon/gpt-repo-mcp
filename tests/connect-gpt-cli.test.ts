@@ -11,7 +11,7 @@ import { ConfigurationAdminTargetError } from "../src/runtime/configuration-admi
 
 function recoveryBoundaryConfigPath(sandbox: string): string {
   const filename = process.platform === "win32"
-    ? "settings with $value `tick 'quote' & [brackets] (group);#.json"
+    ? "settings with $value `tick 'quote' ‘left’ ’right & [brackets] (group);#.json"
     : "settings with $value `tick 'quote' \"double\" \\backslash & [brackets] (group);#.json";
   return join(sandbox, filename);
 }
@@ -24,6 +24,22 @@ function recoveryCommandLine(output: string | readonly string[], operation: "rel
   if (!command) throw new Error(`Expected one standalone ${operation} recovery command.`);
   expect(command).not.toMatch(/[.!?]$/);
   return command;
+}
+
+function expectCliExitCode(
+  result: Awaited<ReturnType<typeof runCli>>,
+  expected: number,
+  operation: string,
+  registryState?: string
+): void {
+  const details = [
+    `operation: ${operation}`,
+    `exit code: ${result.code}`,
+    `stdout:\n${result.stdout || "<empty>"}`,
+    `stderr:\n${result.stderr || "<empty>"}`,
+    ...(registryState ? [`registry state:\n${registryState}`] : [])
+  ].join("\n\n");
+  expect(result.code, details).toBe(expected);
 }
 
 async function captureRecoveryCommandArguments(command: string): Promise<string[]> {
@@ -530,25 +546,34 @@ describe("connect-gpt config CLI", () => {
     await writeFile(join(repoRoot, "package.json"), JSON.stringify({ name: "@scope/Demo Repo" }, null, 2));
 
     const added = await runCli(["config", "add", repoRoot, "--config", configPath], sandbox);
-    expect(added.code).toBe(0);
+    expectCliExitCode(added, 0, "config add");
     expect(added.stdout).toContain("repo_id=scope-demo-repo");
     expect(added.stdout).toContain("display_name=@scope/Demo Repo");
 
     const listed = await runCli(["config", "list", "--config", configPath], sandbox);
-    expect(listed.code).toBe(0);
+    expectCliExitCode(listed, 0, "config list before remove");
     expect(listed.stdout).toContain("repo_id\tdisplay_name\troot");
     expect(listed.stdout).toContain("scope-demo-repo\t@scope/Demo Repo");
 
     const checked = await runCli(["config", "check", "--config", configPath], sandbox);
-    expect(checked.code).toBe(0);
+    expectCliExitCode(checked, 0, "config check before remove");
     expect(checked.stdout).toContain("PASS 1 repo(s) validated.");
 
+    const registryBeforeRemove = await readFile(configPath, "utf8");
     const removed = await runCli(["config", "remove", "scope-demo-repo", "--config", configPath], sandbox);
-    expect(removed.code).toBe(0);
+    const registryAfterRemove = await readFile(configPath, "utf8").catch((error: unknown) =>
+      `<unreadable: ${error instanceof Error ? error.message : String(error)}>`
+    );
+    expectCliExitCode(
+      removed,
+      0,
+      "config remove (persistence result is reported before activation; stdout/stderr record activation outcome)",
+      `before:\n${registryBeforeRemove}\nafter:\n${registryAfterRemove}`
+    );
     expect(removed.stdout).toContain("Removed repo_id=scope-demo-repo");
 
     const empty = await runCli(["config", "list", "--config", configPath], sandbox);
-    expect(empty.code).toBe(0);
+    expectCliExitCode(empty, 0, "config list after remove");
     expect(empty.stdout).toContain("No approved repositories configured.");
   });
 

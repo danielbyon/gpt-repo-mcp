@@ -499,7 +499,7 @@ function renderRecoveryCommand(
 
 function quoteRecoveryArgument(value: string): string {
   if (process.platform === "win32") {
-    return `'${value.replace(/'/g, "''")}'`;
+    return `'${value.replace(/['\u2018\u2019]/g, (quote) => quote + quote)}'`;
   }
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
