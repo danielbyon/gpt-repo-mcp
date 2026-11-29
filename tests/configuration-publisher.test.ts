@@ -39,6 +39,17 @@ describe("configuration publisher", () => {
     );
   });
 
+  test("decodes standard and mandatory-label SDDL access masks", () => {
+    const descriptor = parseWindowsSddlAces(
+      "D:(A;;WD;;;S-1-1-0)(A;;WO;;;S-1-1-0)S:(ML;;NW;;;S-1-16-8192)(ML;;NR;;;S-1-16-8192)(ML;;NX;;;S-1-16-8192)"
+    );
+
+    expect(descriptor.dacl.map((ace) => ace.accessMask)).toEqual([0x00040000, 0x00080000]);
+    expect(descriptor.sacl.map((ace) => ace.accessMask)).toEqual([0x00000001, 0x00000002, 0x00000004]);
+    expect(windowsSidMatches("AN", "*S-1-5-7")).toBe(true);
+    expect(windowsSidMatches("BG", "*S-1-5-32-546")).toBe(true);
+  });
+
   test("creates missing parent directories and a private new registry", async () => {
     const sandbox = await createSandbox();
     const configPath = join(sandbox, "missing", "nested", "config.json");
@@ -488,7 +499,7 @@ async function runWindowsInheritanceDiagnostic(
 
   const preexistingPrincipal = "*S-1-5-7";
   const addedPrincipal = "*S-1-5-32-546";
-  const explicitPrincipal = "*S-1-5-21-111111111-222222222-333333333-4444";
+  const explicitPrincipal = addedPrincipal;
   execFileSync("icacls.exe", [directory, "/grant", `${preexistingPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
   await writeFile(configPath, "original diagnostic registry\n");
   await writeFile(peerPath, "untouched diagnostic control\n");
@@ -501,6 +512,8 @@ async function runWindowsInheritanceDiagnostic(
 
   const helper = startWindowsDiagnosticPublisher(configPath, traceDirectory);
   const checkpointRecords: Array<Record<string, unknown>> = [];
+  let originalFileIdentity: string | undefined;
+  let stagingFileIdentity: string | undefined;
   let publisherResult: { code: number | null; stdout: string; stderr: string } | undefined;
   try {
     for (const phase of windowsInheritanceDiagnosticPhases) {
@@ -535,10 +548,38 @@ async function runWindowsInheritanceDiagnostic(
       const native = record.native as {
         openError?: number;
         volume?: { status?: number; fileSystem?: string | null };
+        fileIdentity?: { status?: number; volumeSerial?: string; fileId?: string };
         getSecurityInfoFull?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
         kernelObjectSecurity?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
         getNamedSecurityInfoFull?: { status?: number };
       };
+      type HandleSnapshot = {
+        fileIdentity?: { status?: number; volumeSerial?: string; fileId?: string };
+        getSecurityInfoFull?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
+        kernelObjectSecurity?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
+      };
+      const phase = record.phase as string;
+      const currentHandle = record.currentHandle as HandleSnapshot | undefined;
+      const originalHandle = record.originalHandle as HandleSnapshot | undefined;
+      const expectsCurrentHandle = [
+        "01-original-before-staging",
+        "02-stage-after-create",
+        "03-stage-after-security",
+        "04-before-replacement",
+        "05-after-replacement",
+        "06-after-original-handle-close"
+      ].includes(phase);
+      const expectsOriginalHandle = [
+        "02-stage-after-create",
+        "03-stage-after-security",
+        "04-before-replacement",
+        "05-after-replacement"
+      ].includes(phase);
+      expect.soft(Boolean(currentHandle)).toBe(expectsCurrentHandle);
+      expect.soft(Boolean(originalHandle)).toBe(expectsOriginalHandle);
+      const handleSnapshots = [record.currentHandle, record.originalHandle].filter(
+        (value): value is HandleSnapshot => typeof value === "object" && value !== null
+      );
       const checkpoint = record as { phase?: string; stagingDirectoryRemoved?: boolean };
       const powershellFull = record.powershellFull as { sddl: string | null; error: string | null };
       const powershellDaclError = record.powershellDaclError;
@@ -547,14 +588,43 @@ async function runWindowsInheritanceDiagnostic(
         dacl: Array<{ accessMask: number | null }>;
         sacl: Array<{ accessMask: number | null }>;
       };
+      type HandleParsedAceDetails = {
+        getSecurityInfoFull: ParsedAceDetails;
+        kernelObjectSecurity: ParsedAceDetails;
+      };
+      const handleAceDetails = Object.values(
+        record.handleAceDetails as Record<string, HandleParsedAceDetails>
+      );
       const aceDetails = [
         ...Object.values(record.nativeAceDetails as Record<string, ParsedAceDetails>),
         record.powershellAceDetails as ParsedAceDetails,
-        record.powershellFullAceDetails as ParsedAceDetails
+        record.powershellFullAceDetails as ParsedAceDetails,
+        ...handleAceDetails.flatMap((handle) => [handle.getSecurityInfoFull, handle.kernelObjectSecurity])
       ];
+      const fileIdentityKey = (identity: { volumeSerial?: string; fileId?: string } | undefined) =>
+        identity?.volumeSerial && identity.fileId ? `${identity.volumeSerial}:${identity.fileId}` : undefined;
+      const pathFileIdentity = fileIdentityKey(native.fileIdentity);
+      if (phase === "01-original-before-staging") originalFileIdentity = pathFileIdentity;
+      if (phase === "02-stage-after-create") {
+        stagingFileIdentity = pathFileIdentity;
+        expect.soft(stagingFileIdentity).not.toBe(originalFileIdentity);
+      }
+      if (phase !== "01-original-before-staging")
+        expect.soft(pathFileIdentity).toBe(stagingFileIdentity);
+      if (originalHandle)
+        expect.soft(fileIdentityKey(originalHandle.fileIdentity)).toBe(originalFileIdentity);
+      if (currentHandle) {
+        const expectedIdentity = phase === "01-original-before-staging"
+          ? originalFileIdentity
+          : stagingFileIdentity;
+        expect.soft(fileIdentityKey(currentHandle.fileIdentity)).toBe(expectedIdentity);
+      }
       expect.soft(native.openError).toBeUndefined();
       expect.soft(native.volume?.status).toBe(0);
       expect.soft(native.volume?.fileSystem).toBe("NTFS");
+      expect.soft(native.fileIdentity?.status).toBe(0);
+      expect.soft(native.fileIdentity?.volumeSerial).toBeTypeOf("string");
+      expect.soft(native.fileIdentity?.fileId).toBeTypeOf("string");
       expect.soft(native.getSecurityInfoFull?.status).toBe(0);
       expect.soft(native.getSecurityInfoFull?.control).toBeTypeOf("number");
       expect.soft(native.getSecurityInfoFull?.controlError).toBeNull();
@@ -576,6 +646,28 @@ async function runWindowsInheritanceDiagnostic(
       expect.soft(comparisons.getSecurityInfoFullVsKernelObjectSecurity).toBe(true);
       expect.soft(comparisons.kernelObjectSecurityVsPowerShellFull).toBe(true);
       expect.soft(comparisons.getNamedSecurityInfoFullVsPowerShellFull).toBe(true);
+      const controlComparisons = record.descriptorControlComparisons as Record<string, unknown>;
+      expect.soft(controlComparisons.getSecurityInfoFullVsKernelObjectSecurity).toBe(true);
+      expect.soft(controlComparisons.getSecurityInfoFullVsGetNamedSecurityInfoFull).toBe(true);
+      expect.soft(controlComparisons.kernelObjectSecurityVsGetNamedSecurityInfoFull).toBe(true);
+      for (const handle of handleSnapshots) {
+        expect.soft(handle.fileIdentity?.status).toBe(0);
+        expect.soft(handle.getSecurityInfoFull?.status).toBe(0);
+        expect.soft(handle.getSecurityInfoFull?.control).toBeTypeOf("number");
+        expect.soft(handle.getSecurityInfoFull?.controlError).toBeNull();
+        expect.soft(handle.getSecurityInfoFull?.sddlError).toBeNull();
+        expect.soft(handle.getSecurityInfoFull?.sddl).toBeTypeOf("string");
+        expect.soft(handle.kernelObjectSecurity?.status).toBe(0);
+        expect.soft(handle.kernelObjectSecurity?.control).toBeTypeOf("number");
+        expect.soft(handle.kernelObjectSecurity?.controlError).toBeNull();
+        expect.soft(handle.kernelObjectSecurity?.sddlError).toBeNull();
+        expect.soft(handle.kernelObjectSecurity?.sddl).toBeTypeOf("string");
+        expect.soft(handle.getSecurityInfoFull?.sddl).toBe(handle.kernelObjectSecurity?.sddl);
+      }
+      if (currentHandle) {
+        expect.soft(currentHandle.fileIdentity?.volumeSerial).toBe(native.fileIdentity?.volumeSerial);
+        expect.soft(currentHandle.fileIdentity?.fileId).toBe(native.fileIdentity?.fileId);
+      }
       expect.soft(aceDetails.every((details) =>
         [...details.dacl, ...details.sacl].every((ace) => ace.accessMask !== null)
       )).toBe(true);
@@ -600,7 +692,8 @@ async function runWindowsInheritanceDiagnostic(
     const afterAddition = [configPath, peerPath].map((path) => readWindowsDaclSddl(path));
     console.info(`NTFS_INHERITANCE_CHANGE ${JSON.stringify({ protection, change: "parent-ace-added", target: afterAddition[0], control: afterAddition[1] })}`);
     expect.soft(afterAddition[0]).toBe(afterAddition[1]);
-    if (protection === "unprotected") expect.soft(afterAddition[0]).toContain(addedPrincipal.slice(1));
+    if (protection === "unprotected")
+      expect.soft(hasWindowsDaclAce(afterAddition[0], addedPrincipal, true)).toBe(true);
     else {
       expect.soft(afterAddition[0]).toBe(afterPublication);
       expect.soft(afterAddition[1]).toBe(peerBeforeParentChanges);
@@ -610,16 +703,18 @@ async function runWindowsInheritanceDiagnostic(
     const afterRemoval = [configPath, peerPath].map((path) => readWindowsDaclSddl(path));
     console.info(`NTFS_INHERITANCE_CHANGE ${JSON.stringify({ protection, change: "preexisting-parent-ace-removed", target: afterRemoval[0], control: afterRemoval[1] })}`);
     expect.soft(afterRemoval[0]).toBe(afterRemoval[1]);
-    if (protection === "unprotected") expect.soft(afterRemoval[0]).not.toContain(preexistingPrincipal.slice(1));
+    if (protection === "unprotected")
+      expect.soft(hasWindowsDaclAce(afterRemoval[0], preexistingPrincipal)).toBe(false);
     else {
       expect.soft(afterRemoval[0]).toBe(afterAddition[0]);
       expect.soft(afterRemoval[1]).toBe(afterAddition[1]);
-      expect.soft(afterRemoval[0]).toContain(preexistingPrincipal.slice(1));
+      expect.soft(hasWindowsDaclAce(afterRemoval[0], preexistingPrincipal)).toBe(true);
+      expect.soft(hasWindowsDaclAce(afterRemoval[0], preexistingPrincipal, false)).toBe(true);
     }
 
     for (const sddl of [afterRemoval[0], afterRemoval[1]]) {
       const explicitEntry = parseWindowsSddlAces(sddl).dacl.some((ace) =>
-        ace.sid === explicitPrincipal.slice(1) && !ace.flags.includes("ID")
+        windowsSidMatches(ace.sid, explicitPrincipal) && !ace.flags.includes("ID")
       );
       expect.soft(explicitEntry).toBe(true);
     }
@@ -698,23 +793,28 @@ function inspectWindowsDescriptorAtCheckpoint(
   }
   const powershellFull = readWindowsFullSecuritySddl(checkpoint.path);
   const powershellFullAceDetails = parseWindowsSddlAces(powershellFull.sddl ?? "");
-  const daclSection = (sddl: string | null | undefined): string | null => {
-    if (!sddl) return null;
-    const start = sddl.indexOf("D:");
-    if (start < 0) return null;
-    let end = sddl.length;
-    for (const marker of ["O:", "G:", "S:"]) {
-      const index = sddl.indexOf(marker, start + 2);
-      if (index >= 0 && index < end) end = index;
-    }
-    return sddl.slice(start, end);
-  };
+  const handleAceDetails = Object.fromEntries(
+    (["currentHandle", "originalHandle"] as const).flatMap((name) => {
+      const handle = checkpoint[name] as {
+        getSecurityInfoFull?: { sddl?: string | null };
+        kernelObjectSecurity?: { sddl?: string | null };
+      } | undefined;
+      if (!handle) return [];
+      return [[name, {
+        getSecurityInfoFull: parseWindowsSddlAces(handle.getSecurityInfoFull?.sddl ?? ""),
+        kernelObjectSecurity: parseWindowsSddlAces(handle.kernelObjectSecurity?.sddl ?? "")
+      }]];
+    })
+  );
+  const daclSection = (sddl: string | null | undefined): string | null =>
+    windowsSddlSection(sddl, "D");
   const equalWhenPresent = (left: string | null | undefined, right: string | null | undefined) =>
     left !== null && left !== undefined && right !== null && right !== undefined && left === right;
   return {
     protection,
     ...checkpoint,
     native,
+    handleAceDetails,
     nativeAceDetails: {
       getSecurityInfo: parseWindowsSddlAces(native.getSecurityInfo?.sddl ?? ""),
       getSecurityInfoFull: parseWindowsSddlAces(native.getSecurityInfoFull?.sddl ?? ""),
@@ -738,6 +838,20 @@ function inspectWindowsDescriptorAtCheckpoint(
         native.kernelObjectSecurity?.sddl, powershellFull.sddl),
       getNamedSecurityInfoFullVsPowerShellFull: equalWhenPresent(
         native.getNamedSecurityInfoFull?.sddl, powershellFull.sddl)
+      },
+      descriptorControlComparisons: {
+        getSecurityInfoFullVsKernelObjectSecurity:
+          typeof native.getSecurityInfoFull?.control === "number" &&
+          typeof native.kernelObjectSecurity?.control === "number" &&
+          native.getSecurityInfoFull.control === native.kernelObjectSecurity.control,
+        getSecurityInfoFullVsGetNamedSecurityInfoFull:
+          typeof native.getSecurityInfoFull?.control === "number" &&
+          typeof native.getNamedSecurityInfoFull?.control === "number" &&
+          native.getSecurityInfoFull.control === native.getNamedSecurityInfoFull.control,
+        kernelObjectSecurityVsGetNamedSecurityInfoFull:
+          typeof native.kernelObjectSecurity?.control === "number" &&
+          typeof native.getNamedSecurityInfoFull?.control === "number" &&
+          native.kernelObjectSecurity.control === native.getNamedSecurityInfoFull.control
     }
   };
 }
@@ -764,20 +878,28 @@ function readWindowsFullSecuritySddl(path: string): { sddl: string | null; error
   }
 }
 
+function windowsSddlSection(sddl: string | null | undefined, section: "D" | "S"): string | null {
+  if (!sddl) return null;
+  const marker = `${section}:`;
+  const start = sddl.indexOf(marker);
+  if (start < 0) return null;
+  let end = sddl.length;
+  for (const other of ["O:", "G:", "D:", "S:"]) {
+    if (other === marker) continue;
+    const index = sddl.indexOf(other, start + 2);
+    if (index >= 0 && index < end) end = index;
+  }
+  return sddl.slice(start, end);
+}
+
 function parseWindowsSddlAces(sddl: string): {
   dacl: Array<{ order: number; type: string; flags: string; rights: string; accessMask: number | null; sid: string }>;
   sacl: Array<{ order: number; type: string; flags: string; rights: string; accessMask: number | null; sid: string }>;
 } {
   const parseSection = (section: "D" | "S") => {
-    const start = sddl.indexOf(`${section}:`);
-    if (start < 0) return [];
-    let end = sddl.length;
-    for (const other of ["O:", "G:", "D:", "S:"]) {
-      if (other === `${section}:`) continue;
-      const index = sddl.indexOf(other, start + 2);
-      if (index >= 0 && index < end) end = index;
-    }
-    const body = sddl.slice(start + 2, end);
+    const sectionText = windowsSddlSection(sddl, section);
+    if (!sectionText) return [];
+    const body = sectionText.slice(2);
     const entries: Array<{ order: number; type: string; flags: string; rights: string; accessMask: number | null; sid: string }> = [];
     const acePattern = /\(([^()]*)\)/g;
     for (let match = acePattern.exec(body); match; match = acePattern.exec(body)) {
@@ -797,6 +919,23 @@ function parseWindowsSddlAces(sddl: string): {
   return { dacl: parseSection("D"), sacl: parseSection("S") };
 }
 
+function windowsSidMatches(actual: string, principal: string): boolean {
+  const sid = principal.replace(/^\*/, "");
+  const sddlAliases: Record<string, string> = {
+    "S-1-5-7": "AN",
+    "S-1-5-32-546": "BG",
+    "S-1-5-32-545": "BU"
+  };
+  return actual === sid || actual === sddlAliases[sid];
+}
+
+function hasWindowsDaclAce(sddl: string, principal: string, inherited?: boolean): boolean {
+  return parseWindowsSddlAces(sddl).dacl.some((ace) =>
+    windowsSidMatches(ace.sid, principal) &&
+    (inherited === undefined || ace.flags.includes("ID") === inherited)
+  );
+}
+
 function parseWindowsSddlRights(rights: string): number | null {
   if (!rights) return 0;
   if (/^0x[\da-f]+$/i.test(rights)) return Number.parseInt(rights.slice(2), 16);
@@ -806,7 +945,7 @@ function parseWindowsSddlRights(rights: string): number | null {
       CR: 0x00000100, SD: 0x00010000, RC: 0x00020000, WD: 0x00040000,
       WO: 0x00080000, GA: 0x10000000, GR: 0x80000000, GW: 0x40000000,
       GX: 0x20000000, FA: 0x001f01ff, FR: 0x00120089, FW: 0x00120116,
-      FX: 0x001200a0, NR: 0x00000001, NW: 0x00000002, NX: 0x00000004
+      FX: 0x001200a0, NW: 0x00000001, NR: 0x00000002, NX: 0x00000004
   };
   if (rights.length % 2 !== 0) return null;
   let mask = 0;

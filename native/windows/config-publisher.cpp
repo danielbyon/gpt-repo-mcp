@@ -267,6 +267,9 @@ struct SecurityPrivilege {
     if (enabled) AdjustTokenPrivileges(token.value, FALSE, &previous, 0, nullptr, nullptr);
   }
   bool enable() {
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    if (enabled && hasTestFault("security-privilege-unavailable")) return false;
+#endif
     if (enabled) return true;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
                           &token.value)) return false;
@@ -856,6 +859,10 @@ bool diagnosticEnabled() {
   return diagnosticDirectory(directory);
 }
 
+// Test builds enable this handshake with GPT_REPO_CONFIG_PUBLISHER_TEST_DIAGNOSTIC_DIR.
+// Each phase writes a .json snapshot and waits up to 120 seconds for the harness to
+// create a matching .ack file. Phase names describe the publisher transition. A missed
+// acknowledgement stops before replacement or returns an indeterminate result afterward.
 bool diagnosticCheckpoint(const wchar_t *phase, const std::wstring &path,
                           HANDLE currentHandle, HANDLE originalHandle,
                           const wchar_t *stagingDirectory = nullptr,
@@ -958,12 +965,27 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   if (validateOnly && !parentExists) return {Outcome::ready, ""};
   const std::wstring targetPath = childPath(parentCanonical, name);
 
+  SecurityPrivilege privilege;
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  const bool diagnosticFullSecurity = diagnosticEnabled();
+  bool securityPrivilegeEnabled = false;
+  if (diagnosticFullSecurity) {
+    securityPrivilegeEnabled = privilege.enable();
+    if (!securityPrivilegeEnabled)
+      return {Outcome::notPublished, "Complete security diagnostics need SeSecurityPrivilege"};
+  }
+  Handle original = openOriginal(targetPath, diagnosticFullSecurity);
+#else
   Handle original = openOriginal(targetPath, false);
+#endif
   const bool existed = original.valid();
   if (!existed && GetLastError() != ERROR_FILE_NOT_FOUND)
     return {Outcome::notPublished, "Cannot inspect the existing target"};
-  SecurityPrivilege privilege;
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  bool securityQueryNeedsPrivilege = diagnosticFullSecurity;
+#else
   bool securityQueryNeedsPrivilege = false;
+#endif
   if (existed) {
     if (!regularNonReparse(original.value))
       return {Outcome::notPublished, "Existing target is not a writable regular file"};
@@ -978,8 +1000,15 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     securityReadable = false;
 #endif
   if (!securityReadable) {
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    if (!securityPrivilegeEnabled && !privilege.enable())
+#else
     if (!privilege.enable())
+#endif
       return {Outcome::notPublished, "Cannot inspect existing access-control policy fields"};
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    securityPrivilegeEnabled = true;
+#endif
     securityQueryNeedsPrivilege = true;
     original.close();
     original = openOriginal(targetPath, true);
@@ -999,8 +1028,16 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       (existed && (saclFields & (SCOPE_SECURITY_INFORMATION |
           PROCESS_TRUST_LABEL_SECURITY_INFORMATION | ACCESS_FILTER_SECURITY_INFORMATION)) != 0) ||
       preserveSaclInheritance;
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (needsSecurityPrivilege && !securityPrivilegeEnabled) {
+    if (!privilege.enable())
+      return {Outcome::notPublished, "Existing access-control policy needs an unavailable security privilege"};
+    securityPrivilegeEnabled = true;
+  }
+#else
   if (needsSecurityPrivilege && !privilege.enable())
     return {Outcome::notPublished, "Existing access-control policy needs an unavailable security privilege"};
+#endif
   FileDigest originalDigest{};
   if (existed && !validateOnly && !digestFile(original.value, originalDigest))
     return {Outcome::notPublished, "Cannot snapshot the existing configuration contents"};
