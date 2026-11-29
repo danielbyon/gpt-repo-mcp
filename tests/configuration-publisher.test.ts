@@ -518,13 +518,31 @@ async function runWindowsInheritanceDiagnostic(
     for (const path of [configPath, peerPath])
       execFileSync("icacls.exe", [path, "/grant", `${explicitPrincipal}:(W)`], { stdio: "ignore" });
   }
-  await mkdir(traceDirectory);
-
-  const helper = startWindowsDiagnosticPublisher(configPath, traceDirectory);
   const checkpointRecords: Array<Record<string, unknown>> = [];
   let originalFileIdentity: string | undefined;
   let stagingFileIdentity: string | undefined;
   let publisherResult: { code: number | null; stdout: string; stderr: string } | undefined;
+  if (fixture === "default") {
+    const beforeTraceRecord = inspectWindowsDescriptorAtCheckpoint(protection, {
+      phase: "00-before-trace-directory",
+      path: configPath,
+      fixture
+    });
+    checkpointRecords.push(beforeTraceRecord);
+    console.info(`NTFS_INHERITANCE_DIAGNOSTIC ${JSON.stringify(beforeTraceRecord)}`);
+  }
+  await mkdir(traceDirectory);
+  if (fixture === "default") {
+    const afterTraceRecord = inspectWindowsDescriptorAtCheckpoint(protection, {
+      phase: "00-after-trace-directory",
+      path: configPath,
+      fixture
+    });
+    checkpointRecords.push(afterTraceRecord);
+    console.info(`NTFS_INHERITANCE_DIAGNOSTIC ${JSON.stringify(afterTraceRecord)}`);
+  }
+
+  const helper = startWindowsDiagnosticPublisher(configPath, traceDirectory);
   try {
     for (const phase of windowsInheritanceDiagnosticPhases) {
       const checkpointPath = join(traceDirectory, `${phase}.json`);
@@ -552,6 +570,9 @@ async function runWindowsInheritanceDiagnostic(
     console.info(`NTFS_INHERITANCE_DIAGNOSTIC ${JSON.stringify(finalRecord)}`);
 
     expect.soft(checkpointRecords.map((record) => record.phase)).toEqual([
+      ...(fixture === "default"
+        ? ["00-before-trace-directory", "00-after-trace-directory"]
+        : []),
       ...windowsInheritanceDiagnosticPhases,
       "09-after-helper-exit"
     ]);
@@ -615,12 +636,21 @@ async function runWindowsInheritanceDiagnostic(
       const fileIdentityKey = (identity: { volumeSerial?: string; fileId?: string } | undefined) =>
         identity?.volumeSerial && identity.fileId ? `${identity.volumeSerial}:${identity.fileId}` : undefined;
       const pathFileIdentity = fileIdentityKey(native.fileIdentity);
-      if (phase === "01-original-before-staging") originalFileIdentity = pathFileIdentity;
+      const originalFilePhases = [
+        "00-before-trace-directory",
+        "00-after-trace-directory",
+        "01-original-before-staging"
+      ];
+      if (phase === "00-before-trace-directory" ||
+          (phase === "01-original-before-staging" && originalFileIdentity === undefined))
+        originalFileIdentity = pathFileIdentity;
+      else if (originalFilePhases.includes(phase))
+        expect.soft(pathFileIdentity).toBe(originalFileIdentity);
       if (phase === "02-stage-after-create") {
         stagingFileIdentity = pathFileIdentity;
         expect.soft(stagingFileIdentity).not.toBe(originalFileIdentity);
       }
-      if (phase !== "01-original-before-staging")
+      if (!originalFilePhases.includes(phase))
         expect.soft(pathFileIdentity).toBe(stagingFileIdentity);
       if (originalHandle)
         expect.soft(fileIdentityKey(originalHandle.fileIdentity)).toBe(originalFileIdentity);
@@ -686,6 +716,8 @@ async function runWindowsInheritanceDiagnostic(
       )).toBe(true);
     }
     const originalRecord = checkpointRecords.find(
+      (record) => record.phase === "00-before-trace-directory"
+    ) ?? checkpointRecords.find(
       (record) => record.phase === "01-original-before-staging"
     );
     const originalNativeSddl = (originalRecord?.native as {
@@ -697,7 +729,7 @@ async function runWindowsInheritanceDiagnostic(
     expect.soft(originalNativeSddl).toBeTypeOf("string");
     expect.soft(originalPowerShellSddl).toBeTypeOf("string");
     for (const record of checkpointRecords) {
-      if (record.phase === "01-original-before-staging" || record.phase === "02-stage-after-create") continue;
+      if (record === originalRecord || record.phase === "02-stage-after-create") continue;
       const native = record.native as { getSecurityInfoFull?: { sddl?: string | null } };
       const powershellFull = record.powershellFull as { sddl?: string | null };
       expect.soft(native.getSecurityInfoFull?.sddl).toBe(originalNativeSddl);
