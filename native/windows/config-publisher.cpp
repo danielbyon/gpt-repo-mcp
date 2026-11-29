@@ -720,10 +720,201 @@ std::wstring securityDescriptorSddl(PSECURITY_DESCRIPTOR descriptor, DWORD &erro
   return result;
 }
 
+std::string aceTypeName(BYTE type) {
+  switch (type) {
+    case ACCESS_ALLOWED_ACE_TYPE: return "ACCESS_ALLOWED_ACE";
+    case ACCESS_DENIED_ACE_TYPE: return "ACCESS_DENIED_ACE";
+    case SYSTEM_AUDIT_ACE_TYPE: return "SYSTEM_AUDIT_ACE";
+    case SYSTEM_ALARM_ACE_TYPE: return "SYSTEM_ALARM_ACE";
+    case ACCESS_ALLOWED_COMPOUND_ACE_TYPE: return "ACCESS_ALLOWED_COMPOUND_ACE";
+    case ACCESS_ALLOWED_OBJECT_ACE_TYPE: return "ACCESS_ALLOWED_OBJECT_ACE";
+    case ACCESS_DENIED_OBJECT_ACE_TYPE: return "ACCESS_DENIED_OBJECT_ACE";
+    case SYSTEM_AUDIT_OBJECT_ACE_TYPE: return "SYSTEM_AUDIT_OBJECT_ACE";
+    case SYSTEM_ALARM_OBJECT_ACE_TYPE: return "SYSTEM_ALARM_OBJECT_ACE";
+    case ACCESS_ALLOWED_CALLBACK_ACE_TYPE: return "ACCESS_ALLOWED_CALLBACK_ACE";
+    case ACCESS_DENIED_CALLBACK_ACE_TYPE: return "ACCESS_DENIED_CALLBACK_ACE";
+    case ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: return "ACCESS_ALLOWED_CALLBACK_OBJECT_ACE";
+    case ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: return "ACCESS_DENIED_CALLBACK_OBJECT_ACE";
+    case SYSTEM_AUDIT_CALLBACK_ACE_TYPE: return "SYSTEM_AUDIT_CALLBACK_ACE";
+    case SYSTEM_ALARM_CALLBACK_ACE_TYPE: return "SYSTEM_ALARM_CALLBACK_ACE";
+    case SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE: return "SYSTEM_AUDIT_CALLBACK_OBJECT_ACE";
+    case SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE: return "SYSTEM_ALARM_CALLBACK_OBJECT_ACE";
+    case SYSTEM_MANDATORY_LABEL_ACE_TYPE: return "SYSTEM_MANDATORY_LABEL_ACE";
+    case SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE: return "SYSTEM_RESOURCE_ATTRIBUTE_ACE";
+    case SYSTEM_SCOPED_POLICY_ID_ACE_TYPE: return "SYSTEM_SCOPED_POLICY_ID_ACE";
+    case SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE: return "SYSTEM_PROCESS_TRUST_LABEL_ACE";
+    case SYSTEM_ACCESS_FILTER_ACE_TYPE: return "SYSTEM_ACCESS_FILTER_ACE";
+    default: return "unknown";
+  }
+}
+
+bool aceTypeHasMaskAndSid(BYTE type) {
+  return type <= SYSTEM_ACCESS_FILTER_ACE_TYPE;
+}
+
+bool aceTypeHasObjectFields(BYTE type) {
+  return type == ACCESS_ALLOWED_OBJECT_ACE_TYPE ||
+         type == ACCESS_DENIED_OBJECT_ACE_TYPE ||
+         type == SYSTEM_AUDIT_OBJECT_ACE_TYPE ||
+         type == SYSTEM_ALARM_OBJECT_ACE_TYPE ||
+         type == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE ||
+         type == ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE ||
+         type == SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE ||
+         type == SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE;
+}
+
+std::string aceFlagNamesJson(BYTE flags) {
+  std::string json = "[";
+  bool first = true;
+  const auto append = [&](BYTE flag, const char *name) {
+    if ((flags & flag) == 0) return;
+    if (!first) json += ",";
+    json += "\"" + std::string(name) + "\"";
+    first = false;
+  };
+  append(OBJECT_INHERIT_ACE, "OBJECT_INHERIT_ACE");
+  append(CONTAINER_INHERIT_ACE, "CONTAINER_INHERIT_ACE");
+  append(NO_PROPAGATE_INHERIT_ACE, "NO_PROPAGATE_INHERIT_ACE");
+  append(INHERIT_ONLY_ACE, "INHERIT_ONLY_ACE");
+  append(INHERITED_ACE, "INHERITED_ACE");
+  append(SUCCESSFUL_ACCESS_ACE_FLAG, "SUCCESSFUL_ACCESS_ACE_FLAG");
+  append(FAILED_ACCESS_ACE_FLAG, "FAILED_ACCESS_ACE_FLAG");
+  json += "]";
+  return json;
+}
+
+std::string aceBytesHex(const BYTE *bytes, size_t length) {
+  constexpr char digits[] = "0123456789ABCDEF";
+  std::string hex;
+  hex.reserve(length * 2);
+  for (size_t index = 0; index < length; ++index) {
+    hex += digits[bytes[index] >> 4];
+    hex += digits[bytes[index] & 0x0F];
+  }
+  return hex;
+}
+
+size_t aceSidOffset(BYTE type, const BYTE *bytes, size_t size) {
+  if (!aceTypeHasMaskAndSid(type)) return 0;
+  size_t offset = sizeof(ACE_HEADER) + sizeof(ACCESS_MASK);
+  if (aceTypeHasObjectFields(type)) {
+    if (size < offset + sizeof(DWORD)) return 0;
+    DWORD objectFlags = 0;
+    std::memcpy(&objectFlags, bytes + offset, sizeof(objectFlags));
+    offset += sizeof(DWORD);
+    if (objectFlags & ACE_OBJECT_TYPE_PRESENT) offset += sizeof(GUID);
+    if (objectFlags & ACE_INHERITED_OBJECT_TYPE_PRESENT) offset += sizeof(GUID);
+  } else if (type == ACCESS_ALLOWED_COMPOUND_ACE_TYPE) {
+    offset += sizeof(USHORT) * 2;
+  }
+  return offset <= size ? offset : 0;
+}
+
+std::string aceSidString(const BYTE *bytes, size_t size, size_t offset, bool &valid) {
+  valid = false;
+  if (offset == 0 || size < offset + 8) return "";
+  const auto *sidBytes = bytes + offset;
+  const size_t sidSize = 8 + static_cast<size_t>(sidBytes[1]) * sizeof(DWORD);
+  if (sidSize > size - offset || !IsValidSid(const_cast<BYTE *>(sidBytes))) return "";
+  LPWSTR text = nullptr;
+  if (!ConvertSidToStringSidW(const_cast<BYTE *>(sidBytes), &text)) return "";
+  const std::wstring sid(text);
+  LocalFree(text);
+  valid = true;
+  return escapeJson(utf8(sid));
+}
+
+std::string aceObservationJson(void *value, DWORD order) {
+  const auto *header = static_cast<const ACE_HEADER *>(value);
+  const auto *bytes = reinterpret_cast<const BYTE *>(value);
+  const size_t size = header->AceSize;
+  const bool hasMask = aceTypeHasMaskAndSid(header->AceType) &&
+                       size >= sizeof(ACE_HEADER) + sizeof(ACCESS_MASK);
+  ACCESS_MASK accessMask = 0;
+  if (hasMask)
+    std::memcpy(&accessMask, bytes + sizeof(ACE_HEADER), sizeof(accessMask));
+  const size_t sidOffset = aceSidOffset(header->AceType, bytes, size);
+  bool sidValid = false;
+  const std::string sid = aceSidString(bytes, size, sidOffset, sidValid);
+  const bool expectsSid = aceTypeHasMaskAndSid(header->AceType);
+  const bool expectsMask = aceTypeHasMaskAndSid(header->AceType);
+  char flagsHex[5] = {};
+  std::snprintf(flagsHex, sizeof(flagsHex), "0x%02X", static_cast<unsigned int>(header->AceFlags));
+  char maskHex[11] = {};
+  if (hasMask)
+    std::snprintf(maskHex, sizeof(maskHex), "0x%08lX", static_cast<unsigned long>(accessMask));
+  return "{\"order\":" + std::to_string(order) +
+         ",\"type\":" + std::to_string(static_cast<unsigned int>(header->AceType)) +
+         ",\"typeName\":\"" + aceTypeName(header->AceType) +
+         "\",\"flags\":" + std::to_string(static_cast<unsigned int>(header->AceFlags)) +
+         ",\"flagsHex\":\"" + flagsHex + "\",\"flagNames\":" + aceFlagNamesJson(header->AceFlags) +
+         ",\"accessMask\":" + (hasMask ? std::to_string(static_cast<unsigned long>(accessMask)) : "null") +
+         ",\"accessMaskHex\":" + (hasMask ? "\"" + std::string(maskHex) + "\"" : "null") +
+         ",\"accessMaskError\":" + ((expectsMask && !hasMask) ? "true" : "false") +
+         ",\"sid\":" + (sidValid ? "\"" + sid + "\"" : "null") +
+         ",\"sidError\":" + ((expectsSid && !sidValid) ? "true" : "false") +
+         ",\"size\":" + std::to_string(size) +
+         ",\"bytesHex\":\"" + aceBytesHex(bytes, size) + "\"}";
+}
+
+std::string aclObservationJson(PACL acl, bool present, bool defaulted) {
+  std::string json = "{\"present\":" + std::string(present ? "true" : "false") +
+                     ",\"defaulted\":" + (defaulted ? "true" : "false");
+  if (!present) {
+    json += ",\"revision\":null,\"size\":null,\"bytesInUse\":null,\"bytesFree\":null,\"aceCount\":0,\"aces\":[],\"error\":null}";
+    return json;
+  }
+  if (!acl) {
+    json += ",\"revision\":null,\"size\":null,\"bytesInUse\":null,\"bytesFree\":null,\"aceCount\":null,\"aces\":null,\"error\":\"present ACL pointer is null\"}";
+    return json;
+  }
+  ACL_SIZE_INFORMATION size{};
+  if (!GetAclInformation(acl, &size, sizeof(size), AclSizeInformation)) {
+    json += ",\"revision\":" + std::to_string(static_cast<unsigned int>(acl->AclRevision)) +
+            ",\"size\":" + std::to_string(static_cast<unsigned int>(acl->AclSize)) +
+            ",\"bytesInUse\":null,\"bytesFree\":null,\"aceCount\":null,\"aces\":null,\"error\":" +
+            std::to_string(GetLastError()) + "}";
+    return json;
+  }
+  json += ",\"revision\":" + std::to_string(static_cast<unsigned int>(acl->AclRevision)) +
+          ",\"size\":" + std::to_string(static_cast<unsigned int>(acl->AclSize)) +
+          ",\"bytesInUse\":" + std::to_string(static_cast<unsigned long>(size.AclBytesInUse)) +
+          ",\"bytesFree\":" + std::to_string(static_cast<unsigned long>(size.AclBytesFree)) +
+          ",\"aceCount\":" + std::to_string(static_cast<unsigned long>(size.AceCount)) + ",\"aces\":[";
+  DWORD observed = 0;
+  DWORD error = ERROR_SUCCESS;
+  for (; observed < size.AceCount; ++observed) {
+    void *ace = nullptr;
+    if (!GetAce(acl, observed, &ace)) {
+      error = GetLastError();
+      break;
+    }
+    if (observed) json += ",";
+    json += aceObservationJson(ace, observed);
+  }
+  json += "],\"error\":";
+  json += error == ERROR_SUCCESS ? "null" : std::to_string(error);
+  json += "}";
+  return json;
+}
+
+std::string descriptorAclJson(PSECURITY_DESCRIPTOR descriptor, bool sacl) {
+  PACL acl = nullptr;
+  BOOL present = FALSE;
+  BOOL defaulted = FALSE;
+  const BOOL readable = sacl
+      ? GetSecurityDescriptorSacl(descriptor, &present, &acl, &defaulted)
+      : GetSecurityDescriptorDacl(descriptor, &present, &acl, &defaulted);
+  if (!readable)
+    return "{\"present\":null,\"defaulted\":null,\"revision\":null,\"size\":null,\"bytesInUse\":null,\"bytesFree\":null,\"aceCount\":null,\"aces\":null,\"error\":" +
+           std::to_string(GetLastError()) + "}";
+  return aclObservationJson(acl, present != FALSE, defaulted != FALSE);
+}
+
 std::string descriptorObservationJson(DWORD status, PSECURITY_DESCRIPTOR descriptor) {
   std::string json = "{\"status\":" + std::to_string(status);
   if (status != ERROR_SUCCESS || !descriptor) {
-    json += ",\"sddl\":null,\"control\":null,\"controlHex\":null}";
+    json += ",\"sddl\":null,\"control\":null,\"controlHex\":null,\"dacl\":null,\"sacl\":null}";
     return json;
   }
 
@@ -745,6 +936,8 @@ std::string descriptorObservationJson(DWORD status, PSECURITY_DESCRIPTOR descrip
   json += controlReadable ? "null" : std::to_string(controlError);
   json += ",\"sddlError\":";
   json += sddlError == ERROR_SUCCESS ? "null" : std::to_string(sddlError);
+  json += ",\"dacl\":" + descriptorAclJson(descriptor, false) +
+          ",\"sacl\":" + descriptorAclJson(descriptor, true);
   json += "}";
   return json;
 }

@@ -587,19 +587,46 @@ async function runWindowsInheritanceDiagnostic(
       ...windowsInheritanceDiagnosticPhases,
       "09-after-helper-exit"
     ]);
+  type RawAceObservation = {
+    typeName?: string;
+    accessMask?: number | null;
+    accessMaskError?: boolean;
+    sid?: string | null;
+    sidError?: boolean;
+    order?: number;
+    flags?: number;
+    flagsHex?: string;
+    bytesHex?: string;
+  };
+  type RawAclObservation = {
+    present?: boolean | null;
+    defaulted?: boolean | null;
+    aceCount?: number | null;
+    aces?: RawAceObservation[] | null;
+    error?: unknown;
+  };
+  type NativeSecurityObservation = {
+    status?: number;
+    control?: number | null;
+    controlError?: number | null;
+    sddlError?: number | null;
+    sddl?: string | null;
+    dacl?: RawAclObservation | null;
+    sacl?: RawAclObservation | null;
+  };
     for (const record of checkpointRecords) {
       const native = record.native as {
         openError?: number;
         volume?: { status?: number; fileSystem?: string | null };
         fileIdentity?: { status?: number; volumeSerial?: string; fileId?: string };
-        getSecurityInfoFull?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
-        kernelObjectSecurity?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
-        getNamedSecurityInfoFull?: { status?: number };
+      getSecurityInfoFull?: NativeSecurityObservation;
+      kernelObjectSecurity?: NativeSecurityObservation;
+      getNamedSecurityInfoFull?: NativeSecurityObservation;
       };
       type HandleSnapshot = {
         fileIdentity?: { status?: number; volumeSerial?: string; fileId?: string };
-        getSecurityInfoFull?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
-        kernelObjectSecurity?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
+      getSecurityInfoFull?: NativeSecurityObservation;
+      kernelObjectSecurity?: NativeSecurityObservation;
       };
       const phase = record.phase as string;
       const currentHandle = record.currentHandle as HandleSnapshot | undefined;
@@ -722,6 +749,38 @@ async function runWindowsInheritanceDiagnostic(
         expect.soft(currentHandle.fileIdentity?.volumeSerial).toBe(native.fileIdentity?.volumeSerial);
         expect.soft(currentHandle.fileIdentity?.fileId).toBe(native.fileIdentity?.fileId);
       }
+  const nativeDescriptors = [
+    native.getSecurityInfoFull,
+    native.kernelObjectSecurity,
+    native.getNamedSecurityInfoFull
+  ];
+  const rawAcls = nativeDescriptors.flatMap((descriptor) => [descriptor?.dacl, descriptor?.sacl]);
+  expect.soft(rawAcls.every((acl) =>
+    acl !== null && acl !== undefined &&
+    acl.error === null &&
+    typeof acl.present === "boolean" &&
+    typeof acl.defaulted === "boolean" &&
+    Array.isArray(acl.aces) &&
+    acl.aceCount === acl.aces.length
+  )).toBe(true);
+  const rawAces = rawAcls.flatMap((acl) => acl?.aces ?? []);
+  expect.soft(rawAces.every((ace) =>
+    ace.accessMaskError === false &&
+    ace.sidError === false &&
+    typeof ace.order === "number" &&
+    typeof ace.flags === "number" &&
+    typeof ace.flagsHex === "string" &&
+    typeof ace.bytesHex === "string" &&
+    (ace.typeName === "unknown" ||
+      (typeof ace.accessMask === "number" && typeof ace.sid === "string"))
+  )).toBe(true);
+  const aceComparisons = record.descriptorAceComparisons as Record<string, unknown>;
+  expect.soft(aceComparisons.getSecurityInfoFullVsKernelObjectSecurityDacl).toBe(true);
+  expect.soft(aceComparisons.getSecurityInfoFullVsGetNamedSecurityInfoFullDacl).toBe(true);
+  expect.soft(aceComparisons.kernelObjectSecurityVsGetNamedSecurityInfoFullDacl).toBe(true);
+  expect.soft(aceComparisons.getSecurityInfoFullVsKernelObjectSecuritySacl).toBe(true);
+  expect.soft(aceComparisons.getSecurityInfoFullVsGetNamedSecurityInfoFullSacl).toBe(true);
+  expect.soft(aceComparisons.kernelObjectSecurityVsGetNamedSecurityInfoFullSacl).toBe(true);
       expect.soft(aceDetails.every((details) =>
         [...details.dacl, ...details.sacl].every((ace) => ace.accessMask !== null)
       )).toBe(true);
@@ -857,6 +916,10 @@ function inspectWindowsDescriptorAtCheckpoint(
   protection: WindowsInheritanceProtection,
   checkpoint: { phase: string; path: string; [key: string]: unknown }
 ): Record<string, unknown> {
+  type NativeDescriptorSnapshot = {
+    dacl?: Record<string, unknown> | null;
+    sacl?: Record<string, unknown> | null;
+  };
   const native = JSON.parse(execFileSync(getTestHelperPath(), ["--diagnostic-inspect", checkpoint.path], {
     encoding: "utf8",
     windowsHide: true
@@ -864,10 +927,10 @@ function inspectWindowsDescriptorAtCheckpoint(
     [key: string]: unknown;
     openError?: number;
     getSecurityInfo?: { sddl?: string | null; control?: number | null; status?: number };
-    getSecurityInfoFull?: { sddl?: string | null; control?: number | null; controlError?: number | null; sddlError?: number | null; status?: number };
-    kernelObjectSecurity?: { sddl?: string | null; control?: number | null; controlError?: number | null; sddlError?: number | null; status?: number };
+    getSecurityInfoFull?: { sddl?: string | null; control?: number | null; controlError?: number | null; sddlError?: number | null; status?: number; dacl?: Record<string, unknown> | null; sacl?: Record<string, unknown> | null };
+    kernelObjectSecurity?: { sddl?: string | null; control?: number | null; controlError?: number | null; sddlError?: number | null; status?: number; dacl?: Record<string, unknown> | null; sacl?: Record<string, unknown> | null };
     getNamedSecurityInfo?: { sddl?: string | null; control?: number | null; status?: number };
-    getNamedSecurityInfoFull?: { sddl?: string | null; control?: number | null; status?: number };
+    getNamedSecurityInfoFull?: { sddl?: string | null; control?: number | null; status?: number; dacl?: Record<string, unknown> | null; sacl?: Record<string, unknown> | null };
   };
   let powershellDaclSddl: string | null = null;
   let powershellDaclError: string | null = null;
@@ -897,6 +960,17 @@ function inspectWindowsDescriptorAtCheckpoint(
     windowsSddlSection(sddl, "D");
   const equalWhenPresent = (left: string | null | undefined, right: string | null | undefined) =>
     left !== null && left !== undefined && right !== null && right !== undefined && left === right;
+  const equalRawAcl = (
+    left: NativeDescriptorSnapshot | undefined,
+    right: NativeDescriptorSnapshot | undefined,
+    section: "dacl" | "sacl"
+  ) => {
+    const leftAcl = left?.[section];
+    const rightAcl = right?.[section];
+    return leftAcl !== null && leftAcl !== undefined &&
+      rightAcl !== null && rightAcl !== undefined &&
+      JSON.stringify(leftAcl) === JSON.stringify(rightAcl);
+  };
   return {
     protection,
     ...checkpoint,
@@ -943,6 +1017,20 @@ function inspectWindowsDescriptorAtCheckpoint(
           typeof native.kernelObjectSecurity?.control === "number" &&
           typeof native.getNamedSecurityInfoFull?.control === "number" &&
           native.kernelObjectSecurity.control === native.getNamedSecurityInfoFull.control
+    },
+    descriptorAceComparisons: {
+      getSecurityInfoFullVsKernelObjectSecurityDacl: equalRawAcl(
+        native.getSecurityInfoFull, native.kernelObjectSecurity, "dacl"),
+      getSecurityInfoFullVsGetNamedSecurityInfoFullDacl: equalRawAcl(
+        native.getSecurityInfoFull, native.getNamedSecurityInfoFull, "dacl"),
+      kernelObjectSecurityVsGetNamedSecurityInfoFullDacl: equalRawAcl(
+        native.kernelObjectSecurity, native.getNamedSecurityInfoFull, "dacl"),
+      getSecurityInfoFullVsKernelObjectSecuritySacl: equalRawAcl(
+        native.getSecurityInfoFull, native.kernelObjectSecurity, "sacl"),
+      getSecurityInfoFullVsGetNamedSecurityInfoFullSacl: equalRawAcl(
+        native.getSecurityInfoFull, native.getNamedSecurityInfoFull, "sacl"),
+      kernelObjectSecurityVsGetNamedSecurityInfoFullSacl: equalRawAcl(
+        native.kernelObjectSecurity, native.getNamedSecurityInfoFull, "sacl")
     }
   };
 }
