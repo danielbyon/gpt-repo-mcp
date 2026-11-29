@@ -310,7 +310,7 @@ describe("configuration publisher", () => {
     expect(inspectWindowsDescriptor(configPath)).toEqual(descriptorBefore);
   });
 
-  test.skipIf(process.platform !== "win32")("reports the published DACL control mismatch category", async () => {
+  test.skipIf(process.platform !== "win32")("reports a final DACL control verification mismatch without changing the published descriptor", async () => {
     const sandbox = await createSandbox();
     const configPath = join(sandbox, "dacl-control-final-mismatch.json");
     await writeFile(configPath, "original final mismatch registry\n");
@@ -329,7 +329,7 @@ describe("configuration publisher", () => {
     expect(await readFile(configPath, "utf8")).toBe("replacement final mismatch registry\n");
     const descriptorAfter = inspectWindowsDescriptor(configPath);
     expect(descriptorAfter.aces).toEqual(descriptorBefore.aces);
-    expect(descriptorAfter.controlFlags).not.toBe(descriptorBefore.controlFlags);
+    expect(descriptorAfter.controlFlags).toBe(descriptorBefore.controlFlags);
   });
 
   test.skipIf(process.platform !== "win32")("keeps the published DACL mismatch category when control flags also differ", async () => {
@@ -351,6 +351,9 @@ describe("configuration publisher", () => {
     const reason = result && "reason" in result ? result.reason : "";
     expect(reason).not.toContain("control flags differ");
     expect(await readFile(configPath, "utf8")).toBe("replacement final category registry\n");
+    const descriptorAfter = inspectWindowsDescriptor(configPath);
+    expect(descriptorAfter.aces).toEqual(descriptorBefore.aces);
+    expect(descriptorAfter.controlFlags).toBe(descriptorBefore.controlFlags);
   });
 
   test.skipIf(process.platform !== "win32")("retries access-control inspection and preserves the mandatory label", async () => {

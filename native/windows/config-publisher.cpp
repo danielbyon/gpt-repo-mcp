@@ -853,32 +853,21 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     prepared = false;
     stagingFailure = "Cannot preserve existing access-control metadata on staging file";
   }
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-  if (prepared && existed && originalSecurity.dacl &&
-      hasTestFault("security-stage-dacl-control-mismatch")) {
-    const DWORD status = SetSecurityInfo(stage.value, SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-        nullptr, nullptr, originalSecurity.dacl, nullptr);
-    if (status != ERROR_SUCCESS) {
-      prepared = false;
-      stagingFailure = "Cannot create the staged DACL control mismatch fixture";
-    }
-  }
-  if (prepared && existed && hasTestFault("security-stage-dacl-category-mismatch")) {
-    const DWORD status = SetSecurityInfo(stage.value, SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-        nullptr, nullptr, nullptr, nullptr);
-    if (status != ERROR_SUCCESS) {
-      prepared = false;
-      stagingFailure = "Cannot create the staged DACL category mismatch fixture";
-    }
-  }
-#endif
   Security stageSecurity;
   if (prepared && !stageSecurity.read(stage.value, existed)) {
     prepared = false;
     stagingFailure = "Cannot inspect staged access-control fields";
   }
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (prepared && existed) {
+    if (hasTestFault("security-stage-dacl-control-mismatch"))
+      stageSecurity.control ^= SE_DACL_PROTECTED;
+    if (hasTestFault("security-stage-dacl-category-mismatch")) {
+      stageSecurity.dacl = nullptr;
+      stageSecurity.control ^= SE_DACL_PROTECTED;
+    }
+  }
+#endif
   if (prepared && existed) {
     const SecurityMismatch mismatch = securityMismatch(originalSecurity, stageSecurity, true);
     if (mismatch.message) {
@@ -935,29 +924,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   }
   if (std::strcmp(fault, "stall-before-publish") == 0) Sleep(5000);
   if (std::strcmp(fault, "terminate-before-publish") == 0) ExitProcess(86);
-  if (std::strcmp(fault, "security-final-dacl-control-mismatch") == 0 &&
-      existed && stageSecurity.dacl) {
-    const SECURITY_INFORMATION protection =
-        (originalSecurity.control & SE_DACL_PROTECTED) != 0
-            ? UNPROTECTED_DACL_SECURITY_INFORMATION
-            : PROTECTED_DACL_SECURITY_INFORMATION;
-    const DWORD status = SetSecurityInfo(stage.value, SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | protection, nullptr, nullptr,
-        stageSecurity.dacl, nullptr);
-    if (status != ERROR_SUCCESS) {
-      cleanupStage(stage, stageDir, stagePath, stageDirectory, privateSecurity);
-      return {Outcome::notPublished, "Cannot create the final DACL control mismatch fixture"};
-    }
-  }
-  if (std::strcmp(fault, "security-final-dacl-category-mismatch") == 0 && existed) {
-    const DWORD status = SetSecurityInfo(stage.value, SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-        nullptr, nullptr, nullptr, nullptr);
-    if (status != ERROR_SUCCESS) {
-      cleanupStage(stage, stageDir, stagePath, stageDirectory, privateSecurity);
-      return {Outcome::notPublished, "Cannot create the final DACL category mismatch fixture"};
-    }
-  }
 #endif
 
   // Replace the target with one handle-based rename; this provides no compare-and-swap
@@ -988,6 +954,17 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     if (existed) {
       if (!finalSecurity.read(final.value, true))
         return {Outcome::indeterminate, "Published target security could not be inspected"};
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+      if (std::strcmp(fault, "security-final-dacl-control-mismatch") == 0) {
+        // Exercise final mismatch reporting without mutating the published descriptor.
+        finalSecurity.control ^= SE_DACL_PROTECTED;
+      }
+      if (std::strcmp(fault, "security-final-dacl-category-mismatch") == 0) {
+        // Exercise category precedence without mutating the published descriptor.
+        finalSecurity.dacl = nullptr;
+        finalSecurity.control ^= SE_DACL_PROTECTED;
+      }
+#endif
       const SecurityMismatch mismatch = securityMismatch(originalSecurity, finalSecurity, true);
       if (mismatch.message) {
         if (mismatch.category == SecurityMismatchCategory::daclControlFlags) {
