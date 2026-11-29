@@ -633,6 +633,10 @@ describe("configuration publisher", () => {
         const fields = match[1].split(";");
         return fields[1]?.includes("ID") && fields[1].includes("OI");
       });
+      const parentHasInheritedSystemAce = [...parentSddlBefore.matchAll(/\(([^()]*)\)/g)].some((match) => {
+        const fields = match[1].split(";");
+        return fields[1]?.includes("ID") && fields[1].includes("OI") && fields.at(-1) === "SY";
+      });
       const diagnosticsPath = await diagnosticTracePath(sandbox, "unmarked-parent-change");
       await appendFile(diagnosticsPath, `${JSON.stringify({
         kind: "external-before-staging",
@@ -654,6 +658,7 @@ describe("configuration publisher", () => {
       expect(before.controlFlags & 0x0400).toBe(0);
       expect(before.aces.some((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
       expect(parentHasInheritedFileAce).toBe(true);
+      expect(parentHasInheritedSystemAce).toBe(true);
       expect(peerBefore.aces).toEqual(before.aces);
 
       const invocation = await runProductionPublisherWithDiagnostics(
@@ -700,17 +705,23 @@ describe("configuration publisher", () => {
       })}\n`, "utf8");
 
       try {
-        const inheritedParentRemovalOutput = execFileSync("icacls.exe", [sandbox, "/inheritance:r"], {
+        const inheritanceProtectionOutput = execFileSync("icacls.exe", [sandbox, "/inheritance:r"], {
           encoding: "utf8"
         });
+        const inheritedParentAceRemovalOutput = execFileSync(
+          "icacls.exe",
+          [sandbox, "/remove:g", "*S-1-5-18"],
+          { encoding: "utf8" }
+        );
         const afterPreexistingParentAceRemoval = inspectWindowsDescriptor(configPath);
         const peerAfterPreexistingParentAceRemoval = inspectWindowsDescriptor(peerPath);
         const parentSddlAfterRemoval = readWindowsDaclSddl(sandbox, "Directory");
         await appendFile(diagnosticsPath, `${JSON.stringify({
           kind: "parent-change",
-          checkpoint: "after-preexisting-inherited-parent-aces-removed",
+          checkpoint: "after-preexisting-inherited-parent-ace-removed",
           parentSddl: parentSddlAfterRemoval,
-          parentRemovalOutput: inheritedParentRemovalOutput,
+          inheritanceProtectionOutput,
+          inheritedParentAceRemovalOutput,
           target: afterPreexistingParentAceRemoval,
           untouchedControl: peerAfterPreexistingParentAceRemoval
         })}\n`, "utf8");
@@ -720,6 +731,9 @@ describe("configuration publisher", () => {
         expect(hasWindowsAce(peerAfterAddedAceRemoval, "S-1-5-7", true)).toBe(false);
         expect(afterAddedAceRemoval.aces).toEqual(peerAfterAddedAceRemoval.aces);
         expect(parentSddlBefore).not.toBe(parentSddlAfterRemoval);
+        expect([...parentSddlAfterRemoval.matchAll(/\(([^()]*)\)/g)].some((match) => {
+          return match[1].split(";").at(-1) === "SY";
+        })).toBe(false);
         expect(afterPreexistingParentAceRemoval.aces).toEqual(peerAfterPreexistingParentAceRemoval.aces);
       } finally {
         execFileSync("icacls.exe", [sandbox, "/grant", "*S-1-5-32-544:(OI)(CI)(F)"], { stdio: "ignore" });
