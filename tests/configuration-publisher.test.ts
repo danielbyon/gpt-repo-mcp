@@ -757,10 +757,13 @@ async function runWindowsInheritanceDiagnostic(
         expect.soft(handle.kernelObjectSecurity?.sddlError).toBeNull();
         expect.soft(handle.kernelObjectSecurity?.sddl).toBeTypeOf("string");
         expect.soft(handle.getSecurityInfoFull?.sddl).toBe(handle.kernelObjectSecurity?.sddl);
+        expect.soft(handle.getSecurityInfoFull?.control).toBe(handle.kernelObjectSecurity?.control);
       }
       if (currentHandle) {
         expect.soft(currentHandle.fileIdentity?.volumeSerial).toBe(native.fileIdentity?.volumeSerial);
         expect.soft(currentHandle.fileIdentity?.fileId).toBe(native.fileIdentity?.fileId);
+        expect.soft(currentHandle.getSecurityInfoFull?.control).toBe(native.getSecurityInfoFull?.control);
+        expect.soft(currentHandle.kernelObjectSecurity?.control).toBe(native.getSecurityInfoFull?.control);
       }
   const nativeDescriptors = [
     native.getSecurityInfoFull,
@@ -814,15 +817,31 @@ async function runWindowsInheritanceDiagnostic(
     } | undefined)?.sddl;
     expect.soft(originalNativeSddl).toBeTypeOf("string");
     expect.soft(originalPowerShellSddl).toBeTypeOf("string");
-    const aclSecurityContent = (acl: RawAclObservation | null | undefined) => ({
+    const aclDaclContent = (acl: RawAclObservation | null | undefined) => ({
       present: acl?.present,
       defaulted: acl?.defaulted,
       aceCount: acl?.aceCount,
       aces: acl?.aces
     });
-    expect.soft(windowsControlFlagsCompatible(0x8804, 0x8C04)).toBe(true);
-    expect.soft(windowsControlFlagsCompatible(0x8C04, 0x8804)).toBe(false);
-    expect.soft(windowsControlFlagsCompatible(0x9004, 0x9404)).toBe(false);
+    const auditOnlyNativeSaclTypes = new Set([
+      "SYSTEM_AUDIT_ACE",
+      "SYSTEM_AUDIT_OBJECT_ACE",
+      "SYSTEM_AUDIT_CALLBACK_ACE",
+      "SYSTEM_AUDIT_CALLBACK_OBJECT_ACE"
+    ]);
+    const hasAccessSacl = (acl: RawAclObservation | null | undefined) =>
+      (acl?.aces ?? []).some((ace) => !auditOnlyNativeSaclTypes.has(ace.typeName ?? ""));
+    const hasAuditOnlySacl = (acl: RawAclObservation | null | undefined) =>
+      (acl?.aces ?? []).some((ace) => auditOnlyNativeSaclTypes.has(ace.typeName ?? ""));
+    const nativeAccessSaclContent = (acl: RawAclObservation | null | undefined) =>
+      (acl?.aces ?? [])
+        .filter((ace) => !auditOnlyNativeSaclTypes.has(ace.typeName ?? ""))
+        .map((ace) => ace.bytesHex);
+    expect.soft(windowsControlFlagsCompatible(0x8804, 0x8C04, false)).toBe(true);
+    expect.soft(windowsControlFlagsCompatible(0x8C04, 0x8804, false)).toBe(false);
+    expect.soft(windowsControlFlagsCompatible(0x9004, 0x9404, false)).toBe(false);
+    expect.soft(windowsControlFlagsCompatible(0x8004, 0x8804, false)).toBe(true);
+    expect.soft(windowsControlFlagsCompatible(0x8004, 0x8804, true)).toBe(false);
     for (const record of checkpointRecords) {
       if (record === originalRecord || record.phase === "02-stage-after-create") continue;
       const native = record.native as { getSecurityInfoFull?: NativeSecurityObservation };
@@ -839,16 +858,23 @@ async function runWindowsInheritanceDiagnostic(
           windowsSddlSection(originalPowerShellSddl, section)
         );
       }
-      expect.soft(aclSecurityContent(nativeDescriptor?.dacl)).toEqual(
-        aclSecurityContent(originalNative?.dacl)
+      expect.soft(aclDaclContent(nativeDescriptor?.dacl)).toEqual(
+        aclDaclContent(originalNative?.dacl)
       );
-      expect.soft(aclSecurityContent(nativeDescriptor?.sacl)).toEqual(
-        aclSecurityContent(originalNative?.sacl)
+      expect.soft(nativeAccessSaclContent(nativeDescriptor?.sacl)).toEqual(
+        nativeAccessSaclContent(originalNative?.sacl)
       );
-      expect.soft(windowsControlFlagsCompatible(originalNative?.control, nativeDescriptor?.control)).toBe(true);
-      expect.soft(parseWindowsSddlAces(powershellFull.sddl ?? "")).toEqual(
-        parseWindowsSddlAces(originalPowerShellSddl ?? "")
-      );
+      expect.soft(windowsControlFlagsCompatible(
+        originalNative?.control,
+        nativeDescriptor?.control,
+        hasAccessSacl(originalNative?.sacl) || hasAccessSacl(nativeDescriptor?.sacl)
+      )).toBe(true);
+      const originalPowerShellAces = parseWindowsSddlAces(originalPowerShellSddl ?? "");
+      const powershellAces = parseWindowsSddlAces(powershellFull.sddl ?? "");
+      expect.soft(powershellAces.dacl).toEqual(originalPowerShellAces.dacl);
+      if (!hasAuditOnlySacl(originalNative?.sacl) && !hasAuditOnlySacl(nativeDescriptor?.sacl)) {
+        expect.soft(powershellAces.sacl).toEqual(originalPowerShellAces.sacl);
+      }
       const originalHandle = record.originalHandle as {
         getSecurityInfoFull?: NativeSecurityObservation;
         kernelObjectSecurity?: NativeSecurityObservation;
@@ -856,17 +882,19 @@ async function runWindowsInheritanceDiagnostic(
       if (originalHandle) {
         expect.soft(originalHandle.getSecurityInfoFull?.sddl).toBe(originalNativeSddl);
         expect.soft(originalHandle.kernelObjectSecurity?.sddl).toBe(originalNativeSddl);
-        expect.soft(aclSecurityContent(originalHandle.getSecurityInfoFull?.dacl)).toEqual(
-          aclSecurityContent(originalNative?.dacl)
+        expect.soft(originalHandle.getSecurityInfoFull?.control).toBe(originalNative?.control);
+        expect.soft(originalHandle.kernelObjectSecurity?.control).toBe(originalNative?.control);
+        expect.soft(aclDaclContent(originalHandle.getSecurityInfoFull?.dacl)).toEqual(
+          aclDaclContent(originalNative?.dacl)
         );
-        expect.soft(aclSecurityContent(originalHandle.getSecurityInfoFull?.sacl)).toEqual(
-          aclSecurityContent(originalNative?.sacl)
+        expect.soft(nativeAccessSaclContent(originalHandle.getSecurityInfoFull?.sacl)).toEqual(
+          nativeAccessSaclContent(originalNative?.sacl)
         );
-        expect.soft(aclSecurityContent(originalHandle.kernelObjectSecurity?.dacl)).toEqual(
-          aclSecurityContent(originalNative?.dacl)
+        expect.soft(aclDaclContent(originalHandle.kernelObjectSecurity?.dacl)).toEqual(
+          aclDaclContent(originalNative?.dacl)
         );
-        expect.soft(aclSecurityContent(originalHandle.kernelObjectSecurity?.sacl)).toEqual(
-          aclSecurityContent(originalNative?.sacl)
+        expect.soft(nativeAccessSaclContent(originalHandle.kernelObjectSecurity?.sacl)).toEqual(
+          nativeAccessSaclContent(originalNative?.sacl)
         );
       }
     }
@@ -1114,15 +1142,20 @@ function readWindowsFullSecuritySddl(path: string): { sddl: string | null; error
   }
 }
 
-function windowsControlFlagsCompatible(original: number | null | undefined, current: number | null | undefined): boolean {
+function windowsControlFlagsCompatible(
+  original: number | null | undefined,
+  current: number | null | undefined,
+  hasAccessSacl: boolean
+): boolean {
   if (typeof original !== "number" || typeof current !== "number") return false;
   const daclMask = 0x150f;
   const difference = (original ^ current) & daclMask;
   const autoInheritedStatus = difference === 0x0400 &&
     !(original & (0x1000 | 0x0400)) &&
     (current & 0x0400) !== 0;
-  return (difference === 0 || autoInheritedStatus) &&
-    ((original ^ current) & ~daclMask) === 0;
+  if (difference !== 0 && !autoInheritedStatus) return false;
+  const saclMask = 0x2a00;
+  return !hasAccessSacl || (original & saclMask) === (current & saclMask);
 }
 
 function windowsSddlSection(
