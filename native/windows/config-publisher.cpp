@@ -18,6 +18,9 @@
 #include <aclapi.h>
 #include <bcrypt.h>
 #include <rpc.h>
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+#include <sddl.h>
+#endif
 
 #include <array>
 #include <cstddef>
@@ -683,6 +686,241 @@ std::string escapeJson(const std::string &value) {
   return escaped;
 }
 
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+std::string utf8(const std::wstring &value) {
+  if (value.empty()) return "";
+  const int length = WideCharToMultiByte(CP_UTF8, 0, value.data(),
+      static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+  if (length <= 0) return "";
+  std::string converted(static_cast<size_t>(length), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+                      converted.data(), length, nullptr, nullptr);
+  return converted;
+}
+
+std::string jsonString(const std::wstring &value) {
+  return "\"" + escapeJson(utf8(value)) + "\"";
+}
+
+std::wstring securityDescriptorSddl(PSECURITY_DESCRIPTOR descriptor, DWORD &error) {
+  LPWSTR text = nullptr;
+  constexpr SECURITY_INFORMATION fields = OWNER_SECURITY_INFORMATION |
+      GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
+  if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(
+          descriptor, SDDL_REVISION_1, fields, &text, nullptr)) {
+    error = GetLastError();
+    return L"";
+  }
+  std::wstring result(text);
+  LocalFree(text);
+  error = ERROR_SUCCESS;
+  return result;
+}
+
+std::string descriptorObservationJson(DWORD status, PSECURITY_DESCRIPTOR descriptor) {
+  std::string json = "{\"status\":" + std::to_string(status);
+  if (status != ERROR_SUCCESS || !descriptor) {
+    json += ",\"sddl\":null,\"control\":null,\"controlHex\":null}";
+    return json;
+  }
+
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  const bool controlReadable = GetSecurityDescriptorControl(descriptor, &control, &revision) != FALSE;
+  const DWORD controlError = controlReadable ? ERROR_SUCCESS : GetLastError();
+  char controlHex[8] = {};
+  if (controlReadable)
+    std::snprintf(controlHex, sizeof(controlHex), "0x%04X", static_cast<unsigned int>(control));
+  DWORD sddlError = ERROR_SUCCESS;
+  const std::wstring sddl = securityDescriptorSddl(descriptor, sddlError);
+  json += ",\"sddl\":" + (sddlError == ERROR_SUCCESS ? jsonString(sddl) : "null") +
+      ",\"control\":";
+  json += controlReadable ? std::to_string(static_cast<unsigned int>(control)) : "null";
+  json += ",\"controlHex\":";
+  json += controlReadable ? jsonString(std::wstring(controlHex, controlHex + std::strlen(controlHex))) : "null";
+  json += ",\"controlError\":";
+  json += controlReadable ? "null" : std::to_string(controlError);
+  json += ",\"sddlError\":";
+  json += sddlError == ERROR_SUCCESS ? "null" : std::to_string(sddlError);
+  json += "}";
+  return json;
+}
+
+std::string fileIdentityJson(HANDLE file) {
+  FILE_ID_INFO identity{};
+  if (!fileId(file, identity))
+    return "{\"status\":" + std::to_string(GetLastError()) + ",\"value\":null}";
+  char id[33] = {};
+  for (size_t index = 0; index < sizeof(identity.FileId.Identifier); ++index)
+    std::snprintf(id + index * 2, 3, "%02X", identity.FileId.Identifier[index]);
+  char volume[24] = {};
+  std::snprintf(volume, sizeof(volume), "0x%016llX",
+      static_cast<unsigned long long>(identity.VolumeSerialNumber));
+  return "{\"status\":0,\"volumeSerial\":\"" + std::string(volume) +
+      "\",\"fileId\":\"" + std::string(id) + "\"}";
+}
+
+std::string volumeInformationJson(const std::wstring &path) {
+  wchar_t root[MAX_PATH] = {};
+  if (!GetVolumePathNameW(path.c_str(), root, static_cast<DWORD>(ARRAYSIZE(root))))
+    return "{\"status\":" + std::to_string(GetLastError()) +
+        ",\"fileSystem\":null,\"volumeSerial\":null}";
+  wchar_t fileSystem[MAX_PATH] = {};
+  DWORD volumeSerial = 0;
+  if (!GetVolumeInformationW(root, nullptr, 0, &volumeSerial, nullptr, nullptr,
+                             fileSystem, static_cast<DWORD>(ARRAYSIZE(fileSystem))))
+    return "{\"status\":" + std::to_string(GetLastError()) +
+        ",\"fileSystem\":null,\"volumeSerial\":null}";
+  char serial[16] = {};
+  std::snprintf(serial, sizeof(serial), "0x%08lX", volumeSerial);
+  return "{\"status\":0,\"fileSystem\":" + jsonString(fileSystem) +
+      ",\"volumeSerial\":\"" + std::string(serial) + "\"}";
+}
+
+constexpr SECURITY_INFORMATION diagnosticSecurityFields = OWNER_SECURITY_INFORMATION |
+    GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION |
+    ATTRIBUTE_SECURITY_INFORMATION | SCOPE_SECURITY_INFORMATION |
+    PROCESS_TRUST_LABEL_SECURITY_INFORMATION | ACCESS_FILTER_SECURITY_INFORMATION;
+
+std::string getSecurityInfoObservation(HANDLE file, bool includeFullSacl) {
+  PSID owner = nullptr;
+  PSID group = nullptr;
+  PACL dacl = nullptr;
+  PACL sacl = nullptr;
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  SECURITY_INFORMATION fields = diagnosticSecurityFields;
+  if (includeFullSacl) fields |= SACL_SECURITY_INFORMATION;
+  const DWORD status = GetSecurityInfo(file, SE_FILE_OBJECT, fields, &owner, &group,
+                                       &dacl, &sacl, &descriptor);
+  const std::string result = descriptorObservationJson(status, descriptor);
+  if (descriptor) LocalFree(descriptor);
+  return result;
+}
+
+std::string getNamedSecurityInfoObservation(const std::wstring &path, bool includeFullSacl) {
+  PSID owner = nullptr;
+  PSID group = nullptr;
+  PACL dacl = nullptr;
+  PACL sacl = nullptr;
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  SECURITY_INFORMATION fields = diagnosticSecurityFields;
+  if (includeFullSacl) fields |= SACL_SECURITY_INFORMATION;
+  const DWORD status = GetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+      fields, &owner, &group, &dacl, &sacl, &descriptor);
+  const std::string result = descriptorObservationJson(status, descriptor);
+  if (descriptor) LocalFree(descriptor);
+  return result;
+}
+
+std::string getKernelObjectSecurityObservation(HANDLE file) {
+  constexpr SECURITY_INFORMATION fields = OWNER_SECURITY_INFORMATION |
+      GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION;
+  DWORD required = 0;
+  if (GetKernelObjectSecurity(file, fields, nullptr, 0, &required))
+    return descriptorObservationJson(ERROR_INVALID_DATA, nullptr);
+  DWORD status = GetLastError();
+  if (status != ERROR_INSUFFICIENT_BUFFER || required == 0)
+    return descriptorObservationJson(status, nullptr);
+
+  std::vector<BYTE> buffer(required);
+  if (!GetKernelObjectSecurity(file, fields,
+      reinterpret_cast<PSECURITY_DESCRIPTOR>(buffer.data()), required, &required)) {
+    status = GetLastError();
+    return descriptorObservationJson(status, nullptr);
+  }
+  return descriptorObservationJson(ERROR_SUCCESS,
+      reinterpret_cast<PSECURITY_DESCRIPTOR>(buffer.data()));
+}
+
+std::string handleObservationJson(HANDLE file) {
+  return "{\"fileIdentity\":" + fileIdentityJson(file) +
+      ",\"getSecurityInfo\":" + getSecurityInfoObservation(file, false) +
+      ",\"getSecurityInfoFull\":" + getSecurityInfoObservation(file, true) +
+      ",\"kernelObjectSecurity\":" + getKernelObjectSecurityObservation(file) + "}";
+}
+
+bool diagnosticDirectory(std::wstring &directory) {
+  const DWORD length = GetEnvironmentVariableW(
+      L"GPT_REPO_CONFIG_PUBLISHER_TEST_DIAGNOSTIC_DIR", nullptr, 0);
+  if (!length || length > 32768) return false;
+  std::vector<wchar_t> buffer(length);
+  const DWORD copied = GetEnvironmentVariableW(
+      L"GPT_REPO_CONFIG_PUBLISHER_TEST_DIAGNOSTIC_DIR", buffer.data(), length);
+  if (!copied || copied >= length) return false;
+  directory.assign(buffer.data(), copied);
+  return true;
+}
+
+bool diagnosticEnabled() {
+  std::wstring directory;
+  return diagnosticDirectory(directory);
+}
+
+bool diagnosticCheckpoint(const wchar_t *phase, const std::wstring &path,
+                          HANDLE currentHandle, HANDLE originalHandle,
+                          const wchar_t *stagingDirectory = nullptr,
+                          bool stagingDirectoryRemoved = false) {
+  std::wstring directory;
+  if (!diagnosticDirectory(directory)) return true;
+  std::string json = "{\"phase\":" + jsonString(phase) +
+      ",\"path\":" + jsonString(path);
+  if (currentHandle && currentHandle != INVALID_HANDLE_VALUE)
+    json += ",\"currentHandle\":" + handleObservationJson(currentHandle);
+  if (originalHandle && originalHandle != INVALID_HANDLE_VALUE)
+    json += ",\"originalHandle\":" + handleObservationJson(originalHandle);
+  if (stagingDirectory) {
+    json += ",\"stagingDirectoryPath\":" + jsonString(stagingDirectory) +
+        ",\"stagingDirectoryRemoved\":" +
+        (stagingDirectoryRemoved ? "true" : "false");
+  }
+  json += "}";
+
+  std::wstring phaseName(phase);
+  const std::wstring checkpointPath = childPath(directory, phaseName + L".json");
+  Handle trace;
+  trace.value = CreateFileW(checkpointPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+      nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (!trace.valid()) return false;
+  DWORD written = 0;
+  const bool saved = WriteFile(trace.value, json.data(), static_cast<DWORD>(json.size()),
+                               &written, nullptr) != FALSE && written == json.size();
+  trace.close();
+  if (!saved) return false;
+
+  const std::wstring acknowledgement = childPath(directory, phaseName + L".ack");
+  for (DWORD attempt = 0; attempt < 12000; ++attempt) {
+    if (GetFileAttributesW(acknowledgement.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    Sleep(10);
+  }
+  return false;
+}
+
+std::string inspectPathJson(const std::wstring &path) {
+  SecurityPrivilege privilege;
+  const bool canInspectFullSecurity = privilege.enable();
+  Handle file = openTarget(path, canInspectFullSecurity);
+  if (!file.valid())
+    return "{\"path\":" + jsonString(path) + ",\"openError\":" +
+        std::to_string(GetLastError()) + "}";
+  return "{\"path\":" + jsonString(path) +
+      ",\"volume\":" + volumeInformationJson(path) +
+      ",\"fileIdentity\":" + fileIdentityJson(file.value) +
+      ",\"getSecurityInfo\":" + getSecurityInfoObservation(file.value, false) +
+      ",\"getSecurityInfoFull\":" + getSecurityInfoObservation(file.value, true) +
+      ",\"kernelObjectSecurity\":" + getKernelObjectSecurityObservation(file.value) +
+      ",\"getNamedSecurityInfo\":" + getNamedSecurityInfoObservation(path, false) +
+      ",\"getNamedSecurityInfoFull\":" + getNamedSecurityInfoObservation(path, true) +
+      ",\"securityPrivilegeEnabled\":" + (canInspectFullSecurity ? "true" : "false") + "}";
+}
+
+int emitDiagnosticInspection(const std::wstring &path) {
+  const std::string json = inspectPathJson(path);
+  std::fwrite(json.data(), 1, json.size(), stdout);
+  std::fputc('\n', stdout);
+  return 0;
+}
+#endif
+
 int emit(const Result &result) {
   switch (result.outcome) {
     case Outcome::ready:
@@ -766,6 +1004,11 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   FileDigest originalDigest{};
   if (existed && !validateOnly && !digestFile(original.value, originalDigest))
     return {Outcome::notPublished, "Cannot snapshot the existing configuration contents"};
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (existed && !validateOnly && !diagnosticCheckpoint(
+          L"01-original-before-staging", targetPath, original.value, INVALID_HANDLE_VALUE))
+    return {Outcome::notPublished, "Could not record the original security diagnostic checkpoint"};
+#endif
   if (validateOnly)
     return {Outcome::ready, ""};
 
@@ -813,6 +1056,13 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   bool prepared = fileId(stage.value, stageId);
   char stagingFailureDetails[160] = {};
   const char *stagingFailure = "Cannot inspect staged file identity";
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (prepared && !diagnosticCheckpoint(L"02-stage-after-create", stagePath,
+                                        stage.value, original.value)) {
+    prepared = false;
+    stagingFailure = "Could not record the staging creation diagnostic checkpoint";
+  }
+#endif
   BYTE buffer[65536];
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
   while (prepared) {
@@ -841,6 +1091,13 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     prepared = false;
     stagingFailure = "Cannot preserve existing access-control metadata on staging file";
   }
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (prepared && existed && !diagnosticCheckpoint(L"03-stage-after-security", stagePath,
+                                                    stage.value, original.value)) {
+    prepared = false;
+    stagingFailure = "Could not record the staged security diagnostic checkpoint";
+  }
+#endif
   Security stageSecurity;
   if (prepared && !stageSecurity.read(stage.value, existed)) {
     prepared = false;
@@ -904,6 +1161,14 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   if (std::strcmp(fault, "terminate-before-publish") == 0) ExitProcess(86);
 #endif
 
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (diagnosticEnabled() && !diagnosticCheckpoint(L"04-before-replacement", stagePath,
+                                                    stage.value, original.value)) {
+    cleanupStage(stage, stageDir, stagePath, stageDirectory, privateSecurity);
+    return {Outcome::notPublished, "Could not record the prepublication security diagnostic checkpoint"};
+  }
+#endif
+
   // Replace the target with one handle-based rename; this provides no compare-and-swap
   // or power-loss durability guarantee.
   const size_t bytes = offsetof(FILE_RENAME_INFO, FileName) +
@@ -918,6 +1183,9 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   const bool publicationReportedSuccess = SetFileInformationByHandle(stage.value,
       FileRenameInfoEx, rename, static_cast<DWORD>(renameBytes.size())) != FALSE;
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (diagnosticEnabled() && !diagnosticCheckpoint(L"05-after-replacement", targetPath,
+                                                    stage.value, original.value))
+    return {Outcome::indeterminate, "Could not record the postpublication security diagnostic checkpoint"};
   if (std::strcmp(fault, "terminate-after-publish") == 0) ExitProcess(86);
 #endif
 
@@ -927,27 +1195,59 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   const bool finalIsStage = final.valid() && regularNonReparse(final.value) &&
       fileId(final.value, finalId) &&
       sameId(finalId, stageId);
+  std::string finalSecurityFailure;
   if (finalIsStage) {
     Security finalSecurity;
     if (existed) {
-      if (!finalSecurity.read(final.value, true))
-        return {Outcome::indeterminate, "Published target security could not be inspected"};
-    if (const char *mismatch = securityMismatch(originalSecurity, finalSecurity, true)) {
-        if (daclControlFlagsMismatch(originalSecurity, finalSecurity)) {
+      if (!finalSecurity.read(final.value, true)) {
+        finalSecurityFailure = "Published target security could not be inspected";
+#if !defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+        return {Outcome::indeterminate, finalSecurityFailure};
+#else
+        if (!diagnosticEnabled()) return {Outcome::indeterminate, finalSecurityFailure};
+#endif
+      } else if (const char *mismatch = securityMismatch(originalSecurity, finalSecurity, true)) {
+        if (std::strcmp(mismatch, "Security DACL control flags differ from the original") == 0 &&
+            daclControlFlagsMismatch(originalSecurity, finalSecurity, true)) {
           char details[160] = {};
           std::snprintf(details, sizeof(details),
               "Security DACL control flags differ from the original (original=0x%04X published=0x%04X)",
               static_cast<unsigned int>(originalSecurity.control),
               static_cast<unsigned int>(finalSecurity.control));
-          return {Outcome::indeterminate, details};
+          finalSecurityFailure = details;
+        } else {
+          finalSecurityFailure = mismatch;
         }
-        return {Outcome::indeterminate, mismatch};
+#if !defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+        return {Outcome::indeterminate, finalSecurityFailure};
+#else
+        if (!diagnosticEnabled()) return {Outcome::indeterminate, finalSecurityFailure};
+#endif
       }
     } else if (!privateSecurity.verify(final.value, false, true)) {
-      return {Outcome::indeterminate, "Published target security could not be verified"};
+      finalSecurityFailure = "Published target security could not be verified";
+#if !defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+      return {Outcome::indeterminate, finalSecurityFailure};
+#else
+      if (!diagnosticEnabled()) return {Outcome::indeterminate, finalSecurityFailure};
+#endif
     }
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    if (diagnosticEnabled()) {
+      original.close();
+      if (!diagnosticCheckpoint(L"06-after-original-handle-close", targetPath,
+                                stage.value, INVALID_HANDLE_VALUE))
+        return {Outcome::indeterminate, "Could not record the original-handle-close diagnostic checkpoint"};
+    }
+#endif
     final.close();
     stage.close();
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    if (diagnosticEnabled() && !diagnosticCheckpoint(
+            L"07-after-replacement-handles-close", targetPath,
+            INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE))
+      return {Outcome::indeterminate, "Could not record the replacement-handle-close diagnostic checkpoint"};
+#endif
     stageDir.close();
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
     if (std::strcmp(fault, "output-overflow-after-publish") == 0) {
@@ -961,7 +1261,17 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     if (std::strcmp(fault, "cleanup-warning") == 0)
       return {Outcome::cleanupWarning, "Injected staging cleanup failure after publication"};
 #endif
-    if (!RemoveDirectoryW(stageDirectory.c_str()))
+    const bool stageDirectoryRemoved = RemoveDirectoryW(stageDirectory.c_str()) != FALSE;
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+    if (diagnosticEnabled() && !diagnosticCheckpoint(
+            L"08-after-stage-directory-removal", targetPath,
+        INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE,
+        stageDirectory.c_str(), stageDirectoryRemoved))
+      return {Outcome::indeterminate, "Could not record the staging-directory-removal diagnostic checkpoint"};
+#endif
+    if (!finalSecurityFailure.empty())
+      return {Outcome::indeterminate, finalSecurityFailure};
+    if (!stageDirectoryRemoved)
       return {Outcome::cleanupWarning, "Published, but private staging directory cleanup failed"};
     return {Outcome::published, ""};
   }
@@ -999,6 +1309,10 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
+#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
+  if (argc == 3 && std::wcscmp(argv[1], L"--diagnostic-inspect") == 0)
+    return emitDiagnosticInspection(argv[2]);
+#endif
   if (argc != 3 || (std::wcscmp(argv[1], L"--validate") != 0 &&
                     std::wcscmp(argv[1], L"--publish") != 0))
     return emit({Outcome::notPublished, "Expected --validate or --publish and one absolute path"});

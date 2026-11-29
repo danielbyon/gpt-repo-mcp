@@ -518,6 +518,7 @@ async function runWindowsInheritanceDiagnostic(
     }
 
     publisherResult = await helper.closed;
+    console.info(`NTFS_INHERITANCE_PUBLISHER_RESULT ${JSON.stringify(publisherResult)}`);
     const finalCheckpoint = {
       phase: "09-after-helper-exit",
       path: configPath
@@ -530,7 +531,63 @@ async function runWindowsInheritanceDiagnostic(
       ...windowsInheritanceDiagnosticPhases,
       "09-after-helper-exit"
     ]);
-    expect.soft(JSON.parse(publisherResult.stdout.trim())).toEqual({ outcome: "published" });
+    for (const record of checkpointRecords) {
+      const native = record.native as {
+        openError?: number;
+        volume?: { status?: number; fileSystem?: string | null };
+        getSecurityInfoFull?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
+        kernelObjectSecurity?: { status?: number; control?: number | null; controlError?: number | null; sddlError?: number | null; sddl?: string | null };
+        getNamedSecurityInfoFull?: { status?: number };
+      };
+      const checkpoint = record as { phase?: string; stagingDirectoryRemoved?: boolean };
+      const powershellFull = record.powershellFull as { sddl: string | null; error: string | null };
+      const powershellDaclError = record.powershellDaclError;
+      const comparisons = record.descriptorComparisons as Record<string, unknown>;
+      type ParsedAceDetails = {
+        dacl: Array<{ accessMask: number | null }>;
+        sacl: Array<{ accessMask: number | null }>;
+      };
+      const aceDetails = [
+        ...Object.values(record.nativeAceDetails as Record<string, ParsedAceDetails>),
+        record.powershellAceDetails as ParsedAceDetails,
+        record.powershellFullAceDetails as ParsedAceDetails
+      ];
+      expect.soft(native.openError).toBeUndefined();
+      expect.soft(native.volume?.status).toBe(0);
+      expect.soft(native.volume?.fileSystem).toBe("NTFS");
+      expect.soft(native.getSecurityInfoFull?.status).toBe(0);
+      expect.soft(native.getSecurityInfoFull?.control).toBeTypeOf("number");
+      expect.soft(native.getSecurityInfoFull?.controlError).toBeNull();
+      expect.soft(native.getSecurityInfoFull?.sddlError).toBeNull();
+      expect.soft(native.getSecurityInfoFull?.sddl).toBeTypeOf("string");
+      expect.soft(native.kernelObjectSecurity?.status).toBe(0);
+      expect.soft(native.kernelObjectSecurity?.control).toBeTypeOf("number");
+      expect.soft(native.kernelObjectSecurity?.controlError).toBeNull();
+      expect.soft(native.kernelObjectSecurity?.sddlError).toBeNull();
+      expect.soft(native.kernelObjectSecurity?.sddl).toBeTypeOf("string");
+      expect.soft(native.getNamedSecurityInfoFull?.status).toBe(0);
+      expect.soft(powershellDaclError).toBeNull();
+      expect.soft(powershellFull.error).toBeNull();
+      expect.soft(powershellFull.sddl).toBeTypeOf("string");
+      if (checkpoint.phase === "08-after-stage-directory-removal")
+        expect.soft(checkpoint.stagingDirectoryRemoved).toBe(true);
+      expect.soft(comparisons.getSecurityInfoDaclVsPowerShell).toBe(true);
+      expect.soft(comparisons.kernelObjectSecurityDaclVsPowerShell).toBe(true);
+      expect.soft(comparisons.getSecurityInfoFullVsKernelObjectSecurity).toBe(true);
+      expect.soft(comparisons.kernelObjectSecurityVsPowerShellFull).toBe(true);
+      expect.soft(comparisons.getNamedSecurityInfoFullVsPowerShellFull).toBe(true);
+      expect.soft(aceDetails.every((details) =>
+        [...details.dacl, ...details.sacl].every((ace) => ace.accessMask !== null)
+      )).toBe(true);
+    }
+    let publisherResponse: unknown = null;
+    try {
+      publisherResponse = JSON.parse(publisherResult.stdout.trim());
+    } catch {
+      // Keep the checkpoint evidence when the helper exits without a response.
+    }
+    expect.soft(publisherResult.code).toBe(0);
+    expect.soft(publisherResponse).toEqual({ outcome: "published" });
     expect.soft(await readFile(configPath, "utf8")).toBe("replacement diagnostic registry\n");
 
     const afterPublication = readWindowsDaclSddl(configPath);
@@ -621,16 +678,67 @@ function inspectWindowsDescriptorAtCheckpoint(
   const native = JSON.parse(execFileSync(getTestHelperPath(), ["--diagnostic-inspect", checkpoint.path], {
     encoding: "utf8",
     windowsHide: true
-  })) as { [key: string]: unknown };
-  const powershellDaclSddl = readWindowsDaclSddl(checkpoint.path);
+  })) as {
+    [key: string]: unknown;
+    openError?: number;
+    getSecurityInfo?: { sddl?: string | null; control?: number | null; status?: number };
+    getSecurityInfoFull?: { sddl?: string | null; control?: number | null; controlError?: number | null; sddlError?: number | null; status?: number };
+    kernelObjectSecurity?: { sddl?: string | null; control?: number | null; controlError?: number | null; sddlError?: number | null; status?: number };
+    getNamedSecurityInfo?: { sddl?: string | null; control?: number | null; status?: number };
+    getNamedSecurityInfoFull?: { sddl?: string | null; control?: number | null; status?: number };
+  };
+  let powershellDaclSddl: string | null = null;
+  let powershellDaclError: string | null = null;
+  try {
+    powershellDaclSddl = readWindowsDaclSddl(checkpoint.path);
+  } catch (error) {
+    powershellDaclError = error instanceof Error && "stderr" in error
+      ? String((error as NodeJS.ErrnoException & { stderr?: Buffer | string }).stderr ?? error.message).trim()
+      : error instanceof Error ? error.message : String(error);
+  }
   const powershellFull = readWindowsFullSecuritySddl(checkpoint.path);
+  const powershellFullAceDetails = parseWindowsSddlAces(powershellFull.sddl ?? "");
+  const daclSection = (sddl: string | null | undefined): string | null => {
+    if (!sddl) return null;
+    const start = sddl.indexOf("D:");
+    if (start < 0) return null;
+    let end = sddl.length;
+    for (const marker of ["O:", "G:", "S:"]) {
+      const index = sddl.indexOf(marker, start + 2);
+      if (index >= 0 && index < end) end = index;
+    }
+    return sddl.slice(start, end);
+  };
+  const equalWhenPresent = (left: string | null | undefined, right: string | null | undefined) =>
+    left !== null && left !== undefined && right !== null && right !== undefined && left === right;
   return {
     protection,
     ...checkpoint,
     native,
+    nativeAceDetails: {
+      getSecurityInfo: parseWindowsSddlAces(native.getSecurityInfo?.sddl ?? ""),
+      getSecurityInfoFull: parseWindowsSddlAces(native.getSecurityInfoFull?.sddl ?? ""),
+      kernelObjectSecurity: parseWindowsSddlAces(native.kernelObjectSecurity?.sddl ?? ""),
+      getNamedSecurityInfo: parseWindowsSddlAces(native.getNamedSecurityInfo?.sddl ?? ""),
+      getNamedSecurityInfoFull: parseWindowsSddlAces(native.getNamedSecurityInfoFull?.sddl ?? "")
+    },
     powershellDaclSddl,
-    powershellAceDetails: parseWindowsSddlAces(powershellDaclSddl),
-    powershellFull
+    powershellDaclError,
+    powershellAceDetails: parseWindowsSddlAces(powershellDaclSddl ?? ""),
+    powershellFull,
+    powershellFullAceDetails,
+    descriptorComparisons: {
+      getSecurityInfoDaclVsPowerShell: equalWhenPresent(
+        daclSection(native.getSecurityInfo?.sddl), daclSection(powershellDaclSddl)),
+      kernelObjectSecurityDaclVsPowerShell: equalWhenPresent(
+        daclSection(native.kernelObjectSecurity?.sddl), daclSection(powershellDaclSddl)),
+      getSecurityInfoFullVsKernelObjectSecurity: equalWhenPresent(
+        native.getSecurityInfoFull?.sddl, native.kernelObjectSecurity?.sddl),
+      kernelObjectSecurityVsPowerShellFull: equalWhenPresent(
+        native.kernelObjectSecurity?.sddl, powershellFull.sddl),
+      getNamedSecurityInfoFullVsPowerShellFull: equalWhenPresent(
+        native.getNamedSecurityInfoFull?.sddl, powershellFull.sddl)
+    }
   };
 }
 
@@ -693,12 +801,12 @@ function parseWindowsSddlRights(rights: string): number | null {
   if (!rights) return 0;
   if (/^0x[\da-f]+$/i.test(rights)) return Number.parseInt(rights.slice(2), 16);
   const masks: Record<string, number> = {
-    CC: 0x00000001, DC: 0x00000002, LC: 0x00000004, SW: 0x00000008,
-    RP: 0x00000010, WP: 0x00000020, DT: 0x00000040, LO: 0x00000080,
-    CR: 0x00000100, SD: 0x00010000, RC: 0x00020000, WD: 0x00008000,
-    WO: 0x00004000, GA: 0x10000000, GR: 0x80000000, GW: 0x40000000,
-    GX: 0x20000000, FA: 0x001f01ff, FR: 0x00120089, FW: 0x00120116,
-    FX: 0x001200a0
+      CC: 0x00000001, DC: 0x00000002, LC: 0x00000004, SW: 0x00000008,
+      RP: 0x00000010, WP: 0x00000020, DT: 0x00000040, LO: 0x00000080,
+      CR: 0x00000100, SD: 0x00010000, RC: 0x00020000, WD: 0x00040000,
+      WO: 0x00080000, GA: 0x10000000, GR: 0x80000000, GW: 0x40000000,
+      GX: 0x20000000, FA: 0x001f01ff, FR: 0x00120089, FW: 0x00120116,
+      FX: 0x001200a0, NR: 0x00000001, NW: 0x00000002, NX: 0x00000004
   };
   if (rights.length % 2 !== 0) return null;
   let mask = 0;
