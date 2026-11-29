@@ -365,8 +365,26 @@ returned `published` while independent after-exit observations found the three
 inheritance markers cleared. This read does not establish preservation.
 
 CI run `46271076952` predates the dedicated Windows CLI recovery-quoting step;
-it did not exercise the PowerShell argument-capture branch. The workflow now
-includes that step, and the next six-job run will qualify it.
+it did not exercise the PowerShell argument-capture branch. The first attempt,
+run `46272188452` on candidate `bc4e521e0a0158a8a3becc3fb4da4ad7d4d35a2d`, ran
+the whole CLI test file on Windows. The shell-capture cases passed, but the
+separate end-to-end `supports add/list/remove/check flow` test failed at its
+remove exit-code assertion. That assertion did not print the CLI's captured
+stderr, so this run did not isolate the failure cause; it is consistent with
+the known inherited-DACL publisher blocker. The workflow correction in
+`b1ab8b4` narrows this step to four recovery scenarios; it does not change the
+test or skip the separate publisher qualification suite.
+
+Run [46273573019](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46273573019)
+on candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b` completed with four of
+six jobs passing. The selected PowerShell recovery-command tests passed on
+Windows Server 2025 Datacenter x64 with Node 20.20.2 and 22.23.5. Windows package
+archive verification also passed on both versions. Both Windows jobs then
+failed the separate production-publisher regression for an unmarked inherited
+DACL; the test expected `indeterminate`, but the helper reported `published`.
+The Ubuntu Node 20/22 and macOS 15 Intel Node 20/22 jobs passed. This confirms
+the Windows recovery-command format and leaves Windows publisher qualification
+blocked for the recorded DACL mismatch.
 
 This result blocks Windows qualification for the unmarked inherited-DACL case.
 The narrow `SE_DACL_AUTO_INHERITED` allowance applies only to the approved
@@ -405,6 +423,15 @@ task-independent fixture inventory.
 | `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Final pre-commit cumulative review, 34 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:642`: “Unprotected inherited DACLs can be published with altered inheritance flags.” Accepted; CI reproduces it. |
 | `cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` | Post-workflow correction delta, 13 paths. Exit 1; one P1 at `tests/configuration-publisher.test.ts:310`: “Windows regression test is expected to fail on the recorded CI behavior.” Accepted as the known publisher blocker; the test must remain strict. |
 | `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Post-workflow cumulative range, 34 paths. Exit 1; one P1 at `.github/workflows/ci.yml:120` for the same inherited-DACL qualification failure, plus P2 at `native/windows/config-publisher.cpp:1` recommending a publisher refactor. The P1 is accepted; the architecture suggestion is deferred. |
+| `cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` | Intermediate refreshed correction delta at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 13 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:1016`: “Final security recheck can miss failures after an earlier verification error.” Disposition: not an outcome-classification defect. Once `verificationFailure` is set, the helper returns `indeterminate`; it cannot reach `published`. The finding did not recur in the final delta rerun. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Intermediate refreshed cumulative range at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 34 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:1066`: “Windows publication can change inherited DACL flags.” Accepted as the qualification blocker; the production capture and CI run `46273573019` reproduce the mismatch. |
+| `cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` | Intermediate correction-delta rerun at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 13 paths. Exit 0; JSON `issues` list empty. The following final run reported the reproduced inherited-ACE mismatch. |
+| `cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` | Intermediate correction-delta review at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 13 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:1040`: “Publisher can report success despite inherited-ACE loss.” Accepted as the Windows qualification blocker; production CI run `46273573019` reproduces it. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Intermediate cumulative review at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 34 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:972`: “Inherited ACE marker loss is reported as successful publication.” Accepted; production CI run `46273573019` reproduces it. |
+| `cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` | Final pre-commit correction-delta review at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 13 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:1066`: “Publisher can report success despite inherited-DACL changes.” Accepted as the Windows qualification blocker; production CI run `46273573019` reproduces it. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Final pre-commit cumulative review at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 34 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:1066`: “Publisher reports success after inherited DACL markers are lost.” Accepted; production CI run `46273573019` reproduces it. |
+| `cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` | Final post-handoff correction-delta review at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 13 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:1028`: “Publisher reports success despite changed inherited ACE flags.” Accepted as the Windows qualification blocker; production CI run `46273573019` reproduces it. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Final post-handoff cumulative review at candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`, 34 paths. Exit 1; one P1 at `tests/configuration-publisher.test.ts:192`: “Windows qualification fails on the documented inherited-DACL case.” Accepted; this is the same strict regression reproduced by production CI run `46273573019`. |
 
 The apparent use-after-free is not present. `GetSecurityInfo` returns a copy of
 the descriptor and requires the caller to free it with `LocalFree`; `Security`
@@ -414,7 +441,11 @@ not invalidate the descriptor. See Microsoft's
 [GetSecurityInfo documentation](https://learn.microsoft.com/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo).
 
 The accepted publisher P1 remains an implementation blocker; this pass does
-not resolve it. Earlier cumulative P2 suggestions to split the Windows
+not resolve it. The intermediate delta P1 questioned skipped additional
+observations after a verification failure. That path returns `indeterminate`;
+the final delta and cumulative reviews instead reported the reproduced
+inherited-ACE mismatch.
+Earlier cumulative P2 suggestions to split the Windows
 publisher or move activation orchestration out of the CLI are maintainability
 proposals outside the approved scope and remain deferred. Cubic could not
 access authenticated repository context; it reviewed the local diff and
@@ -424,17 +455,17 @@ remains the next gate. No GitHub review was requested.
 
 ## Current local validation
 
-These checks ran on Darwin `27.2.0` arm64 with Node `v26.13.1`, after the
-evidence and publication-document updates:
+These refreshed checks ran on Darwin `27.2.0` arm64 with Node `v26.13.1` at
+candidate `b1ab8b4481245a88420629bf4d6c7ceab3e73c7b`:
 
 1. `npm run build` passed.
-2. `node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts --reporter=dot` passed: 34 tests.
-3. `npm run test:configuration-publisher` passed; the focused reporter showed 13 passed and 19 platform-gated tests skipped.
-4. `npm run typecheck`, `npm run lint`, and `npm run check:public` passed.
-5. `npm run verify:package-archive` passed. The Darwin publisher SHA-256 was `c9e2852e00743f81b9bea6d37272b84d6373ee91b7c209773c750b395c3007d4`.
-6. `git diff --check` passed after the latest handoff update.
-7. The new JSONL parsed as two Windows snapshots. The implementation-fixture scan found no `Issue 8 Test` or equivalent task-derived name in `tests` or `native`.
-8. `actionlint .github/workflows/ci.yml` passed after adding the focused Windows CLI recovery-quoting step. Execution of that step is pending the next CI run.
+2. `node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts --reporter=verbose` passed all 34 tests.
+3. The focused recovery selection passed three tests locally; the ambiguity case also checks the indeterminate status command. The four selected recovery scenarios passed in Windows CI on both Node versions.
+4. `npm run test:configuration-publisher` passed; 13 tests passed and 19 platform-gated tests were skipped.
+5. `npm run typecheck`, `npm run lint`, and `npm run check:public` passed.
+6. `npm run verify:package-archive` passed. The Darwin publisher SHA-256 was `c9e2852e00743f81b9bea6d37272b84d6373ee91b7c209773c750b395c3007d4`.
+7. `actionlint .github/workflows/ci.yml` and `git diff --check` passed.
+8. The earlier JSONL parse and task-derived fixture-name scan remain valid; no implementation or fixture files changed after those checks.
 
 ## Cumulative source inventory
 
