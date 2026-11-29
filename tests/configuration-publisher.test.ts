@@ -499,8 +499,8 @@ async function runWindowsInheritanceDiagnostic(
 ): Promise<void> {
   const directory = fixture === "default" ? sandbox : join(sandbox, `inheritance-${protection}`);
   if (fixture !== "default") await mkdir(directory);
-  const configPath = join(directory, fixture === "default" ? "default-config.json" : "config.json");
-  const peerPath = join(directory, fixture === "default" ? "default-peer.json" : "untouched-peer.json");
+  const configPath = join(directory, fixture === "default" ? "config-inherited.json" : "config.json");
+  const peerPath = join(directory, fixture === "default" ? "peer-inherited.json" : "untouched-peer.json");
   const traceDirectory = join(directory, fixture === "default" ? "default-trace" : "trace");
 
   const preexistingPrincipal = "*S-1-5-7";
@@ -508,8 +508,14 @@ async function runWindowsInheritanceDiagnostic(
   const explicitPrincipal = addedPrincipal;
   if (fixture === "parent-ace")
     execFileSync("icacls.exe", [directory, "/grant", `${preexistingPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
-  await writeFile(configPath, "original diagnostic registry\n");
-  await writeFile(peerPath, "untouched diagnostic control\n");
+  await writeFile(
+    configPath,
+    fixture === "default" ? "original security fixture\n" : "original diagnostic registry\n"
+  );
+  await writeFile(
+    peerPath,
+    fixture === "default" ? "peer security fixture\n" : "untouched diagnostic control\n"
+  );
   if (fixture === "parent-ace" && protection === "protected") {
     for (const path of [configPath, peerPath])
       execFileSync("icacls.exe", [path, "/inheritance:d"], { stdio: "ignore" });
@@ -523,6 +529,8 @@ async function runWindowsInheritanceDiagnostic(
   let stagingFileIdentity: string | undefined;
   let publisherResult: { code: number | null; stdout: string; stderr: string } | undefined;
   if (fixture === "default") {
+    const peerDescriptorBefore = readWindowsDaclSddl(peerPath);
+    console.info(`NTFS_INHERITANCE_PEER_BEFORE ${peerDescriptorBefore}`);
     const beforeTraceRecord = inspectWindowsDescriptorAtCheckpoint(protection, {
       phase: "00-before-trace-directory",
       path: configPath,
@@ -542,7 +550,10 @@ async function runWindowsInheritanceDiagnostic(
     console.info(`NTFS_INHERITANCE_DIAGNOSTIC ${JSON.stringify(afterTraceRecord)}`);
   }
 
-  const helper = startWindowsDiagnosticPublisher(configPath, traceDirectory);
+  const replacementContent = fixture === "default"
+    ? "replacement security fixture\n"
+    : "replacement diagnostic registry\n";
+  const helper = startWindowsDiagnosticPublisher(configPath, traceDirectory, replacementContent);
   try {
     for (const phase of windowsInheritanceDiagnosticPhases) {
       const checkpointPath = join(traceDirectory, `${phase}.json`);
@@ -751,7 +762,7 @@ async function runWindowsInheritanceDiagnostic(
     }
     expect.soft(publisherResult.code).toBe(0);
     expect.soft(publisherResponse).toEqual({ outcome: "published" });
-    expect.soft(await readFile(configPath, "utf8")).toBe("replacement diagnostic registry\n");
+    expect.soft(await readFile(configPath, "utf8")).toBe(replacementContent);
 
     const afterPublication = readWindowsDaclSddl(configPath);
     const peerBeforeParentChanges = readWindowsDaclSddl(peerPath);
@@ -804,7 +815,11 @@ async function runWindowsInheritanceDiagnostic(
   }
 }
 
-function startWindowsDiagnosticPublisher(configPath: string, traceDirectory: string) {
+function startWindowsDiagnosticPublisher(
+  configPath: string,
+  traceDirectory: string,
+  replacementContent: string
+) {
   const child = spawn(getTestHelperPath(), ["--publish", configPath], {
     env: {
       ...process.env,
@@ -821,7 +836,7 @@ function startWindowsDiagnosticPublisher(configPath: string, traceDirectory: str
     child.once("error", reject);
     child.once("close", (code) => resolve({ code, stdout, stderr }));
   });
-  child.stdin.end("replacement diagnostic registry\n");
+  child.stdin.end(replacementContent);
   return { child, closed };
 }
 
