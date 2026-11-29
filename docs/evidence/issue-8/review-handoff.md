@@ -32,20 +32,21 @@ worktree path is omitted from this repository record.
 ## Worktree contents and naming
 
 The correction delta from starting candidate
-`b9ed989eff081d2c3d7dc34eb5adce12dd61628d` covers these twelve paths:
+`b9ed989eff081d2c3d7dc34eb5adce12dd61628d` covers these thirteen paths:
 
-1. `docs/CONFIGURATION_PUBLICATION.md`
-2. `docs/SETUP.md`
-3. `docs/evidence/issue-8/review-handoff.md`
-4. `docs/evidence/issue-8/windows-inheritance-diagnosis.md`
-5. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46261699722.jsonl`
-6. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46265909496.jsonl`
-7. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46268263380.jsonl`
-8. `native/windows/config-publisher.cpp`
-9. `src/cli/connect-gpt.ts`
-10. `tests/configuration-publisher.test.ts`
-11. `tests/connect-gpt-cli.test.ts`
-12. `tests/fixtures/windows-security-inspector.ps1`
+1. `.github/workflows/ci.yml`
+2. `docs/CONFIGURATION_PUBLICATION.md`
+3. `docs/SETUP.md`
+4. `docs/evidence/issue-8/review-handoff.md`
+5. `docs/evidence/issue-8/windows-inheritance-diagnosis.md`
+6. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46261699722.jsonl`
+7. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46265909496.jsonl`
+8. `docs/evidence/issue-8/windows-production-unmarked-inherited-run-46268263380.jsonl`
+9. `native/windows/config-publisher.cpp`
+10. `src/cli/connect-gpt.ts`
+11. `tests/configuration-publisher.test.ts`
+12. `tests/connect-gpt-cli.test.ts`
+13. `tests/fixtures/windows-security-inspector.ps1`
 
 The cumulative range from approved baseline `cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9`
 contains 34 paths. Historical and production Windows captures are preserved as
@@ -57,7 +58,8 @@ task-numbered implementation fixture names, including `Issue 8 Test`, remain in
 At worktree inspection, ignored content included `.codegraph/`, `.serena/`,
 `.tokensave/`, `coverage/`, `dist/`, `node_modules/`, and `tests/.native/`.
 These generated or initialized directories were preserved. The raw capture
-from run `46268263380` is the twelfth correction-delta path.
+from run `46268263380` and the Windows CLI workflow step are included in the
+correction delta.
 
 ## Recovery commands and task-worktree setup
 
@@ -73,7 +75,8 @@ The CLI tests run those recovery forms through argument-capture stubs and
 compare the captured config-path argument exactly. Fixtures include spaces,
 dollar signs, backticks, apostrophes, and platform-specific quoting characters.
 Windows CI runs the PowerShell form. The current focused CLI run passed all 34
-tests on Darwin.
+tests on Darwin. The Windows workflow now schedules this test file directly on
+both Node versions so the PowerShell form runs on Windows.
 
 `docs/SETUP.md` documents creating a task worktree explicitly, assigning a
 distinct `repo_id`, resolving its physical canonical root, checking the
@@ -361,6 +364,10 @@ production publisher and replacement operation, but the publisher still
 returned `published` while independent after-exit observations found the three
 inheritance markers cleared. This read does not establish preservation.
 
+CI run `46271076952` predates the dedicated Windows CLI recovery-quoting step;
+it did not exercise the PowerShell argument-capture branch. The workflow now
+includes that step, and the next six-job run will qualify it.
+
 This result blocks Windows qualification for the unmarked inherited-DACL case.
 The narrow `SE_DACL_AUTO_INHERITED` allowance applies only to the approved
 control-flag difference; it does not allow ACE inheritance flags to change.
@@ -381,7 +388,7 @@ validation pass after the evidence and documentation updates is recorded below.
 
 ## Final Cubic findings
 
-The following invocations reviewed the 12-path correction delta from
+The previously completed invocations reviewed the 12-path correction delta from
 `b9ed989eff081d2c3d7dc34eb5adce12dd61628d` and the 34-path cumulative range
 from approved baseline `cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9`. Both ranges
 include the implementation, tests, current qualification evidence, and
@@ -396,6 +403,8 @@ task-independent fixture inventory.
 | `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Intermediate cumulative review, same 34 paths. Exit 0; JSON `issues` list empty. A later pre-commit run found the production mismatch below. |
 | `cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` | Final pre-commit delta review, 12 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:1066`: “Publisher can report success after inherited ACE markers change.” Accepted; CI reproduces it. |
 | `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Final pre-commit cumulative review, 34 paths. Exit 1; one P1 at `native/windows/config-publisher.cpp:642`: “Unprotected inherited DACLs can be published with altered inheritance flags.” Accepted; CI reproduces it. |
+| `cubic review --base b9ed989eff081d2c3d7dc34eb5adce12dd61628d --json` | Post-workflow correction delta, 13 paths. Exit 1; one P1 at `tests/configuration-publisher.test.ts:310`: “Windows regression test is expected to fail on the recorded CI behavior.” Accepted as the known publisher blocker; the test must remain strict. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --json` | Post-workflow cumulative range, 34 paths. Exit 1; one P1 at `.github/workflows/ci.yml:120` for the same inherited-DACL qualification failure, plus P2 at `native/windows/config-publisher.cpp:1` recommending a publisher refactor. The P1 is accepted; the architecture suggestion is deferred. |
 
 The apparent use-after-free is not present. `GetSecurityInfo` returns a copy of
 the descriptor and requires the caller to free it with `LocalFree`; `Security`
@@ -425,6 +434,7 @@ evidence and publication-document updates:
 5. `npm run verify:package-archive` passed. The Darwin publisher SHA-256 was `c9e2852e00743f81b9bea6d37272b84d6373ee91b7c209773c750b395c3007d4`.
 6. `git diff --check` passed after the latest handoff update.
 7. The new JSONL parsed as two Windows snapshots. The implementation-fixture scan found no `Issue 8 Test` or equivalent task-derived name in `tests` or `native`.
+8. `actionlint .github/workflows/ci.yml` passed after adding the focused Windows CLI recovery-quoting step. Execution of that step is pending the next CI run.
 
 ## Cumulative source inventory
 

@@ -111,6 +111,9 @@ jobs:
       - name: Configuration admin contract coverage
         run: npm run test:configuration-admin:coverage
 
+      - name: Windows CLI recovery command quoting
+        run: node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts --reporter=verbose
+
       - name: Verify actual Windows npm package archive
         run: npm run verify:package-archive
 
