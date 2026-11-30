@@ -1,7 +1,7 @@
 Reviewing without cubic context for danielbyon/gpt-repo-mcp: You do not have access to this repository
 Reviewing uncommitted changes...
-· Read /Users/daniel/.codex/worktrees/issue-9-effective-read-limits/gpt-repo-mcp/.github/workflows/ci.yml
-· Read /Users/daniel/.claude/CLAUDE.md
-· Read /Users/daniel/.claude/RTK.md
+· Read <TASK_WORKTREE>/.github/workflows/ci.yml
+· Read <LOCAL_HOME>/.claude/CLAUDE.md
+· Read <LOCAL_HOME>/.claude/RTK.md
 Review complete - no issues found
 No issues found.

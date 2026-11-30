@@ -1,63 +1,62 @@
 # Issue #9 cumulative independent review
 
-- Date: 2026-11-30
 - Repository: `danielbyon/gpt-repo-mcp`
 - Branch: `codex/issue-9-effective-read-limits`
 - Approved baseline: `906986188aa837779a73f7f52d67565da5e24718`
-- Process pin: `2026.11.27` at `a536fa90a473c346ac5df8b12125a6d2e877ee78`
+- Development-process pin: `2026.11.27` at `a536fa90a473c346ac5df8b12125a6d2e877ee78`
 - Original reviewed candidate: `56db622ed9d4ac2bbec9e133e81786b002926a2f`
+- Reviewed correction/test candidate: `b25a9658c7d098287066c9e7becc42e3d6416ec0`
 
-## Review records
+## Original review findings
 
-### Original local Cubic runs
-
-The [original manifest](original/original-evidence-manifest.md) preserves ten local Cubic logs and their SHA-256 digests. The seven review logs say they reviewed uncommitted changes. They do not identify a commit SHA for each run or give a complete list of reviewed line ranges. Their reliable source anchors are the findings below; those anchors are not full reviewed ranges.
+The [original manifest](original/original-evidence-manifest.md) records the original local Cubic logs, their byte sizes, and SHA-256 digests. Readable copies are included beside the manifest with local filesystem paths redacted; their published-copy hashes are in [the evidence redaction map](../redaction-map.md).
 
 | Record | Finding and recorded source anchor | Disposition |
-| --- | --- | --- |
-| `original/gpt-repo-mcp-issue9-cubic-review.log` | P2: glob expansion loses tree truncation visibility at `src/services/read-many-service.ts:83`; search loses it at `src/services/search-service.ts:33`. | Retained as a documented compatibility boundary. |
-| `original/gpt-repo-mcp-issue9-cubic-review-bounded.log` | P1: glob pagination can skip files at `src/services/read-many-service.ts:71`. | The cross-tree continuation design was removed. This finding describes that removed design. |
-| `original/gpt-repo-mcp-issue9-cubic-review-pagination.log` | P1: glob pagination can skip files at `src/services/read-many-service.ts:73`. | The cross-tree continuation design was removed. This finding describes that removed design. |
+|---|---|---|
+| `original/gpt-repo-mcp-issue9-cubic-review.log` | P2: glob expansion loses tree-truncation visibility at `src/services/read-many-service.ts:83`; search loses it at `src/services/search-service.ts:33`. | The remaining partial-result behavior is documented as a compatibility boundary. |
+| `original/gpt-repo-mcp-issue9-cubic-review-bounded.log` | P1: glob pagination can skip files at `src/services/read-many-service.ts:71`. | The unapproved cross-tree continuation design was removed. |
+| `original/gpt-repo-mcp-issue9-cubic-review-pagination.log` | P1: glob pagination can skip files at `src/services/read-many-service.ts:73`. | The cross-tree continuation design was removed. |
 | `original/gpt-repo-mcp-issue9-cubic-review-final.log` | P1: glob pagination can omit files at `src/services/read-many-service.ts:86`. | The request-wide cross-tree loop was removed. |
-| `original/gpt-repo-mcp-issue9-cubic-final.log` | P1: truncated search scans cannot resume at `src/services/search-service.ts:87`. | Cross-tree search continuation was removed; established search cursor behavior remains. |
-| `original/gpt-repo-mcp-issue9-cubic-review-rerun.log` | P2: glob matches beyond the tree limit cannot be paged at `src/services/read-many-service.ts:79`. | The incomplete-tree behavior is recorded in [the compatibility note](../deferred-pagination-compatibility.md). |
-| `original/gpt-repo-mcp-issue9-cubic-search-fix.log` | No issues reported in that intermediate snapshot. | Intermediate review only; it does not establish final-tree review. |
+| `original/gpt-repo-mcp-issue9-cubic-final.log` | P1: truncated search scans cannot resume at `src/services/search-service.ts:87`. | Cross-tree search continuation was removed; the established search cursor remains. |
+| `original/gpt-repo-mcp-issue9-cubic-review-rerun.log` | P2: glob matches beyond the tree limit cannot be paged at `src/services/read-many-service.ts:79`. | The bounded-tree completeness limit is recorded in the [compatibility note](../deferred-pagination-compatibility.md). |
+| `original/gpt-repo-mcp-issue9-cubic-search-fix.log` | No issues reported in an intermediate snapshot. | Intermediate review only; it does not establish review of the final tree. |
 
-The three `findings-*.log` records are failing and passing test runs from the intermediate pagination experiment. They are preserved as test evidence, not reviewer conclusions. The unapproved cross-tree cursor tests and documentation were removed.
+The three `findings-*.log` files are test output from intermediate pagination experiments, not reviewer conclusions. The unapproved `rm2:` and `sr2:` cursor formats, cross-tree continuation behavior, associated documentation, and tests were removed.
 
-### Correction review records
+The original Cubic records identify source files and finding anchors but do not record per-run commit SHAs or complete reviewed line ranges. The table preserves those recorded anchors without presenting them as full diff coverage.
 
-1. `correction-cubic-review.log` reports P1 findings at `src/services/read-many-service.ts:79` and `src/services/search-service.ts:33`: a truncated tree can leave glob or search results incomplete without the new pagination signal Cubic expected. The approved plan preserves existing response semantics and excludes pagination redesign, so this remains a documented scope limitation. The log reviewed an uncommitted correction delta and does not name its own SHA. The cumulative local record maps the resulting correction commit to `09e34c768b8103bc30537230dd9647798dae48f1`, whose parent is `56db622ed9d4ac2bbec9e133e81786b002926a2f`.
-2. Eevee's read-only review covered head `56db622ed9d4ac2bbec9e133e81786b002926a2f` plus the uncommitted correction delta. It found stale PR-description claims about cross-tree cursors and cache-key contents, and confirmed the Windows and macOS workflow syntax. The recorded scope is the PR description and the workflow command changes; the review note does not give line ranges. Its findings were addressed in the PR description.
-3. Psyduck's read-only review covered the staged two-line timeout diff immediately before `8a5996bd83ade9fbb421a74a0aaff6a4115defa2`. It reported no actionable findings and confirmed that existing qualification steps stayed in place. That commit contains the reviewed timeout-only diff. This review binds the delta, not the entire final tree.
-4. `followup-cubic-review.log` reports no issues after reading `.github/workflows/ci.yml`. The log does not state a SHA or complete line range.
+## Correction and cross-platform review records
 
-The original local review manifest and logs remain byte-for-byte copies. The independent review notes and local correction review logs are preserved alongside this record.
+1. `correction-cubic-review.log` reported P1 findings at `src/services/read-many-service.ts:79` and `src/services/search-service.ts:33`: glob and search can return incomplete results when the bounded tree is truncated. The approved scope retains established response semantics, so this behavior remains documented for separate pagination work. The log reviewed an uncommitted correction delta and does not identify its own commit SHA.
+2. Eevee reviewed candidate `56db622ed9d4ac2bbec9e133e81786b002926a2f` plus an uncommitted correction delta. The review identified stale PR-description claims about cross-tree cursors and cache-key contents. Those claims were corrected. The note records the PR-description and workflow-command scope but no line-number range.
+3. Psyduck reviewed the two-line workflow-timeout diff immediately before `8a5996bd83ade9fbb421a74a0aaff6a4115defa2`, reported no actionable finding, and confirmed existing qualification steps remained. The reviewed additions were `.github/workflows/ci.yml:171` and `:237`.
+4. `followup-cubic-review.log` reported no issue after reading `.github/workflows/ci.yml`; it records no SHA or line range.
 
-## Recorded review ranges
+The cited source line numbers are the anchors recorded in the original review artifacts, not claims that those exact line numbers still identify the same code in the corrected candidate.
 
-The original Cubic activity logs list source files it read and include the finding line anchors in the table above. They do not record line slices or complete diff ranges. The Eevee note records the PR-description and workflow-command scope without line numbers. Psyduck reviewed exactly the two timeout additions at `.github/workflows/ci.yml:171` and `.github/workflows/ci.yml:237`, which are the two lines in commit `8a5996bd83ade9fbb421a74a0aaff6a4115defa2`. The follow-up Cubic log records a read of the workflow file but no line range.
+## Independent review of the test and evidence correction
 
-The original manifest validation matched the byte size and SHA-256 digest for all ten source records. These additional copied records have the following SHA-256 digests:
+The read-only review inspected candidate `b25a9658c7d098287066c9e7becc42e3d6416ec0` against parent `8a5996bd83ade9fbb421a74a0aaff6a4115defa2`.
 
-| Record | SHA-256 |
-| --- | --- |
-| `../bootstrap-enrollment.local.md` | `dfe357e4b22db10da3be93a1989e864eb1b9eefd6c01c40384097740af1aa623` |
-| `cumulative-review.local.md` | `48dec5b3c29016ce54873b9e8c0e228d5e33ef2bd07261b17cc3c465b6fa67a1` |
-| `independent-review-Eevee.md` | `e2cbdf1881b690e150b52f84ffcfcf798d0575ba7053573fd36b1de0d5e71b41` |
-| `independent-review-Psyduck.md` | `7b629f903ef955cb7674e963f8fda79703d701ffabc8d4a6c0491e4c7f4ad36d` |
-| `correction-cubic-review.log` | `3bfa68c0120d3413f1d62e98c316cfecd2be2c172e2c046562b0a6f4f009f76c` |
-| `followup-cubic-review.log` | `62b3afa03535490d2839d34e91bb0ddea58d0392e6ef9e3ef406c1db66dd7728` |
-| `original/original-evidence-manifest.md` | `ab0efd9d419c467485d175c1b0ff4a7cdf3d4eecb7e36312b476caf86d3eab7e` |
+| Reviewed path | Recorded range |
+|---|---|
+| `tests/semantic-review-service.test.ts` | Full file, lines 1–125; new cases at 34–56 and helper change at 102–108. |
+| `tests/failure-diagnose-service.test.ts` | Full file, lines 1–118; new cases at 36–56 and helper change at 66–72. |
+| Evidence packet at candidate `b25a9658...` | README 1–9; bootstrap record 1–21; pagination note 1–5; validation 1–34; this review record 1–63; local cumulative record 1–37; original manifest 1–14; both follow-up notes and logs in full; all ten original logs in full. |
 
-## Findings carried into the corrected candidate
+The reviewer traced the existing tree and Symbol Index limit paths. No actionable code or test finding was reported. The new cases reuse existing fixtures and check both truncation signaling under an entry cap and suppression of symbol/test correlations under a depth cap while retaining direct diagnostic evidence.
 
-1. The `rm2:` and `sr2:` formats and cross-tree continuation behavior were removed. Their cursor, skipped-file, and continuation findings no longer apply to the final implementation.
-2. Batch glob and search still stop at the bounded tree result and can omit files on later tree pages. The [compatibility note](../deferred-pagination-compatibility.md) records this behavior and why Issue #9 retains the established cursor, count, ordering, and truncation contract.
-3. Tree-limit propagation, bounded file reads, short-read copying, runtime string-limit error mapping, cache metadata eligibility, and Windows/macOS service-suite commands remain part of the correction. The existing cache key and path remain unchanged.
+Two evidence findings were reported:
 
-## Candidate binding and evidence limits
+1. **P2, validation binding:** the first packet described a test tree based on `8a5996bd...`, omitted the referenced local test/coverage output files, and could not bind its Windows/macOS status to `b25a9658...`. The affected and focused suites, full suite, and repository checks were rerun at `b25a9658...`. Their readable transcripts and SHA-256 digests are now included under `../validation/`; the final PR candidate's Windows and macOS results are linked from the PR description.
+2. **P3, bootstrap provenance:** the published bootstrap note summarized the registry response without attaching its payload. The note now labels the bootstrap observation as operator-recorded and states that the original response was not retained. A separate read-only registry query on 2026-11-30 again returned 33 roots and did not list the Issue #9 task worktree. No enrollment was attempted. Absolute paths are redacted in the published record.
 
-The original logs do not establish that each review ran against one exact commit, and the finding line numbers are anchors from their review snapshots. The recorded candidate for the original review package is `56db622ed9d4ac2bbec9e133e81786b002926a2f`. The correction commits are `09e34c768b8103bc30537230dd9647798dae48f1` and `8a5996bd83ade9fbb421a74a0aaff6a4115defa2`. The latter's independent review binds only its two-line workflow timeout delta.
+The original raw manifest remains unchanged. Published copies of the original review logs redact local filesystem paths and normalize log line endings; the redaction map records their published hashes. The bootstrap record also redacts local paths and labels the missing original response payload.
 
-The targeted derived-review and diagnostic qualification is new to this follow-up. Its independent review and exact candidate binding will be added here after that review finishes. No existing review is described as a full-tree review of a candidate it did not inspect.
+## Local evidence-packet review
+
+The required local `cubic review` of the evidence-only correction first reported a P2 because the affected-suite transcript exposed the ignored local coverage-config path. The published transcript now uses `<LOCAL_COVERAGE_CONFIG>`, and the final local rerun exited successfully with no findings. The CLI reported that it ran without repository context because this account could not access the repository metadata; the uncommitted changes were still reviewed locally. No hosted Cubic or Codex review was requested.
+
+## Final-candidate binding
+
+The implementation and test changes reviewed above are in `b25a9658c7d098287066c9e7becc42e3d6416ec0`. Later readiness commits contain evidence documentation only; they do not change `src/` or `tests/`. The final PR head and its CI run are recorded in the PR description so the exact published candidate remains visible without misattributing the original reviews to a newer tree.

@@ -1,0 +1,1039 @@
+
+> gpt-repo-mcp@0.2.0 pretest
+> node scripts/build-windows-process-host.mjs && node scripts/build-windows-process-host.mjs --test && node scripts/build-windows-configuration-admin-host.mjs && node scripts/build-windows-configuration-admin-host.mjs --test && node scripts/build-configuration-publisher.mjs && node scripts/build-configuration-publisher.mjs --test
+
+ld: warning: search path '/usr/local/lib' is not a directory
+ld: warning: search path '/usr/local/lib' is not a directory
+
+> gpt-repo-mcp@0.2.0 test
+> vitest run --reporter=dot
+
+
+ RUN  v4.1.12 <TASK_WORKTREE>
+
+······················stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use repo ignore rules
+{"level":"audit","tool":"repo_git_status","repo_id":"fixture","counts":{}}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use repo ignore rules
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":0,"recommended":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use repo ignore rules
+{"level":"audit","tool":"repo_semantic_review","repo_id":"fixture","paths":[],"counts":{"findings":0,"blocking":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use home ignore rules
+{"level":"audit","tool":"repo_git_status","repo_id":"fixture","counts":{}}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use home ignore rules
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":0,"recommended":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use home ignore rules
+{"level":"audit","tool":"repo_semantic_review","repo_id":"fixture","paths":[],"counts":{"findings":0,"blocking":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND"]}
+
+···stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use xdg ignore rules
+{"level":"audit","tool":"repo_git_status","repo_id":"fixture","counts":{}}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use xdg ignore rules
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":0,"recommended":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use xdg ignore rules
+{"level":"audit","tool":"repo_semantic_review","repo_id":"fixture","paths":[],"counts":{"findings":0,"blocking":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use info ignore rules
+{"level":"audit","tool":"repo_git_status","repo_id":"fixture","counts":{}}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use info ignore rules
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":0,"recommended":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > root and nested metadata use info ignore rules
+{"level":"audit","tool":"repo_semantic_review","repo_id":"fixture","paths":[],"counts":{"findings":0,"blocking":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND"]}
+
+····stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > ordinary untracked Python and tracked modifications stay visible alongside ignored metadata
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":2,"recommended":2},"truncated":false,"warnings":["UNTRACKED_PATHS_REVIEWED_FOR_STAGING","VALIDATION_MISSING"]}
+
+·-··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > force-tracked ignore-matching metadata is never suppressed
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":1,"recommended":1},"truncated":false,"warnings":["VALIDATION_MISSING"]}
+
+·-··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a tracked gitignore edit remains a real reviewable change
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":1,"recommended":1},"truncated":false,"warnings":["VALIDATION_MISSING"]}
+
+·········stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > untracked metadata without any Git ignore rule remains visible
+{"level":"audit","tool":"repo_git_status","repo_id":"fixture","counts":{"??":2}}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > ambient Git overrides cannot hide real source or redirect the repository
+{"level":"audit","tool":"repo_git_status","repo_id":"fixture","counts":{"??":1}}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested source run remains applicable with ignored-only extra files
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+············stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested source run remains applicable with ignored-only extra files
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested source run remains applicable with ignored-only extra files
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":1},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested source run remains applicable with ignored-only extra files
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested source run remains applicable with ignored-only extra files
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":["src/app.ts"],"counts":{"changed":1,"findings":2,"diagnostics":0},"truncated":false,"warnings":["SEMANTIC_HEURISTIC_FINDINGS_PRESENT"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested no-change verification run is not mismatched by ignored-only metadata
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+···············stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested no-change verification run is not mismatched by ignored-only metadata
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested no-change verification run is not mismatched by ignored-only metadata
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested no-change verification run is not mismatched by ignored-only metadata
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a genuinely attested no-change verification run is not mismatched by ignored-only metadata
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > missing, unattested and stale explicit verification runs still fail closed
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > missing, unattested and stale explicit verification runs still fail closed
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND","NO_CHANGES"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > missing, unattested and stale explicit verification runs still fail closed
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > missing, unattested and stale explicit verification runs still fail closed
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > missing, unattested and stale explicit verification runs still fail closed
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > missing, unattested and stale explicit verification runs still fail closed
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > missing, unattested and stale explicit verification runs still fail closed
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES","VALIDATION_STALE"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a no-change attestation cannot conceal a changed tracked baseline
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+·······stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a no-change attestation cannot conceal a changed tracked baseline
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a no-change attestation cannot conceal a changed tracked baseline
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","REVIEW_SCOPE_OMITTED_CHANGED_PATHS"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a no-change attestation cannot conceal a changed tracked baseline
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a no-change attestation cannot conceal a changed tracked baseline
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES","VALIDATION_STALE"]}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > historical ignored baseline metadata may change or disappear without changing verification applicability
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > historical ignored baseline metadata may change or disappear without changing verification applicability
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > historical ignored baseline metadata may change or disappear without changing verification applicability
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+····stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > historical ignored baseline metadata may change or disappear without changing verification applicability
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > historical ignored baseline metadata may change or disappear without changing verification applicability
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a tracked ignore-matching baseline cannot be silently discarded
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a tracked ignore-matching baseline cannot be silently discarded
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a tracked ignore-matching baseline cannot be silently discarded
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","REVIEW_SCOPE_OMITTED_CHANGED_PATHS"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a tracked ignore-matching baseline cannot be silently discarded
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > a tracked ignore-matching baseline cannot be silently discarded
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES","VALIDATION_STALE"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed PROMPT.md keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed PROMPT.md keeps verification blocked
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed PROMPT.md keeps verification blocked
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed PROMPT.md keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed PROMPT.md keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed PROMPT.md keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_STATE_CHANGED","NO_CHANGES"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed run.json keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed run.json keeps verification blocked
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+···stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed run.json keeps verification blocked
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed run.json keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed run.json keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed run.json keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review-gate.json keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+········stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review-gate.json keeps verification blocked
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review-gate.json keeps verification blocked
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review-gate.json keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review-gate.json keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review-gate.json keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_GATE_INVALID","NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review.json keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review.json keeps verification blocked
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review.json keeps verification blocked
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review.json keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review.json keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed review.json keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["DELEGATION_REVIEW_ATTESTATION_TAMPERED","DELEGATION_REVIEW_GATE_BLOCKED","NO_CHANGES"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed RESULT.json keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed RESULT.json keeps verification blocked
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed RESULT.json keeps verification blocked
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed RESULT.json keeps verification blocked
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed RESULT.json keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > tampered or malformed RESULT.json keeps verification blocked
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > an explicit verification retains enforce-mode gate failure diagnostics
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > an explicit verification retains enforce-mode gate failure diagnostics
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > an explicit verification retains enforce-mode gate failure diagnostics
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > an explicit verification retains enforce-mode gate failure diagnostics
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > an explicit verification retains enforce-mode gate failure diagnostics
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["DELEGATION_REVIEW_ATTESTATION_MISSING","DELEGATION_REVIEW_GATE_BLOCKED","NO_CHANGES"]}
+
+····stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > external generic ignores filter arbitrary files without a metadata basename rule
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":3,"recommended":3},"truncated":false,"warnings":["UNTRACKED_PATHS_REVIEWED_FOR_STAGING","VALIDATION_MISSING"]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > verification classifies a large ignored baseline with bounded Git subprocesses
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > verification classifies a large ignored baseline with bounded Git subprocesses
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > verification classifies a large ignored baseline with bounded Git subprocesses
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","NO_CHANGES","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > verification classifies a large ignored baseline with bounded Git subprocesses
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+·stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > verification classifies a large ignored baseline with bounded Git subprocesses
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":[],"counts":{"changed":0,"findings":0,"diagnostics":0},"truncated":false,"warnings":["NO_CHANGES"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > real unreported scope remains blocking after a genuine attestation
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+··stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > real unreported scope remains blocking after a genuine attestation
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > real unreported scope remains blocking after a genuine attestation
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":1},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > real unreported scope remains blocking after a genuine attestation
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > real unreported scope remains blocking after a genuine attestation
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":["src/app.ts"],"counts":{"changed":2,"findings":2,"diagnostics":0},"truncated":false,"warnings":["DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_STATE_CHANGED","SEMANTIC_HEURISTIC_FINDINGS_PRESENT","SEMANTIC_UNTRACKED_CONTENT_NOT_REVIEWED","UNTRACKED_PATHS_REVIEWED_FOR_STAGING","VALIDATION_STALE"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > unauthorized result paths fail technical review after a genuine attestation
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/PROMPT.md",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/run.json",".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review-gate.json"],"warnings":[]}
+
+···stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > unauthorized result paths fail technical review after a genuine attestation
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > unauthorized result paths fail technical review after a genuine attestation
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":1},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_ATTESTATION_MISSING"]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > unauthorized result paths fail technical review after a genuine attestation
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+stderr | tests/git-ignore-provenance.test.ts > Git-native ignored candidate provenance through MCP > unauthorized result paths fail technical review after a genuine attestation
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T150000Z-ignore-verification/RESULT.json"],"counts":{"changed":1},"warnings":["CODEX_RESULT_CLAIM_MISMATCH","CODEX_TECHNICAL_READINESS_FAILED","CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_STALE","REVIEW_SCOPE_APPLIED","REVIEW_SCOPE_PATHS_NOT_CHANGED","DELEGATION_REVIEW_GATE_BLOCKED","DELEGATION_REVIEW_STATE_CHANGED"]}
+
+··········································································································································································································································---····················-------······stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"dd30bff1-3bae-4041-aec6-9a7f30a7b1d6","http_method":"POST","route":"/mcp","mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"dd30bff1-3bae-4041-aec6-9a7f30a7b1d6","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":7,"mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"4d922c81-d9b5-42d2-81bd-e606a746955d","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"4d922c81-d9b5-42d2-81bd-e606a746955d","http_method":"POST","route":"/mcp","status_code":202,"duration_ms":1,"mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"2d6ff9bd-ddfe-4019-903f-e235b342c1d8","http_method":"GET","route":"/mcp","mcp_session":"present"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"0f9e25b3-507c-49ea-aff7-744853bbaea2","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/list"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"0f9e25b3-507c-49ea-aff7-744853bbaea2","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":24,"mcp_session":"present","mcp_method":"tools/list"}
+
+···stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"49cd578f-724e-4483-afeb-00a9dae93778","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"7d463e53-38fe-47ff-8cfe-83906b2110c1","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"7d463e53-38fe-47ff-8cfe-83906b2110c1","tool":"repo_fetch_file","repo_id":"fixture","paths":["marker.txt"],"counts":{"bytes":20},"truncated":false,"warnings":[],"mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"7d463e53-38fe-47ff-8cfe-83906b2110c1","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":4,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"49cd578f-724e-4483-afeb-00a9dae93778","tool":"repo_fetch_file","repo_id":"fixture","paths":["marker.txt"],"counts":{"bytes":20},"truncated":false,"warnings":[],"mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"49cd578f-724e-4483-afeb-00a9dae93778","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":9,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"60038bcf-a110-47e9-8364-ebda87cb41f8","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"60038bcf-a110-47e9-8364-ebda87cb41f8","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":0,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"c7b1723f-33a8-42b8-a4c3-a23818a44061","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"c7b1723f-33a8-42b8-a4c3-a23818a44061","tool":"repo_fetch_file","repo_id":"fixture","warnings":["INTERNAL_ERROR"],"mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"c7b1723f-33a8-42b8-a4c3-a23818a44061","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"34c4c85e-7ba8-46c2-b141-de526adf261e","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"34c4c85e-7ba8-46c2-b141-de526adf261e","tool":"repo_fetch_file","repo_id":"fixture","warnings":["UNKNOWN_REPO"],"mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"34c4c85e-7ba8-46c2-b141-de526adf261e","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"1980348b-ff4d-4738-82ca-88716b2d14ce","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"1980348b-ff4d-4738-82ca-88716b2d14ce","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"6025c72f-ec23-46b2-ad98-00969ebbeda3","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"6025c72f-ec23-46b2-ad98-00969ebbeda3","tool":"repo_write_file","repo_id":"added","warnings":["WRITE_DISABLED"],"mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"6025c72f-ec23-46b2-ad98-00969ebbeda3","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":11,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"a40beb65-da64-4ee6-996e-9a8adfb5fee2","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"20a4bef2-64df-439a-8815-7d2ac29ebca0","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"20a4bef2-64df-439a-8815-7d2ac29ebca0","tool":"repo_write_file","repo_id":"added","warnings":["WRITE_DISABLED"],"mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"20a4bef2-64df-439a-8815-7d2ac29ebca0","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":10,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+·stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"a40beb65-da64-4ee6-996e-9a8adfb5fee2","tool":"repo_write_file","repo_id":"added","paths":["written.txt"],"counts":{"bytes":7},"warnings":[],"mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"a40beb65-da64-4ee6-996e-9a8adfb5fee2","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":35,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_write_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"61dc856e-b326-4195-a4b4-6cf942cac8d7","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+·stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"61dc856e-b326-4195-a4b4-6cf942cac8d7","tool":"repo_cleanup_paths","repo_id":"added","paths":[".chatgpt/tool-tests/preserved.txt"],"warnings":[],"mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"61dc856e-b326-4195-a4b4-6cf942cac8d7","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":11,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"18fc297f-8c5f-4f5b-80d1-81fee0c68ab9","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"18fc297f-8c5f-4f5b-80d1-81fee0c68ab9","tool":"repo_cleanup_paths","repo_id":"added","warnings":["CLEANUP_DISABLED"],"mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"18fc297f-8c5f-4f5b-80d1-81fee0c68ab9","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"7938238e-1dd9-4f2d-a9f4-7018b7f3564d","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","request_id":"7938238e-1dd9-4f2d-a9f4-7018b7f3564d","tool":"repo_cleanup_paths","repo_id":"added","paths":[".chatgpt/tool-tests/preserved.txt"],"warnings":[],"mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"7938238e-1dd9-4f2d-a9f4-7018b7f3564d","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":10,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_cleanup_paths"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_start","request_id":"db34b0d5-6194-40f3-b0e4-138d27d12bc6","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/list"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps one HTTP session while connection setup skips context lookup and requests use admitted revisions
+{"level":"audit","event":"mcp_request_finish","request_id":"db34b0d5-6194-40f3-b0e4-138d27d12bc6","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":14,"mcp_session":"present","mcp_method":"tools/list"}
+
+·stderr | tests/mcp-configuration-activation.test.ts > serves the published snapshot after an administrative reload acknowledgement
+{"level":"audit","event":"mcp_request_start","request_id":"a3e47c07-eae9-4f2b-8954-2c5afb96cf4a","http_method":"POST","route":"/mcp","mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > serves the published snapshot after an administrative reload acknowledgement
+{"level":"audit","event":"mcp_request_finish","request_id":"a3e47c07-eae9-4f2b-8954-2c5afb96cf4a","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > serves the published snapshot after an administrative reload acknowledgement
+{"level":"audit","event":"mcp_request_start","request_id":"31981a5d-0cdf-4c70-9521-95b0c1ae94bb","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > serves the published snapshot after an administrative reload acknowledgement
+{"level":"audit","event":"mcp_request_finish","request_id":"31981a5d-0cdf-4c70-9521-95b0c1ae94bb","http_method":"POST","route":"/mcp","status_code":202,"duration_ms":0,"mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > serves the published snapshot after an administrative reload acknowledgement
+{"level":"audit","event":"mcp_request_start","request_id":"98af59bf-dedb-4f98-b193-6b160b088ea6","http_method":"GET","route":"/mcp","mcp_session":"present"}
+
+stderr | tests/mcp-configuration-activation.test.ts > serves the published snapshot after an administrative reload acknowledgement
+{"level":"audit","event":"mcp_request_start","request_id":"b4333d56-5aac-4058-a476-6cee2b52d780","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > serves the published snapshot after an administrative reload acknowledgement
+{"level":"audit","event":"mcp_request_finish","request_id":"b4333d56-5aac-4058-a476-6cee2b52d780","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":0,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_start","request_id":"6b427043-1c36-418a-b174-a99f637c9207","http_method":"POST","route":"/mcp","mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_finish","request_id":"6b427043-1c36-418a-b174-a99f637c9207","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_start","request_id":"3f67d880-ba26-4a42-aa73-25bf37867749","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_finish","request_id":"3f67d880-ba26-4a42-aa73-25bf37867749","http_method":"POST","route":"/mcp","status_code":202,"duration_ms":1,"mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_start","request_id":"7e015f70-1f15-4340-a19f-f9d392ada36b","http_method":"GET","route":"/mcp","mcp_session":"present"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_start","request_id":"9497e6ea-7e85-4578-a21b-1501a503bef2","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_finish","request_id":"9497e6ea-7e85-4578-a21b-1501a503bef2","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":0,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+···stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_start","request_id":"5e93bfea-6fe1-45f5-b5de-db39e65163d0","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","request_id":"5e93bfea-6fe1-45f5-b5de-db39e65163d0","tool":"repo_fetch_file","repo_id":"fixture","paths":["marker.txt"],"counts":{"bytes":20},"truncated":false,"warnings":[],"mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_finish","request_id":"5e93bfea-6fe1-45f5-b5de-db39e65163d0","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":2,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+······································································stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_start","request_id":"b909fd43-9a7e-433d-a6c2-19a42fb14646","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > production CLI recovers a lost reload response and reports restart-only state over real IPC
+{"level":"audit","event":"mcp_request_finish","request_id":"b909fd43-9a7e-433d-a6c2-19a42fb14646","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":0,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+·stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"ad5e70fa-b7cc-4c75-a5ef-a63e0f0d42da","http_method":"POST","route":"/mcp","mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"ad5e70fa-b7cc-4c75-a5ef-a63e0f0d42da","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":2,"mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"9686bddc-a385-4aa3-a574-5d3d62bf2128","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"9686bddc-a385-4aa3-a574-5d3d62bf2128","http_method":"POST","route":"/mcp","status_code":202,"duration_ms":0,"mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"f4b6c8a0-14bd-4908-bfa1-27b0509c6b0a","http_method":"GET","route":"/mcp","mcp_session":"present"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"abaa1015-9e54-4ae7-bed4-125d542e01f9","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_tree"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"0e4c4bcd-253b-48aa-b51f-82894c7b59a7","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"bebd6d9e-a269-4341-9d1e-e49799ba6e82","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"2b97e9e6-7c73-47a0-aa2f-6f8e92c99cbb","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"d3e77dc8-03bf-4dfb-a8d2-39b08523ffef","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_project_brief"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"43c48024-6d61-4663-ab87-72ca2064b320","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_tree"}
+
+·stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"43c48024-6d61-4663-ab87-72ca2064b320","tool":"repo_tree","repo_id":"fixture","counts":{"entries":2001},"truncated":true,"mcp_method":"tools/call","mcp_tool":"repo_tree"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"43c48024-6d61-4663-ab87-72ca2064b320","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":203,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_tree"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"9e1c6491-9add-4a34-9d62-c9e17de9325f","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"9e1c6491-9add-4a34-9d62-c9e17de9325f","tool":"repo_fetch_file","repo_id":"fixture","paths":["deep-limit/level-1/level-2/level-3/level-4/level-5/level-6/level-7/large.txt"],"counts":{"bytes":128001},"truncated":false,"warnings":[],"mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"9e1c6491-9add-4a34-9d62-c9e17de9325f","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":2,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"237bcf3c-da7c-48d4-a282-b2e6d1b93e25","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+·stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"237bcf3c-da7c-48d4-a282-b2e6d1b93e25","tool":"repo_read_many","repo_id":"fixture","paths":["batch-00.txt","batch-01.txt","batch-02.txt","batch-03.txt","batch-04.txt","batch-05.txt","batch-06.txt","batch-07.txt","batch-08.txt","batch-09.txt","batch-10.txt","batch-11.txt","batch-12.txt","batch-13.txt","batch-14.txt","batch-15.txt","batch-16.txt","batch-17.txt","batch-18.txt","batch-19.txt","batch-20.txt","batch-21.txt","batch-22.txt","batch-23.txt","batch-24.txt","batch-25.txt","batch-26.txt","batch-27.txt","batch-28.txt","batch-29.txt","batch-30.txt","batch-31.txt","batch-32.txt","batch-33.txt","batch-34.txt","batch-35.txt","batch-36.txt","batch-37.txt","batch-38.txt","batch-39.txt","batch-40.txt","batch-41.txt","batch-42.txt","batch-43.txt","batch-44.txt","batch-45.txt","batch-46.txt","batch-47.txt","batch-48.txt","batch-49.txt","batch-50.txt"],"counts":{"returned":51,"skipped":0},"truncated":true,"mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"237bcf3c-da7c-48d4-a282-b2e6d1b93e25","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":28,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"6971c22d-d4b3-4cc9-a93e-fb3ec729cad5","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"6971c22d-d4b3-4cc9-a93e-fb3ec729cad5","tool":"repo_read_many","repo_id":"fixture","paths":["byte-budget/part-0.txt","byte-budget/part-1.txt","byte-budget/part-2.txt","byte-budget/part-3.txt","byte-budget/part-4.txt","byte-budget/part-5.txt"],"counts":{"returned":6,"skipped":1},"truncated":false,"mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"6971c22d-d4b3-4cc9-a93e-fb3ec729cad5","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":10,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"094dc277-718c-4b6b-9fa1-f7a3d28519e8","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+·stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"094dc277-718c-4b6b-9fa1-f7a3d28519e8","tool":"repo_read_many","repo_id":"fixture","paths":["deep-limit/level-1/level-2/level-3/level-4/level-5/level-6/level-7/large.txt","nested-limit/old-large.txt"],"counts":{"returned":2,"skipped":1},"truncated":false,"mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"094dc277-718c-4b6b-9fa1-f7a3d28519e8","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":167,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_start","request_id":"89525107-d570-4d7a-898c-0cd9fe6ec8e4","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_project_brief"}
+
+··stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"89525107-d570-4d7a-898c-0cd9fe6ec8e4","tool":"repo_project_brief","repo_id":"fixture","counts":{"docs":0,"scripts":0,"product_grounded":0},"truncated":true,"warnings":["TREE_TRUNCATED","GIT_STATUS_UNAVAILABLE","CONTEXT_FILE_LIMIT_REACHED"],"mcp_method":"tools/call","mcp_tool":"repo_project_brief"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"89525107-d570-4d7a-898c-0cd9fe6ec8e4","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":238,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_project_brief"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"0e4c4bcd-253b-48aa-b51f-82894c7b59a7","tool":"repo_fetch_file","repo_id":"fixture","warnings":["SIZE_LIMIT_EXCEEDED"],"mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"0e4c4bcd-253b-48aa-b51f-82894c7b59a7","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":658,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_fetch_file"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"bebd6d9e-a269-4341-9d1e-e49799ba6e82","tool":"repo_read_many","repo_id":"fixture","paths":["batch-00.txt"],"counts":{"returned":1,"skipped":1},"truncated":true,"mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"bebd6d9e-a269-4341-9d1e-e49799ba6e82","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":660,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+·stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"abaa1015-9e54-4ae7-bed4-125d542e01f9","tool":"repo_tree","repo_id":"fixture","counts":{"entries":200},"truncated":true,"mcp_method":"tools/call","mcp_tool":"repo_tree"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"abaa1015-9e54-4ae7-bed4-125d542e01f9","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":684,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_tree"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"2b97e9e6-7c73-47a0-aa2f-6f8e92c99cbb","tool":"repo_read_many","repo_id":"fixture","paths":[],"counts":{"returned":0,"skipped":1},"truncated":false,"mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"2b97e9e6-7c73-47a0-aa2f-6f8e92c99cbb","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":686,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_read_many"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","request_id":"d3e77dc8-03bf-4dfb-a8d2-39b08523ffef","tool":"repo_project_brief","repo_id":"fixture","counts":{"docs":0,"scripts":0,"product_grounded":0},"truncated":true,"warnings":["TREE_TRUNCATED","GIT_STATUS_UNAVAILABLE","CONTEXT_FILE_LIMIT_REACHED"],"mcp_method":"tools/call","mcp_tool":"repo_project_brief"}
+
+stderr | tests/mcp-configuration-activation.test.ts > keeps tree, file, and batch limits bound to the admitted configuration revision
+{"level":"audit","event":"mcp_request_finish","request_id":"d3e77dc8-03bf-4dfb-a8d2-39b08523ffef","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":720,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_project_brief"}
+
+··stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_start","request_id":"2f79107e-f999-4a84-ba0f-46228abe51c3","http_method":"POST","route":"/mcp","mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_finish","request_id":"2f79107e-f999-4a84-ba0f-46228abe51c3","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_start","request_id":"ace1e642-dc3a-4108-a3d2-3258f07a5803","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_finish","request_id":"ace1e642-dc3a-4108-a3d2-3258f07a5803","http_method":"POST","route":"/mcp","status_code":202,"duration_ms":0,"mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_start","request_id":"20fdf91e-e4d0-411b-b4c6-a1c306dbfe3a","http_method":"GET","route":"/mcp","mcp_session":"present"}
+
+stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_start","request_id":"4997088d-5331-40ed-bd27-c5744799cdd0","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_finish","request_id":"4997088d-5331-40ed-bd27-c5744799cdd0","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":0,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+····stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_start","request_id":"e8be4257-5b0a-473a-856b-437dd45e99a0","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > a running MCP server without administrative IPC keeps its loaded generation after CLI registration
+{"level":"audit","event":"mcp_request_finish","request_id":"e8be4257-5b0a-473a-856b-437dd45e99a0","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > built CLI registers an ordinary linked worktree and activates it for repo_list_roots
+{"level":"audit","event":"mcp_request_start","request_id":"9dcbe7b7-112e-4e14-bfcb-764d421ad652","http_method":"POST","route":"/mcp","mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > built CLI registers an ordinary linked worktree and activates it for repo_list_roots
+{"level":"audit","event":"mcp_request_finish","request_id":"9dcbe7b7-112e-4e14-bfcb-764d421ad652","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":0,"mcp_session":"missing","mcp_method":"initialize"}
+
+stderr | tests/mcp-configuration-activation.test.ts > built CLI registers an ordinary linked worktree and activates it for repo_list_roots
+{"level":"audit","event":"mcp_request_start","request_id":"73228bac-4aa9-4b9a-974c-acb9810422d6","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > built CLI registers an ordinary linked worktree and activates it for repo_list_roots
+{"level":"audit","event":"mcp_request_finish","request_id":"73228bac-4aa9-4b9a-974c-acb9810422d6","http_method":"POST","route":"/mcp","status_code":202,"duration_ms":1,"mcp_session":"present","mcp_method":"notifications/initialized"}
+
+stderr | tests/mcp-configuration-activation.test.ts > built CLI registers an ordinary linked worktree and activates it for repo_list_roots
+{"level":"audit","event":"mcp_request_start","request_id":"26ba32de-27f2-4208-8a93-1a0167368d93","http_method":"GET","route":"/mcp","mcp_session":"present"}
+
+·····stderr | tests/mcp-configuration-activation.test.ts > built CLI registers an ordinary linked worktree and activates it for repo_list_roots
+{"level":"audit","event":"mcp_request_start","request_id":"85f42488-8f2b-457f-addd-971f6e8b787f","http_method":"POST","route":"/mcp","mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+stderr | tests/mcp-configuration-activation.test.ts > built CLI registers an ordinary linked worktree and activates it for repo_list_roots
+{"level":"audit","event":"mcp_request_finish","request_id":"85f42488-8f2b-457f-addd-971f6e8b787f","http_method":"POST","route":"/mcp","status_code":200,"duration_ms":1,"mcp_session":"present","mcp_method":"tools/call","mcp_tool":"repo_list_roots"}
+
+····················stderr | tests/mcp-contract.test.ts > MCP contract > public review detail > repo_git_review defaults to compact
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":4,"recommended":3},"truncated":false,"warnings":["UNTRACKED_PATHS_REVIEWED_FOR_STAGING","VALIDATION_MISSING","STAGED_RECOVERY_REQUIRES_UNSTAGE_FIRST"]}
+
+··stderr | tests/mcp-contract.test.ts > MCP contract > public review detail > repo_git_review honors full detail
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":4,"recommended":3},"truncated":false,"warnings":["UNTRACKED_PATHS_REVIEWED_FOR_STAGING","VALIDATION_MISSING","STAGED_RECOVERY_REQUIRES_UNSTAGE_FIRST"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > public review detail > repo_ship_review defaults to compact fields
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":["docs/staged.md"],"counts":{"changed":4,"findings":0,"diagnostics":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND","SEMANTIC_UNTRACKED_CONTENT_NOT_REVIEWED","STAGED_RECOVERY_REQUIRES_UNSTAGE_FIRST","UNTRACKED_PATHS_REVIEWED_FOR_STAGING","VALIDATION_MISSING"]}
+
+····stderr | tests/mcp-contract.test.ts > MCP contract > public review detail > repo_ship_review includes full detail fields when requested
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":["docs/staged.md"],"counts":{"changed":4,"findings":0,"diagnostics":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND","SEMANTIC_UNTRACKED_CONTENT_NOT_REVIEWED","STAGED_RECOVERY_REQUIRES_UNSTAGE_FIRST","UNTRACKED_PATHS_REVIEWED_FOR_STAGING","VALIDATION_MISSING"]}
+
+··stderr | tests/mcp-contract.test.ts > MCP contract > repo_write_changes prevalidation prevents partial writes
+{"level":"audit","tool":"repo_write_changes","repo_id":"fixture","warnings":["WRITE_FIND_NOT_FOUND"]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > repo_last_write returns missing receipt when no write receipt exists
+{"level":"audit","tool":"repo_last_write","repo_id":"fixture","warnings":["NO_LAST_WRITE_RECEIPT"]}
+
+······stderr | tests/mcp-contract.test.ts > MCP contract > actual repo_write_file creates last write receipt
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":["docs/write-file-actual.md"],"counts":{"bytes":7},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > actual repo_write_file creates last write receipt
+{"level":"audit","tool":"repo_last_write","repo_id":"fixture","warnings":[]}
+
+·········stderr | tests/mcp-contract.test.ts > MCP contract > repo_write_changes creates receipt and dry-run failed and no-op writes do not overwrite it
+{"level":"audit","tool":"repo_write_changes","repo_id":"fixture","paths":["docs/new-receipt.md","docs/ARCHITECTURE.md"],"counts":{"requested":2,"changed":2,"created":1,"unchanged":0},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > repo_write_changes creates receipt and dry-run failed and no-op writes do not overwrite it
+{"level":"audit","tool":"repo_last_write","repo_id":"fixture","warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > repo_write_changes creates receipt and dry-run failed and no-op writes do not overwrite it
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":["docs/dry-run-no-receipt.md"],"counts":{"bytes":0},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > repo_write_changes creates receipt and dry-run failed and no-op writes do not overwrite it
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","warnings":["SECRET_CANDIDATE_BLOCKED"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > repo_write_changes creates receipt and dry-run failed and no-op writes do not overwrite it
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":["docs/ARCHITECTURE.md"],"counts":{"bytes":0},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > repo_write_changes creates receipt and dry-run failed and no-op writes do not overwrite it
+{"level":"audit","tool":"repo_last_write","repo_id":"fixture","warnings":[]}
+
+···stderr | tests/mcp-contract.test.ts > MCP contract > repo_write_handoff returns success envelope from HandoffService
+{"level":"audit","tool":"repo_write_handoff","repo_id":"fixture","paths":[".chatgpt/handoffs/2026-11-30-0900-mcp-handoff.local.md",".chatgpt/handoffs/current.local.md"],"warnings":[]}
+
+··············stderr | tests/mcp-contract.test.ts > MCP contract > repo_validate tools/call runs an allowlisted validation profile
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > work session tools create, update, and read structured local state
+{"level":"audit","tool":"repo_start_work_session","repo_id":"fixture","paths":[".chatgpt/work-sessions/20261130-170015-mcp-work-session.json",".chatgpt/work-sessions/current.json"],"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > work session tools create, update, and read structured local state
+{"level":"audit","tool":"repo_update_work_session","repo_id":"fixture","paths":[".chatgpt/work-sessions/20261130-170015-mcp-work-session.json",".chatgpt/work-sessions/current.json"],"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > work session tools create, update, and read structured local state
+{"level":"audit","tool":"repo_current_work_session","repo_id":"fixture","paths":[".chatgpt/work-sessions/20261130-170015-mcp-work-session.json"],"warnings":[]}
+
+·········stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T132500Z-representative-review/PROMPT.md",".chatgpt/codex-runs/2026-07-19T132500Z-representative-review/run.json",".chatgpt/codex-runs/2026-07-19T132500Z-representative-review/review-gate.json"],"warnings":["PRODUCT_CONTRACT_MISSING"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T132500Z-representative-review/RESULT.json"],"counts":{"bytes":563},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T132500Z-representative-review/RESULT.json"],"counts":{"changed":0},"warnings":["CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED","DELEGATION_V3_REVIEW_ATTESTATION_REQUIRED","REVIEW_SCOPE_APPLIED","REVIEW_SCOPE_OMITTED_CHANGED_PATHS","VALIDATION_MISSING"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > repository discovery and indexing outputs match their advertised schemas
+{"level":"audit","tool":"repo_last_write","repo_id":"fixture","warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > repository discovery and indexing outputs match their advertised schemas
+{"level":"audit","tool":"repo_tree","repo_id":"fixture","counts":{"entries":10},"truncated":true}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > repository discovery and indexing outputs match their advertised schemas
+{"level":"audit","tool":"repo_search","repo_id":"fixture","counts":{"results":5},"truncated":true}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > repository discovery and indexing outputs match their advertised schemas
+{"level":"audit","tool":"repo_fetch_file","repo_id":"fixture","paths":["README.md"],"counts":{"bytes":10},"truncated":false,"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > repository discovery and indexing outputs match their advertised schemas
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["README.md","src/app.ts"],"counts":{"returned":2,"skipped":0},"truncated":false}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > repository discovery and indexing outputs match their advertised schemas
+{"level":"audit","tool":"repo_symbol_context","repo_id":"fixture","paths":["src/app.ts"],"counts":{"definitions":1,"relations":0},"truncated":false,"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > repository discovery and indexing outputs match their advertised schemas
+{"level":"audit","tool":"repo_code_index","repo_id":"fixture","warnings":["CODEBASE_MEMORY_NOT_CONFIGURED"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > diagnostic and review outputs match their advertised schemas
+{"level":"audit","tool":"repo_failure_diagnose","repo_id":"fixture","counts":{"diagnostics":0,"candidates":0},"truncated":false,"warnings":["FAILURE_NO_DIAGNOSTICS_PARSED","FAILURE_VALIDATION_NOT_FOUND"]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > diagnostic and review outputs match their advertised schemas
+{"level":"audit","tool":"repo_semantic_review","repo_id":"fixture","paths":["docs/staged.md"],"counts":{"findings":0,"blocking":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND","SEMANTIC_UNTRACKED_CONTENT_NOT_REVIEWED"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > diagnostic and review outputs match their advertised schemas
+{"level":"audit","tool":"repo_ship_review","repo_id":"fixture","paths":["docs/staged.md"],"counts":{"changed":10,"findings":0,"diagnostics":0},"truncated":false,"warnings":["FAILURE_VALIDATION_NOT_FOUND","SEMANTIC_UNTRACKED_CONTENT_NOT_REVIEWED","STAGED_RECOVERY_REQUIRES_UNSTAGE_FIRST","UNTRACKED_PATHS_EXCLUDED","UNTRACKED_PATHS_REVIEWED_FOR_STAGING","VALIDATION_MISSING"]}
+
+··stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > Git state and dry-run write operations outputs match their advertised schemas
+{"level":"audit","tool":"repo_git_status","repo_id":"fixture","counts":{"A":1,"??":9}}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > Git state and dry-run write operations outputs match their advertised schemas
+{"level":"audit","tool":"repo_git_diff","repo_id":"fixture","counts":{"files":0},"truncated":false,"warnings":[]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > Git state and dry-run write operations outputs match their advertised schemas
+{"level":"audit","tool":"repo_git_review","repo_id":"fixture","counts":{"changed":10,"recommended":6},"truncated":false,"warnings":["UNTRACKED_PATHS_REVIEWED_FOR_STAGING","UNTRACKED_PATHS_EXCLUDED","VALIDATION_MISSING","STAGED_RECOVERY_REQUIRES_UNSTAGE_FIRST"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > Git state and dry-run write operations outputs match their advertised schemas
+{"level":"audit","tool":"repo_git_restore_paths","repo_id":"fixture","paths":["docs/write-dry-run.md"],"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > Git state and dry-run write operations outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_stage","repo_id":"fixture","paths":["docs/write-dry-run.md"],"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > Git state and dry-run write operations outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_unstage","repo_id":"fixture","paths":["docs/staged.md"],"warnings":[]}
+
+··stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > Git state and dry-run write operations outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_commit","repo_id":"fixture","paths":["docs/staged.md"],"warnings":[]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > Git state and dry-run write operations outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_stage_commit","repo_id":"fixture","paths":["docs/staged.md"],"warnings":[]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > recovery, cleanup, and validation outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_recover","repo_id":"fixture","paths":["docs/write-dry-run.md",".chatgpt/tool-tests/cleanup.txt"],"warnings":[]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > recovery, cleanup, and validation outputs match their advertised schemas
+{"level":"audit","tool":"repo_cleanup_paths","repo_id":"fixture","paths":[".chatgpt/tool-tests/cleanup.txt"],"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > recovery, cleanup, and validation outputs match their advertised schemas
+{"level":"audit","tool":"repo_validate","repo_id":"fixture","counts":{"total":1,"passed":0,"failed":0,"skipped":1},"warnings":["VALIDATION_DRY_RUN"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > work-session lifecycle outputs match their advertised schemas
+{"level":"audit","tool":"repo_start_work_session","repo_id":"fixture","paths":[".chatgpt/work-sessions/representative-work-session.json",".chatgpt/work-sessions/current.json"],"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > work-session lifecycle outputs match their advertised schemas
+{"level":"audit","tool":"repo_update_work_session","repo_id":"fixture","paths":[".chatgpt/work-sessions/representative-work-session.json",".chatgpt/work-sessions/current.json"],"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > work-session lifecycle outputs match their advertised schemas
+{"level":"audit","tool":"repo_current_work_session","repo_id":"fixture","paths":[".chatgpt/work-sessions/representative-work-session.json"],"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > project context and planning outputs match their advertised schemas
+{"level":"audit","tool":"repo_project_brief","repo_id":"fixture","counts":{"docs":3,"scripts":3,"product_grounded":0},"truncated":false,"warnings":["GIT_DIRTY:12"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > project context and planning outputs match their advertised schemas
+{"level":"audit","tool":"repo_task_inventory","repo_id":"fixture","counts":{"tasks":1},"truncated":false,"warnings":[]}
+
+··stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > project context and planning outputs match their advertised schemas
+{"level":"audit","tool":"repo_decision_memory","repo_id":"fixture","counts":{"decisions":5,"conventions":4},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > project context and planning outputs match their advertised schemas
+{"level":"audit","tool":"repo_change_plan","repo_id":"fixture","counts":{"relevant_files":7,"steps":3},"warnings":[]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > task, review, file, change, and handoff outputs match their advertised schemas
+{"level":"audit","tool":"repo_prepare_codex_task","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-11-30T170017Z-strengthen-fixture-delegation/PROMPT.md",".chatgpt/codex-runs/2026-11-30T170017Z-strengthen-fixture-delegation/RESULT.json"],"warnings":["PRODUCT_CONTRACT_MISSING"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > task, review, file, change, and handoff outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_codex_task","repo_id":"fixture","paths":[],"warnings":["PRODUCT_CONTRACT_MISSING"]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > task, review, file, change, and handoff outputs match their advertised schemas
+{"level":"audit","tool":"repo_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-06-04T081500Z-fix-fixture-docs/RESULT.json",".chatgpt/codex-runs/2026-06-04T081500Z-fix-fixture-docs/RESULT.md"],"warnings":["CODEX_MANIFEST_MISSING_LEGACY_REVIEW","CODEX_PRODUCT_REVIEW_UNAVAILABLE_LEGACY","CODEX_RESULT_MISSING","CODEX_TECHNICAL_READINESS_UNAVAILABLE","CODEX_HAPPY_PATH_PAYLOADS_SUPPRESSED"]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > task, review, file, change, and handoff outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":["docs/write-file-dry-run.md"],"counts":{"bytes":0},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > task, review, file, change, and handoff outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_changes","repo_id":"fixture","paths":["docs/write-changes-dry-run.md","docs/ARCHITECTURE.md"],"counts":{"requested":2,"changed":2,"created":1,"unchanged":0},"warnings":[]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > task, review, file, change, and handoff outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_handoff","repo_id":"fixture","paths":[".chatgpt/handoffs/2026-11-30-0900-representative-handoff.local.md",".chatgpt/handoffs/current.local.md"],"warnings":[]}
+
+··stderr | tests/mcp-contract.test.ts > MCP contract > representative tool output schemas > task, review, file, change, and handoff outputs match their advertised schemas
+{"level":"audit","tool":"repo_write_codex_review","repo_id":"fixture","paths":[".chatgpt/codex-runs/2026-07-19T132500Z-representative-review/review.json"],"counts":{"evidence":0},"warnings":[]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > repo_rollback_patchset tools/call returns structuredContent matching the advertised output
+{"level":"audit","tool":"repo_prepare_patchset","repo_id":"fixture","paths":["docs/ARCHITECTURE.md","docs/rollback-mcp.md"],"counts":{"files":2,"creates":1,"modifies":1,"deletes":0,"renames":0,"edits":0},"warnings":[]}
+
+stderr | tests/mcp-contract.test.ts > MCP contract > repo_rollback_patchset tools/call returns structuredContent matching the advertised output
+{"level":"audit","tool":"repo_apply_patchset","repo_id":"fixture","paths":["docs/ARCHITECTURE.md","docs/rollback-mcp.md"],"counts":{"files":2,"changed":2,"created":1,"modified":1,"deleted":0,"renamed":0,"edited":0},"warnings":[]}
+
+·stderr | tests/mcp-contract.test.ts > MCP contract > repo_rollback_patchset tools/call returns structuredContent matching the advertised output
+{"level":"audit","tool":"repo_rollback_patchset","repo_id":"fixture","paths":["docs/ARCHITECTURE.md","docs/rollback-mcp.md"],"counts":{"restored":1,"deleted":1,"skipped":0},"warnings":[]}
+
+·············································stdout | tests/configuration-publisher.test.ts > configuration publisher > records the platform, Node architecture, and local filesystem qualification target
+Configuration publisher qualification: platform=darwin os=Darwin Kernel Version 27.2.0: Wed Oct 28 21:51:24 PDT 2026; root:xnu-13432.41.4~62/RELEASE_ARM64_T6050 arch=arm64 node=v26.13.1 filesystem=local POSIX
+
+·····--·-·--------------······-··································································································································································stderr | tests/configured-root-routing.test.ts > configured roots expose canonical paths and route reads and searches by repository ID
+{"level":"audit","tool":"repo_fetch_file","repo_id":"primary","paths":["docs/marker.md"],"counts":{"bytes":26},"truncated":false,"warnings":[]}
+
+stderr | tests/configured-root-routing.test.ts > configured roots expose canonical paths and route reads and searches by repository ID
+{"level":"audit","tool":"repo_search","repo_id":"primary","counts":{"results":1},"truncated":false}
+
+stderr | tests/configured-root-routing.test.ts > configured roots expose canonical paths and route reads and searches by repository ID
+{"level":"audit","tool":"repo_fetch_file","repo_id":"linked","paths":["docs/marker.md"],"counts":{"bytes":25},"truncated":false,"warnings":[]}
+
+stderr | tests/configured-root-routing.test.ts > configured roots expose canonical paths and route reads and searches by repository ID
+{"level":"audit","tool":"repo_search","repo_id":"linked","counts":{"results":1},"truncated":false}
+
+stderr | tests/configured-root-routing.test.ts > configured roots expose canonical paths and route reads and searches by repository ID
+{"level":"audit","tool":"repo_fetch_file","repo_id":"archive","paths":["docs/marker.md"],"counts":{"bytes":26},"truncated":false,"warnings":[]}
+
+stderr | tests/configured-root-routing.test.ts > configured roots expose canonical paths and route reads and searches by repository ID
+{"level":"audit","tool":"repo_search","repo_id":"archive","counts":{"results":1},"truncated":false}
+
+stderr | tests/configured-root-routing.test.ts > configured roots expose canonical paths and route reads and searches by repository ID
+{"level":"audit","tool":"repo_git_status","repo_id":"archive","warnings":["GIT_ERROR"]}
+
+······stderr | tests/configured-root-routing.test.ts > writes, validation, and Git operations stay on the configured checkout
+{"level":"audit","tool":"repo_write_file","repo_id":"linked","paths":["docs/marker.md"],"counts":{"bytes":33},"warnings":[]}
+
+·········stderr | tests/configured-root-routing.test.ts > writes, validation, and Git operations stay on the configured checkout
+{"level":"audit","tool":"repo_validate","repo_id":"linked","counts":{"total":1,"passed":1,"failed":0,"skipped":0},"warnings":[]}
+
+··stderr | tests/configured-root-routing.test.ts > writes, validation, and Git operations stay on the configured checkout
+{"level":"audit","tool":"repo_git_review","repo_id":"linked","counts":{"changed":1,"recommended":1},"truncated":false,"warnings":["REVIEW_SCOPE_APPLIED"]}
+
+stderr | tests/configured-root-routing.test.ts > writes, validation, and Git operations stay on the configured checkout
+{"level":"audit","tool":"repo_write_stage","repo_id":"linked","paths":["docs/marker.md"],"warnings":[]}
+
+·stderr | tests/configured-root-routing.test.ts > writes, validation, and Git operations stay on the configured checkout
+{"level":"audit","tool":"repo_git_status","repo_id":"linked","counts":{"M":1}}
+
+stderr | tests/configured-root-routing.test.ts > writes, validation, and Git operations stay on the configured checkout
+{"level":"audit","tool":"repo_write_commit","repo_id":"linked","warnings":["GIT_HEAD_MISMATCH"]}
+
+stderr | tests/configured-root-routing.test.ts > writes, validation, and Git operations stay on the configured checkout
+{"level":"audit","tool":"repo_write_commit","repo_id":"linked","warnings":["GIT_STAGED_PATHS_MISMATCH"]}
+
+···stderr | tests/configured-root-routing.test.ts > writes, validation, and Git operations stay on the configured checkout
+{"level":"audit","tool":"repo_write_commit","repo_id":"linked","paths":["docs/marker.md"],"warnings":[]}
+
+······stderr | tests/configured-root-routing.test.ts > runs native symbol analysis and provider enrichment against the configured linked root
+{"level":"audit","tool":"repo_symbol_context","repo_id":"linked","paths":["linked.ts"],"counts":{"definitions":1,"relations":0},"truncated":false,"warnings":[]}
+
+·····················-···········-·-················stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply and review patchset through handlers
+{"level":"audit","tool":"repo_prepare_patchset","repo_id":"fixture","paths":["docs/new.md","src/app.ts"],"counts":{"files":2,"creates":1,"modifies":1,"deletes":0,"renames":0,"edits":0},"warnings":[]}
+
+stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply and review patchset through handlers
+{"level":"audit","tool":"repo_apply_patchset","repo_id":"fixture","paths":["docs/new.md","src/app.ts"],"counts":{"files":2,"changed":2,"created":1,"modified":1,"deleted":0,"renamed":0,"edited":0},"warnings":[]}
+
+···stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply and review patchset through handlers
+{"level":"audit","tool":"repo_review_patchset","repo_id":"fixture","paths":["docs/new.md","src/app.ts"],"warnings":[]}
+
+··stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback structured patchset through handlers
+{"level":"audit","tool":"repo_prepare_patchset","repo_id":"fixture","paths":["docs/new.md","docs/guide.md","src/app.ts"],"counts":{"files":3,"creates":1,"modifies":2,"deletes":0,"renames":0,"edits":0},"warnings":[]}
+
+stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback structured patchset through handlers
+{"level":"audit","tool":"repo_apply_patchset","repo_id":"fixture","paths":["docs/new.md","docs/guide.md","src/app.ts"],"counts":{"files":3,"changed":3,"created":1,"modified":2,"deleted":0,"renamed":0,"edited":0},"warnings":[]}
+
+·-··stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback structured patchset through handlers
+{"level":"audit","tool":"repo_review_patchset","repo_id":"fixture","paths":["docs/new.md","docs/guide.md","src/app.ts"],"warnings":[]}
+
+stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback structured patchset through handlers
+{"level":"audit","tool":"repo_rollback_patchset","repo_id":"fixture","paths":["docs/guide.md","src/app.ts","docs/new.md"],"counts":{"restored":2,"deleted":1,"skipped":0},"warnings":[]}
+
+·········stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback delete and rename through handlers
+{"level":"audit","tool":"repo_prepare_patchset","repo_id":"fixture","paths":["docs/guide.md","src/app.ts","src/app-renamed.ts"],"counts":{"files":2,"creates":0,"modifies":0,"deletes":1,"renames":1,"edits":0},"warnings":[]}
+
+stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback delete and rename through handlers
+{"level":"audit","tool":"repo_apply_patchset","repo_id":"fixture","paths":["docs/guide.md","src/app.ts","src/app-renamed.ts"],"counts":{"files":2,"changed":2,"created":0,"modified":0,"deleted":1,"renamed":1,"edited":0},"warnings":[]}
+
+·stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback delete and rename through handlers
+{"level":"audit","tool":"repo_review_patchset","repo_id":"fixture","paths":["docs/guide.md","src/app.ts"],"warnings":[]}
+
+stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback delete and rename through handlers
+{"level":"audit","tool":"repo_rollback_patchset","repo_id":"fixture","paths":["docs/guide.md","src/app.ts","src/app-renamed.ts"],"counts":{"restored":2,"deleted":1,"skipped":0},"warnings":[]}
+
+·······stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback structured edit hunks through handlers
+{"level":"audit","tool":"repo_prepare_patchset","repo_id":"fixture","paths":["src/app.ts"],"counts":{"files":1,"creates":0,"modifies":0,"deletes":0,"renames":0,"edits":1},"warnings":[]}
+
+·stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback structured edit hunks through handlers
+{"level":"audit","tool":"repo_apply_patchset","repo_id":"fixture","paths":["src/app.ts"],"counts":{"files":1,"changed":1,"created":0,"modified":1,"deleted":0,"renamed":0,"edited":1},"warnings":[]}
+
+stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback structured edit hunks through handlers
+{"level":"audit","tool":"repo_review_patchset","repo_id":"fixture","paths":["src/app.ts"],"warnings":[]}
+
+·stderr | tests/patchset-tool.test.ts > patchset tools > prepare apply review and rollback structured edit hunks through handlers
+{"level":"audit","tool":"repo_rollback_patchset","repo_id":"fixture","paths":["src/app.ts"],"counts":{"restored":1,"deleted":0,"skipped":0},"warnings":[]}
+
+··-·································································stderr | tests/write-handlers.test.ts > write handlers operation receipts > repo_write_file records per-file metadata and rollback hints in receipt and ledger
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":["docs/new.md"],"counts":{"bytes":9},"warnings":[]}
+
+stderr | tests/write-handlers.test.ts > write handlers operation receipts > repo_write_changes records metadata for created and modified files
+{"level":"audit","tool":"repo_write_changes","repo_id":"fixture","paths":["docs/new.md","src/app.ts"],"counts":{"requested":2,"changed":2,"created":1,"unchanged":0},"warnings":[]}
+
+······································································stderr | tests/write-handlers.test.ts > write handlers operation receipts > dry-run writes do not create operation receipt or ledger artifacts
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":["docs/dry.md"],"counts":{"bytes":0},"warnings":[]}
+
+stderr | tests/write-handlers.test.ts > write handlers operation receipts > no-op writes do not create operation receipt or ledger artifacts
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":["docs/guide.md"],"counts":{"bytes":0},"warnings":[]}
+
+stderr | tests/write-handlers.test.ts > write handlers operation receipts > existing secrets are absent from write results, receipts, and ledger entries
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","paths":["docs/guide.md"],"counts":{"bytes":52},"warnings":[]}
+
+stderr | tests/write-handlers.test.ts > write handlers operation receipts > existing secrets are absent from write results, receipts, and ledger entries
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","warnings":["SECRET_CANDIDATE_BLOCKED"]}
+
+··········stderr | tests/write-handlers.test.ts > write handlers operation receipts > repo_write_file rejects stale expected_head_sha before writing
+{"level":"audit","tool":"repo_write_file","repo_id":"fixture","warnings":["GIT_HEAD_MISMATCH"]}
+
+······················stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks missing mixed-case and Windows-separated internal paths before filesystem lookup
+{"level":"audit","tool":"repo_fetch_file","repo_id":"fixture","warnings":["INTERNAL_ARTIFACT_BLOCKED"]}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks missing mixed-case and Windows-separated internal paths before filesystem lookup
+{"level":"audit","tool":"repo_fetch_file","repo_id":"fixture","warnings":["INTERNAL_ARTIFACT_BLOCKED"]}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks missing mixed-case and Windows-separated internal paths before filesystem lookup
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":[],"counts":{"returned":0,"skipped":0},"truncated":false}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks physical mixed-case artifacts and non-internal symlink aliases to them
+{"level":"audit","tool":"repo_fetch_file","repo_id":"fixture","warnings":["INTERNAL_ARTIFACT_BLOCKED"]}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks physical mixed-case artifacts and non-internal symlink aliases to them
+{"level":"audit","tool":"repo_fetch_file","repo_id":"fixture","warnings":["INTERNAL_ARTIFACT_BLOCKED"]}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks physical mixed-case artifacts and non-internal symlink aliases to them
+{"level":"audit","tool":"repo_fetch_file","repo_id":"fixture","warnings":["INTERNAL_ARTIFACT_BLOCKED"]}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks physical mixed-case artifacts and non-internal symlink aliases to them
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":[],"counts":{"returned":0,"skipped":0},"truncated":false}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks physical mixed-case artifacts and non-internal symlink aliases to them
+{"level":"audit","tool":"repo_search","repo_id":"fixture","counts":{"results":0},"truncated":false}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > blocks physical mixed-case artifacts and non-internal symlink aliases to them
+{"level":"audit","tool":"repo_tree","repo_id":"fixture","counts":{"entries":19},"truncated":false}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > fetch, read-many, search, and tree cannot expose private runner session or reply data
+{"level":"audit","tool":"repo_fetch_file","repo_id":"fixture","warnings":["INTERNAL_ARTIFACT_BLOCKED"]}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > fetch, read-many, search, and tree cannot expose private runner session or reply data
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":[],"counts":{"returned":0,"skipped":0},"truncated":false}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > fetch, read-many, search, and tree cannot expose private runner session or reply data
+{"level":"audit","tool":"repo_search","repo_id":"fixture","counts":{"results":0},"truncated":false}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > fetch, read-many, search, and tree cannot expose private runner session or reply data
+{"level":"audit","tool":"repo_tree","repo_id":"fixture","counts":{"entries":4},"truncated":false}
+
+·············································stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > fetch, read-many, search, and tree cannot expose private runner session or reply data
+{"level":"audit","tool":"repo_git_status","repo_id":"fixture","counts":{"??":13}}
+
+stderr | tests/delegation-control-artifact-privacy.test.ts > generic tool privacy for delegation control artifacts > fetch, read-many, search, and tree cannot expose private runner session or reply data
+{"level":"audit","tool":"repo_git_diff","repo_id":"fixture","counts":{"files":0},"truncated":false,"warnings":[]}
+
+································································································································stderr | tests/read-many.test.ts > repo_read_many > rejects calls without paths or include globs
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","warnings":["VALIDATION_ERROR"]}
+
+stderr | tests/read-many.test.ts > repo_read_many > reads explicit files and reports policy-blocked files as skipped
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts"],"counts":{"returned":1,"skipped":2},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > supports include and exclude globs
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/users.controller.ts"],"counts":{"returned":1,"skipped":0},"truncated":false}
+
+··········stderr | tests/read-many.test.ts > repo_read_many > enforces max_files with a resumable cursor
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts","src/controllers.ts"],"counts":{"returned":2,"skipped":0},"truncated":true}
+
+stderr | tests/read-many.test.ts > repo_read_many > enforces max_files with a resumable cursor
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/admin.controller.ts"],"counts":{"returned":1,"skipped":0},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > enforces max_total_bytes and keeps stable skipped reason codes
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts"],"counts":{"returned":1,"skipped":1},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > clamps explicit per-file and cumulative byte allowances to active limits
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["docs/first.bin"],"counts":{"returned":1,"skipped":2},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > uses active depth limits while expanding nested glob paths
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":[],"counts":{"returned":0,"skipped":0},"truncated":false}
+
+·················································································-······································································································stderr | tests/tool-handler-validation.test.ts > tool handler validation boundary > validates input against the tool contract before using runtime services
+{"level":"audit","tool":"repo_git_status","warnings":["VALIDATION_ERROR"]}
+
+···················································································································stderr | tests/operation-ledger-tool.test.ts > repo_operation_ledger > reads repo-local ledger through the tool handler
+{"level":"audit","tool":"repo_operation_ledger","repo_id":"fixture","counts":{"events":1},"warnings":[]}
+
+··········································································-----··-------------------··········································------········---·
+
+ Test Files  121 passed | 2 skipped (123)
+      Tests  1687 passed | 69 skipped (1756)
+   Start at  08:59:17
+   Duration  83.53s (transform 1.65s, setup 680ms, import 10.27s, tests 305.06s, environment 5ms)

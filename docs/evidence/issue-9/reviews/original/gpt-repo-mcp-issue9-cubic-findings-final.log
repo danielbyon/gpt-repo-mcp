@@ -9,7 +9,7 @@ ld: warning: search path '/usr/local/lib' is not a directory
 > vitest run tests/read-many.test.ts tests/search-service.test.ts --reporter=dot
 
 
- RUN  v4.1.12 /Users/daniel/.codex/worktrees/issue-9-effective-read-limits/gpt-repo-mcp
+ RUN  v4.1.12 <TASK_WORKTREE>
 
 ········stderr | tests/read-many.test.ts > repo_read_many > rejects calls without paths or include globs
 {"level":"audit","tool":"repo_read_many","repo_id":"fixture","warnings":["VALIDATION_ERROR"]}
@@ -47,4 +47,3 @@ stderr | tests/read-many.test.ts > repo_read_many > paginates glob matches beyon
       Tests  16 passed (16)
    Start at  04:16:42
    Duration  3.19s (transform 2.47s, setup 152ms, import 3.10s, tests 559ms, environment 0ms)
-

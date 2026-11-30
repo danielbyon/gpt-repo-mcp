@@ -2,7 +2,7 @@
 
 Date: 2026-11-30
 Reviewer: Eevee, read-only multi-agent review
-Reviewed worktree: `/Users/daniel/.codex/worktrees/issue-9-effective-read-limits/gpt-repo-mcp`
+Reviewed worktree: `<TASK_WORKTREE>`
 Reviewed head: `56db622ed9d4ac2bbec9e133e81786b002926a2f` plus the uncommitted correction delta
 
 ## Findings

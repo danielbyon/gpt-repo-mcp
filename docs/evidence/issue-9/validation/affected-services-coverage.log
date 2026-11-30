@@ -1,0 +1,147 @@
+
+> gpt-repo-mcp@0.2.0 pretest
+> node scripts/build-windows-process-host.mjs && node scripts/build-windows-process-host.mjs --test && node scripts/build-windows-configuration-admin-host.mjs && node scripts/build-windows-configuration-admin-host.mjs --test && node scripts/build-configuration-publisher.mjs && node scripts/build-configuration-publisher.mjs --test
+
+ld: warning: search path '/usr/local/lib' is not a directory
+ld: warning: search path '/usr/local/lib' is not a directory
+
+> gpt-repo-mcp@0.2.0 test
+> vitest run --coverage --config <LOCAL_COVERAGE_CONFIG> tests/bounded-read.test.ts tests/file-reader.test.ts tests/repo-tree-service.test.ts tests/read-many.test.ts tests/search-service.test.ts tests/context-map-service.test.ts tests/change-plan-service.test.ts tests/decision-log-service.test.ts tests/project-brief-service.test.ts tests/symbol-context-service.test.ts tests/task-inventory-service.test.ts tests/failure-diagnose-service.test.ts tests/semantic-review-service.test.ts tests/integration-review-service.test.ts --reporter=verbose --testTimeout=15000
+
+
+ RUN  v4.1.12 <TASK_WORKTREE>
+      Coverage enabled with v8
+
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > returns bounded definitions, calls, implementations, dependents, and affected tests 148ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > returns concrete contract, schema, config, async, and test-gap findings 191ms
+ ✓ tests/failure-diagnose-service.test.ts > FailureDiagnoseService > normalizes validation evidence and correlates changes, symbols, work state, and allowed tests 196ms
+ ✓ tests/integration-review-service.test.ts > IntegrationReviewService > contracts reject force, skip-review, push, and dual path sources 7ms
+ ✓ tests/integration-review-service.test.ts > IntegrationReviewService > review-bound pathsets still reject secret-candidate paths 3ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > reuses HEAD/worktree-keyed content-free cache 159ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > reports symbol-context truncation when the admitted tree-entry limit is reached 165ms
+ ✓ tests/failure-diagnose-service.test.ts > FailureDiagnoseService > reports symbol-context truncation when the admitted tree-entry limit is reached 173ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > limits test-gap evidence to symbols within the admitted tree depth 157ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > rebuilds the symbol cache when captured tree bounds change 228ms
+ ✓ tests/failure-diagnose-service.test.ts > FailureDiagnoseService > limits diagnosis symbol correlation to the admitted tree depth 163ms
+ ✓ tests/failure-diagnose-service.test.ts > FailureDiagnoseService > does not suggest focused validation when repository policy does not allow test paths 168ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > rebuilds version-one symbol caches without applying their default bounds 151ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > detects schema changes without migrations and authorization control-flow changes 203ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > does not report semantic findings for a pure internal file rename 249ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > links failed validation to failure diagnosis without treating low-confidence findings as blockers 153ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > returns bounded project signals and explicit missing product guidance 67ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > honors technical include filters without disabling product briefing 20ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > keeps concurrent symbol builds bound to their own tree limits in both publication orders 560ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > reports truncation and no matches without guessing 107ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > bounds project document reads and reports truncation 17ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > returns a planning-ready configured product brief before technical signals 24ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > surfaces invalid product context with repair guidance without suppressing technical signals 19ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > keeps product briefing active when technical includes are empty 16ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > separates canonical product evidence from supporting document summaries 17ms
+ ✓ tests/task-inventory-service.test.ts > TaskInventoryService > finds TODO, FIXME, HACK, checkbox, and roadmap items 24ms
+ ✓ tests/task-inventory-service.test.ts > TaskInventoryService > supports labels, globs, and pagination 20ms
+ ✓ tests/task-inventory-service.test.ts > TaskInventoryService > scans internal tree pages before paginating task results 19ms
+ ✓ tests/task-inventory-service.test.ts > TaskInventoryService > reports file limit instead of tree page limit when file cap stops scan first 15ms
+ ✓ tests/task-inventory-service.test.ts > TaskInventoryService > reports bounded file reads while scanning tasks 9ms
+ ✓ tests/task-inventory-service.test.ts > TaskInventoryService > excludes internal ChatGPT artifacts from backlog discovery 13ms
+ ✓ tests/task-inventory-service.test.ts > TaskInventoryService > uses the captured depth limit while scanning task files 7ms
+ ✓ tests/task-inventory-service.test.ts > TaskInventoryService > skips secret candidates, default excludes, and binary files 9ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > rejects and rebuilds a cache containing unsafe or extra metadata 132ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > writes a byte-bounded cache that the same service can reuse 141ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > returns structure without file contents and summarizes default excludes 21ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > reports nested repos and submodules without recursing into them 7ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > respects max_depth 6ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > clamps requested depth and page size to the captured tree limits 7ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > paginates deterministic tree entries with cursor 5ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > continues to accept legacy numeric cursors 6ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > respects include_generated and include_dependencies flags 10ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > returns useful excluded summary keys 8ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > bounds large trees with page_size before reading everything 8ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > stops resolving entries after it has enough for the requested page 22ms
+ ✓ tests/repo-tree-service.test.ts > RepoTreeService > prunes consumer-excluded prefixes before resolving their descendants 8ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > reports and rebuilds an oversized cache entry 134ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > prunes stale cache files while preserving the current entry 130ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > discovers manifests, scripts, TypeScript, and entrypoints when the tree is truncated 205ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > keeps dependency, secret, and internal artifact files out of project signals 31ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > dogfoods a product-grounded and technically complete brief for GPT Repo MCP 426ms
+ ✓ tests/project-brief-service.test.ts > ProjectBriefService > uses captured depth for the project tree and nested context map 25ms
+ ✓ tests/change-plan-service.test.ts > ChangePlanService > creates an evidence-grounded implementation plan 34ms
+ ✓ tests/change-plan-service.test.ts > ChangePlanService > uses import dependents and affected tests when ranking relevant files 23ms
+ ✓ tests/change-plan-service.test.ts > ChangePlanService > honors include globs and quick planning depth 17ms
+ ✓ tests/change-plan-service.test.ts > ChangePlanService > keeps internal ChatGPT artifacts out of explicit-goal planning evidence 15ms
+ ✓ tests/change-plan-service.test.ts > ChangePlanService > reports incomplete tree scans 9ms
+ ✓ tests/change-plan-service.test.ts > ChangePlanService > uses captured tree depth in candidate and context scans 14ms
+ ✓ tests/search-service.test.ts > SearchService > finds literal matches with context 24ms
+ ✓ tests/search-service.test.ts > SearchService > skips secret candidates, default excludes, binary files, and nested repo contents 18ms
+ ✓ tests/search-service.test.ts > SearchService > supports regex mode 9ms
+ ✓ tests/search-service.test.ts > SearchService > supports include and exclude globs 9ms
+ ✓ tests/search-service.test.ts > SearchService > paginates deterministic results with cursor 13ms
+ ✓ tests/search-service.test.ts > SearchService > rejects invalid regex with a stable policy error 8ms
+ ✓ tests/search-service.test.ts > SearchService > uses captured tree depth when searching nested files 9ms
+ ✓ tests/context-map-service.test.ts > ContextMapService > extracts relative TS/JS import edges and reverse dependents for focused paths 25ms
+ ✓ tests/context-map-service.test.ts > ContextMapService > finds affected tests by basename, sibling tests, tests folders, and __tests__ 13ms
+ ✓ tests/context-map-service.test.ts > ContextMapService > classifies generated and dependency paths without scanning their imports 11ms
+ ✓ tests/context-map-service.test.ts > ContextMapService > detects route, component, and entrypoint path signals 15ms
+ ✓ tests/context-map-service.test.ts > ContextMapService > reports truncation warnings when scan limits are hit 7ms
+ ✓ tests/context-map-service.test.ts > ContextMapService > uses captured tree depth when building import edges 9ms
+ ✓ tests/file-reader.test.ts > FileReader > reads a normal text file with line bounds and metadata 11ms
+ ✓ tests/file-reader.test.ts > FileReader > blocks secret candidates even when default excludes are overridden 5ms
+ ✓ tests/file-reader.test.ts > FileReader > reads safe files whose paths mention secret or credential 5ms
+ ✓ tests/file-reader.test.ts > FileReader > still blocks files inside secrets directories 4ms
+ ✓ tests/file-reader.test.ts > FileReader > reads public env templates with placeholder-safe content 7ms
+ ✓ tests/file-reader.test.ts > FileReader > still blocks real env files and arbitrary env suffixes 5ms
+ ✓ tests/file-reader.test.ts > FileReader > blocks public env templates containing secret-looking values 5ms
+ ✓ tests/file-reader.test.ts > FileReader > blocks binary files 5ms
+ ✓ tests/file-reader.test.ts > FileReader > allows generated files only with an explicit override warning 5ms
+ ✓ tests/file-reader.test.ts > FileReader > enforces max_bytes 5ms
+ ✓ tests/file-reader.test.ts > FileReader > preserves the internal error contract when the runtime cannot represent the decoded string 5ms
+ ✓ tests/file-reader.test.ts > FileReader > clamps the requested byte allowance to the active repository limit 5ms
+stderr | tests/read-many.test.ts > repo_read_many > rejects calls without paths or include globs
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","warnings":["VALIDATION_ERROR"]}
+
+stderr | tests/read-many.test.ts > repo_read_many > reads explicit files and reports policy-blocked files as skipped
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts"],"counts":{"returned":1,"skipped":2},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > supports include and exclude globs
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/users.controller.ts"],"counts":{"returned":1,"skipped":0},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > enforces max_files with a resumable cursor
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts","src/controllers.ts"],"counts":{"returned":2,"skipped":0},"truncated":true}
+
+stderr | tests/read-many.test.ts > repo_read_many > enforces max_files with a resumable cursor
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/admin.controller.ts"],"counts":{"returned":1,"skipped":0},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > enforces max_total_bytes and keeps stable skipped reason codes
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts"],"counts":{"returned":1,"skipped":1},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > clamps explicit per-file and cumulative byte allowances to active limits
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["docs/first.bin"],"counts":{"returned":1,"skipped":2},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > uses active depth limits while expanding nested glob paths
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":[],"counts":{"returned":0,"skipped":0},"truncated":false}
+
+ ✓ tests/read-many.test.ts > repo_read_many > rejects calls without paths or include globs 11ms
+ ✓ tests/read-many.test.ts > repo_read_many > reads explicit files and reports policy-blocked files as skipped 9ms
+ ✓ tests/read-many.test.ts > repo_read_many > supports include and exclude globs 12ms
+ ✓ tests/read-many.test.ts > repo_read_many > enforces max_files with a resumable cursor 6ms
+ ✓ tests/read-many.test.ts > repo_read_many > enforces max_total_bytes and keeps stable skipped reason codes 6ms
+ ✓ tests/read-many.test.ts > repo_read_many > clamps explicit per-file and cumulative byte allowances to active limits 10ms
+ ✓ tests/read-many.test.ts > repo_read_many > uses active depth limits while expanding nested glob paths 8ms
+ ✓ tests/decision-log-service.test.ts > DecisionLogService > extracts decisions and conventions from docs, readme, agents, and package metadata 22ms
+ ✓ tests/decision-log-service.test.ts > DecisionLogService > honors include sources and reports evidence gaps 6ms
+ ✓ tests/decision-log-service.test.ts > DecisionLogService > bounds source reads and skips secret candidates 5ms
+ ✓ tests/decision-log-service.test.ts > DecisionLogService > uses the captured depth limit for decision sources 6ms
+ ✓ tests/bounded-read.test.ts > readFilePrefix > distinguishes empty, exact-limit, and oversized files 5ms
+ ✓ tests/bounded-read.test.ts > readFilePrefix > does not allocate from a large configured allowance when the file is small 2ms
+ ✓ tests/bounded-read.test.ts > readFilePrefix > continues after short reads and observes a file that grows during the read 2ms
+ ✓ tests/bounded-read.test.ts > readFilePrefix > copies a positive short read into a right-sized backing buffer 1ms
+ ✓ tests/bounded-read.test.ts > readFilePrefix > treats a zero-byte read after short reads as EOF 1ms
+ ✓ tests/bounded-read.test.ts > readFilePrefix > closes the handle when a read fails 1ms
+ ✓ tests/integration-review-service.test.ts > IntegrationReviewService > three reviewed runs commit 60 paths atomically through one review-bound pathset 2532ms
+ ✓ tests/integration-review-service.test.ts > IntegrationReviewService > an extra unreviewed path blocks integration review 1204ms
+ ✓ tests/integration-review-service.test.ts > IntegrationReviewService > a byte change after integration review makes the pathset stale 1357ms
+ ✓ tests/integration-review-service.test.ts > IntegrationReviewService > a failed product verdict cannot be hidden by integration review 755ms
+
+ Test Files  14 passed (14)
+      Tests  104 passed (104)
+   Start at  08:58:59
+   Duration  6.73s (transform 1.02s, setup 149ms, import 2.77s, tests 11.15s, environment 1ms)
