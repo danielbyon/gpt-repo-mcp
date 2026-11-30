@@ -15,6 +15,11 @@ export type ReadManyOptions = {
   cursor?: string;
 };
 
+type ReadManyCursor = {
+  offset: number;
+  treeCursor?: string;
+};
+
 export type ReadManyResult = {
   files: Array<Awaited<ReturnType<FileReader["read"]>>>;
   skipped: Array<{ path: string; reason: string }>;
@@ -35,11 +40,12 @@ export class ReadManyService {
       throw new RepoReaderError("VALIDATION_ERROR", "repo_read_many requires paths or include_globs.");
     }
 
-    const reader = new FileReader(this.sandbox);
-    const paths = await this.expandPaths(options);
-    const start = parseCursor(options.cursor);
+    const reader = new FileReader(this.sandbox, this.limits.max_bytes_per_file);
+    const cursor = parseCursor(options.cursor);
+    const { paths, treeTruncated, treeNextCursor } = await this.expandPaths(options, cursor.treeCursor);
+    const start = cursor.offset;
     const maxFiles = Math.min(options.max_files ?? this.limits.max_files, this.limits.max_files);
-    const maxTotalBytes = options.max_total_bytes ?? this.limits.max_total_bytes;
+    const maxTotalBytes = Math.min(options.max_total_bytes ?? this.limits.max_total_bytes, this.limits.max_total_bytes);
     const window = paths.slice(start, start + maxFiles);
     const files: ReadManyResult["files"] = [];
     const skipped: ReadManyResult["skipped"] = [];
@@ -63,37 +69,94 @@ export class ReadManyService {
     }
 
     const nextIndex = start + window.length;
-    const truncated = nextIndex < paths.length;
+    const hasMorePaths = nextIndex < paths.length;
+    const truncated = treeTruncated || hasMorePaths;
+    const nextCursor = hasMorePaths
+      ? cursor.treeCursor
+        ? encodeCursor(cursor.treeCursor, nextIndex)
+        : String(nextIndex)
+      : treeTruncated && treeNextCursor
+        ? encodeCursor(treeNextCursor, 0)
+        : undefined;
     return {
       files,
       skipped,
       matched_count: paths.length,
       returned_count: files.length,
       truncated,
-      next_cursor: truncated ? String(nextIndex) : undefined
+      next_cursor: nextCursor
     };
   }
 
-  private async expandPaths(options: ReadManyOptions): Promise<string[]> {
-    const explicitPaths = options.paths ?? [];
-    const tree = options.include_globs?.length
-      ? await new RepoTreeService(this.sandbox).tree({ include_files: true, respect_default_excludes: true })
-      : { entries: [] };
-    const globPaths = (options.include_globs ?? []).flatMap((glob) =>
-      tree.entries
-        .filter((entry) => entry.type === "file" && matchesGlob(entry.path, glob))
-        .map((entry) => entry.path)
-    );
-    return [...new Set([...explicitPaths, ...globPaths])]
-      .filter((path) => !isExcludedByGlob(path, options.exclude_globs))
-      .sort((a, b) => explicitPaths.includes(a) && explicitPaths.includes(b) ? 0 : a.localeCompare(b));
+  private async expandPaths(
+    options: ReadManyOptions,
+    treeCursor?: string
+  ): Promise<{ paths: string[]; treeTruncated: boolean; treeNextCursor?: string }> {
+    const requestedPaths = options.paths ?? [];
+    const continuingGlobs = Boolean(treeCursor && options.include_globs?.length);
+    const explicitPaths = continuingGlobs ? [] : requestedPaths;
+    const globPaths: string[] = [];
+    let treeTruncated = false;
+    let treeNextCursor: string | undefined;
+    if (options.include_globs?.length) {
+      const treeService = new RepoTreeService(this.sandbox, {
+        max_tree_entries: this.limits.max_tree_entries,
+        max_depth: this.limits.max_depth
+      });
+      const tree = await treeService.tree({
+        include_files: true,
+        respect_default_excludes: true,
+        cursor: treeCursor
+      });
+      globPaths.push(...(options.include_globs ?? []).flatMap((glob) =>
+        tree.entries
+          .filter((entry) => entry.type === "file"
+            && matchesGlob(entry.path, glob)
+            && (!continuingGlobs || !requestedPaths.includes(entry.path)))
+          .map((entry) => entry.path)
+      ));
+      treeTruncated = tree.truncated;
+      treeNextCursor = tree.next_cursor;
+    }
+    return {
+      paths: [...new Set([...explicitPaths, ...globPaths])]
+        .filter((path) => !isExcludedByGlob(path, options.exclude_globs))
+        .sort((a, b) => explicitPaths.includes(a) && explicitPaths.includes(b) ? 0 : a.localeCompare(b)),
+      treeTruncated,
+      ...(treeNextCursor ? { treeNextCursor } : {})
+    };
   }
 }
 
-function parseCursor(cursor?: string): number {
+function parseCursor(cursor?: string): ReadManyCursor {
   if (!cursor) {
-    return 0;
+    return { offset: 0 };
+  }
+  if (cursor.startsWith("rm2:")) {
+    try {
+      const parsed = JSON.parse(Buffer.from(cursor.slice(4), "base64url").toString("utf8")) as {
+        tree_cursor?: unknown;
+        offset?: unknown;
+      };
+      if (
+        typeof parsed.tree_cursor === "string"
+        && parsed.tree_cursor.startsWith("v2:")
+        && Number.isSafeInteger(parsed.offset)
+        && (parsed.offset as number) >= 0
+      ) {
+        return { treeCursor: parsed.tree_cursor, offset: parsed.offset as number };
+      }
+    } catch {
+      return { offset: 0 };
+    }
+    return { offset: 0 };
   }
   const parsed = Number.parseInt(cursor, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  return { offset: Number.isFinite(parsed) && parsed > 0 ? parsed : 0 };
+}
+
+/** Keeps a tree page position and its file offset together for the next glob read. */
+function encodeCursor(treeCursor: string, offset: number): string {
+  const payload = Buffer.from(JSON.stringify({ tree_cursor: treeCursor, offset })).toString("base64url");
+  return `rm2:${payload}`;
 }

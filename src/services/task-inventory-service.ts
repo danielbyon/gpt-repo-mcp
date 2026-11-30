@@ -14,6 +14,7 @@ export type TaskInventoryOptions = Omit<TaskInventoryInput, "repo_id">;
 export type TaskInventoryLimits = {
   maxSearchResults: number;
   maxTreeEntries: number;
+  maxDepth: number;
   maxFiles: number;
   maxTreePages: number;
   maxFileBytes: number;
@@ -39,6 +40,7 @@ export class TaskInventoryService {
     this.limits = {
       maxSearchResults: limits.maxSearchResults ?? DEFAULT_LIMITS.max_search_results,
       maxTreeEntries: limits.maxTreeEntries ?? DEFAULT_LIMITS.max_tree_entries,
+      maxDepth: limits.maxDepth ?? DEFAULT_LIMITS.max_depth,
       maxFiles: limits.maxFiles ?? DEFAULT_LIMITS.max_task_inventory_files,
       maxTreePages: limits.maxTreePages ?? DEFAULT_LIMITS.max_task_inventory_tree_pages,
       maxFileBytes: limits.maxFileBytes ?? DEFAULT_LIMITS.max_task_inventory_file_bytes
@@ -50,7 +52,10 @@ export class TaskInventoryService {
     const labels = new Set(options.labels ?? DEFAULT_LABELS);
     const start = parseCursor(options.cursor);
     const warnings: string[] = [];
-    const treeService = new RepoTreeService(this.sandbox);
+    const treeService = new RepoTreeService(this.sandbox, {
+      max_tree_entries: this.limits.maxTreeEntries,
+      max_depth: this.limits.maxDepth
+    });
     const tasks: TaskInventoryItem[] = [];
     let scannedFileCount = 0;
     let scanComplete = true;
@@ -60,6 +65,7 @@ export class TaskInventoryService {
     while (treePages < this.limits.maxTreePages && scannedFileCount < this.limits.maxFiles) {
       const tree = await treeService.tree({
         include_files: true,
+        max_depth: this.limits.maxDepth,
         page_size: this.limits.maxTreeEntries,
         respect_default_excludes: true,
         exclude_prefixes: [".chatgpt"],

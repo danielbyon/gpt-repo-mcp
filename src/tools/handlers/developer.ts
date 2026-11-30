@@ -84,21 +84,21 @@ export const lastWriteHandler: ToolHandler = async (input, context) => safeTool<
 
 export const treeHandler: ToolHandler = async (input, context) => safeTool<TreeOptions & RepoInput>("repo_tree", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new RepoTreeService(new PathSandbox(repo.root)).tree(args);
+  const result = await new RepoTreeService(new PathSandbox(repo.root), context.registry.limits).tree(args);
   audit({ tool: "repo_tree", repo_id: args.repo_id, counts: { entries: result.entries.length }, truncated: result.truncated });
   return createSuccessEnvelope(result, `Returned ${result.entries.length} tree entries.`);
 });
 
 export const searchHandler: ToolHandler = async (input, context) => safeTool<SearchOptions & RepoInput>("repo_search", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new SearchService(new PathSandbox(repo.root)).search(args);
+  const result = await new SearchService(new PathSandbox(repo.root), context.registry.limits).search(args);
   audit({ tool: "repo_search", repo_id: args.repo_id, counts: { results: result.returned_count }, truncated: result.truncated });
   return createSuccessEnvelope(result, `Returned ${result.returned_count} search results.`);
 });
 
 export const fetchFileHandler: ToolHandler = async (input, context) => safeTool<FetchFileOptions & RepoInput>("repo_fetch_file", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new FileReader(new PathSandbox(repo.root)).read(args);
+  const result = await new FileReader(new PathSandbox(repo.root), context.registry.limits.max_bytes_per_file).read(args);
   audit({ tool: "repo_fetch_file", repo_id: args.repo_id, paths: [result.path], counts: { bytes: result.size_bytes }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Read ${result.path}.`, { warnings: result.warnings });
 });
@@ -112,14 +112,17 @@ export const readManyHandler: ToolHandler = async (input, context) => safeTool<R
 
 export const contextMapHandler: ToolHandler = async (input, context) => safeTool<ContextMapInput>("repo_context_map", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new ContextMapService(new PathSandbox(repo.root)).map({ goal: args.goal, focus_paths: args.focus_paths, max_files: args.max_files });
+  const result = await new ContextMapService(new PathSandbox(repo.root), {
+    maxTreeEntries: context.registry.limits.max_tree_entries,
+    maxDepth: context.registry.limits.max_depth
+  }).map({ goal: args.goal, focus_paths: args.focus_paths, max_files: args.max_files });
   audit({ tool: "repo_context_map", repo_id: args.repo_id, paths: args.focus_paths, counts: { edges: result.import_edges.length, tests: result.affected_tests.length }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Returned context map with ${result.import_edges.length} import edges.`);
 });
 
 export const symbolContextHandler: ToolHandler = async (input, context) => safeTool<SymbolContextInput>("repo_symbol_context", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const native = await new SymbolContextService(repo.root, new PathSandbox(repo.root)).analyze(args);
+  const native = await new SymbolContextService(repo.root, new PathSandbox(repo.root), context.registry.limits).analyze(args);
   const provider = context.codeIntelligence
     ? await context.codeIntelligence.enrich(repo, args)
     : { name: "native" as const, status: "native_only" as const, index_available: false, warnings: [] };
@@ -134,8 +137,8 @@ export const shipReviewHandler: ToolHandler = async (input, context) => safeTool
   const sandbox = new PathSandbox(repo.root);
   const result = await new ShipReviewService({
     gitReview: new GitReviewService(repo.root, new OperationsPolicy(repo.operations)),
-    semanticReview: new SemanticReviewService(repo.root, sandbox),
-    failureDiagnose: new FailureDiagnoseService(repo.root, sandbox, new OperationsPolicy(repo.operations))
+    semanticReview: new SemanticReviewService(repo.root, sandbox, context.registry.limits),
+    failureDiagnose: new FailureDiagnoseService(repo.root, sandbox, new OperationsPolicy(repo.operations), context.registry.limits)
   }).review(toolArgs);
   audit({ tool: "repo_ship_review", repo_id: toolArgs.repo_id, paths: result.semantic_review.reviewed_paths, counts: { changed: result.git_review.changed_paths.length, findings: result.semantic_review.findings.length, diagnostics: result.failure_diagnosis?.diagnostics.length ?? 0 }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Ship review is ${result.ship_readiness.status} with ${result.ship_readiness.reasons.length} readiness reasons.`);
@@ -182,14 +185,17 @@ export const writeRecoverHandler: ToolHandler = async (input, context) => safeTo
 
 export const projectBriefHandler: ToolHandler = async (input, context) => safeTool<ProjectBriefInput>("repo_project_brief", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new ProjectBriefService(repo, new PathSandbox(repo.root)).brief(args);
+  const result = await new ProjectBriefService(repo, new PathSandbox(repo.root), context.registry.limits).brief(args);
   audit({ tool: "repo_project_brief", repo_id: args.repo_id, counts: { docs: result.key_docs.length, scripts: result.scripts.length, product_grounded: result.product_brief.status === "configured" ? 1 : 0 }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Returned ${result.product_brief.status} product brief and technical project signals for ${repo.display_name}.`);
 });
 
 export const changePlanHandler: ToolHandler = async (input, context) => safeTool<ChangePlanInput>("repo_change_plan", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new ChangePlanService(new PathSandbox(repo.root)).plan({ goal: args.goal, include_globs: args.include_globs, max_files_to_inspect: args.max_files_to_inspect, planning_depth: args.planning_depth });
+  const result = await new ChangePlanService(new PathSandbox(repo.root), {
+    maxTreeEntries: context.registry.limits.max_tree_entries,
+    maxDepth: context.registry.limits.max_depth
+  }).plan({ goal: args.goal, include_globs: args.include_globs, max_files_to_inspect: args.max_files_to_inspect, planning_depth: args.planning_depth });
   audit({ tool: "repo_change_plan", repo_id: args.repo_id, counts: { relevant_files: result.relevant_files.length, steps: result.proposed_steps.length }, warnings: result.warnings });
   return createSuccessEnvelope(result, `Returned change plan with ${result.proposed_steps.length} steps.`);
 });

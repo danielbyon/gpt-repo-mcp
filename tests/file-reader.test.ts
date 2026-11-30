@@ -125,4 +125,14 @@ describe("FileReader", () => {
       code: "SIZE_LIMIT_EXCEEDED"
     });
   });
+
+  test("clamps the requested byte allowance to the active repository limit", async () => {
+    const fixture = await createRepoFixture();
+    await writeFile(join(fixture.root, "limit.txt"), "1234567");
+    const reader = new FileReader(new PathSandbox(fixture.root), 6);
+
+    await expect(reader.read({ path: "limit.txt", max_bytes: 8 })).rejects.toMatchObject({
+      code: "SIZE_LIMIT_EXCEEDED"
+    });
+  });
 });

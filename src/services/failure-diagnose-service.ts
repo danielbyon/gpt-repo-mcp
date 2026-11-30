@@ -5,6 +5,7 @@ import { FailureEvidenceLoader } from "./failure-evidence-loader.js";
 import { OperationsPolicy } from "./operations-policy.js";
 import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
 import { SymbolContextService } from "./symbol-context-service.js";
+import { DEFAULT_REPO_TREE_LIMITS, type RepoTreeLimits } from "./repo-tree-service.js";
 
 const DEFAULT_MAX_DIAGNOSTICS = 100;
 const DEFAULT_MAX_CANDIDATES = 20;
@@ -24,7 +25,8 @@ export class FailureDiagnoseService {
   constructor(
     private readonly root: string,
     private readonly sandbox: PathSandbox,
-    private readonly operationsPolicy: OperationsPolicy
+    private readonly operationsPolicy: OperationsPolicy,
+    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
   ) {}
 
   async diagnose(input: FailureDiagnoseInput): Promise<FailureDiagnoseResult> {
@@ -39,7 +41,7 @@ export class FailureDiagnoseService {
     const diagnosticPaths = [...new Set(diagnostics.map((diagnostic) => diagnostic.path).filter((path): path is string => Boolean(path)))].sort();
     const symbolPaths = diagnosticPaths.filter((path) => SYMBOL_SOURCE_PATH.test(path)).slice(0, 20);
     const symbolContext = symbolPaths.length > 0
-      ? await new SymbolContextService(this.root, this.sandbox).analyze({ repo_id: input.repo_id, paths: symbolPaths, direction: "both", depth: 1, max_files: 200, max_symbols: 200, max_relations: 500 })
+      ? await new SymbolContextService(this.root, this.sandbox, this.treeLimits).analyze({ repo_id: input.repo_id, paths: symbolPaths, direction: "both", depth: 1, max_files: 200, max_symbols: 200, max_relations: 500 })
       : undefined;
     const states = new Map<string, CandidateState>();
 

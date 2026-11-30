@@ -272,15 +272,26 @@ describe("ProjectBriefService", () => {
     expect(result.likely_entrypoints).toContain("src/server.ts");
     expect(result.key_docs.every(({ path }) => !path.startsWith(".chatgpt/"))).toBe(true);
   });
+
+  test("uses captured depth for the project tree and nested context map", async () => {
+    const fixture = await createRepoFixture();
+    await mkdir(join(fixture.root, "aaa", "nested"), { recursive: true });
+    await writeFile(join(fixture.root, "aaa", "nested", "marker.py"), "print('python')\n");
+
+    const result = await projectBrief(fixture.root, {}, { max_tree_entries: 20, max_depth: 2 });
+
+    expect(result.languages).not.toContain("Python");
+  });
 });
 
 async function projectBrief(
   root: string,
-  options: { include?: Array<"package" | "readme" | "architecture" | "scripts" | "recent_git" | "todos"> } = {}
+  options: { include?: Array<"package" | "readme" | "architecture" | "scripts" | "recent_git" | "todos"> } = {},
+  treeLimits?: { max_tree_entries: number; max_depth: number }
 ) {
   return new ProjectBriefService({
     repo_id: "fixture",
     display_name: "Fixture",
     root
-  }, new PathSandbox(root)).brief(options);
+  }, new PathSandbox(root), treeLimits).brief(options);
 }

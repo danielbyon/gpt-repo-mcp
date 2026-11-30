@@ -26,15 +26,29 @@ type ParsedCursor =
   | { kind: "path"; afterPath: string }
   | { kind: "legacy"; remaining: number };
 
+/** Holds the tree bounds captured for one admitted request. */
+export type RepoTreeLimits = Readonly<{
+  max_tree_entries: number;
+  max_depth: number;
+}>;
+
+export const DEFAULT_REPO_TREE_LIMITS: RepoTreeLimits = Object.freeze({
+  max_tree_entries: DEFAULT_LIMITS.max_tree_entries,
+  max_depth: DEFAULT_LIMITS.max_depth
+});
+
 export class RepoTreeService {
   private readonly ignoreEngine = new IgnoreEngine();
 
-  constructor(private readonly sandbox: PathSandbox) {}
+  constructor(
+    private readonly sandbox: PathSandbox,
+    private readonly limits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
+  ) {}
 
   async tree(options: TreeOptions) {
     const start = validateRepoPath(options.path ?? ".");
-    const maxDepth = Math.min(options.max_depth ?? DEFAULT_LIMITS.max_depth, DEFAULT_LIMITS.max_depth);
-    const pageSize = Math.max(1, Math.min(options.page_size ?? DEFAULT_LIMITS.max_tree_entries, DEFAULT_LIMITS.max_tree_entries));
+    const maxDepth = Math.min(options.max_depth ?? this.limits.max_depth, this.limits.max_depth);
+    const pageSize = Math.max(1, Math.min(options.page_size ?? this.limits.max_tree_entries, this.limits.max_tree_entries));
     const cursor = parseCursor(options.cursor);
     const includeFiles = options.include_files ?? true;
     const respectDefaultExcludes = options.respect_default_excludes ?? true;

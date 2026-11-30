@@ -529,6 +529,187 @@ test("production CLI recovers a lost reload response and reports restart-only st
   }
 }, 30_000);
 
+test("keeps tree, file, and batch limits bound to the admitted configuration revision", async () => {
+  const oldLimits = {
+    max_files: 2,
+    max_bytes_per_file: 4,
+    max_total_bytes: 5,
+    max_tree_entries: 2,
+    max_depth: 1
+  };
+  const newLimits = {
+    max_files: 51,
+    max_bytes_per_file: 128_001,
+    max_total_bytes: 750_001,
+    max_tree_entries: 2_001,
+    max_depth: 9
+  };
+  const fixture = await createFixture({ limits: oldLimits });
+  const heldKeys = ["repo_tree", "repo_fetch_file", "repo_read_many:explicit", "repo_read_many:glob"];
+  const admissions = Object.fromEntries(heldKeys.map((key) => [key, deferred<EffectiveHotRevision>()])) as Record<
+    string,
+    ReturnType<typeof deferred<EffectiveHotRevision>>
+  >;
+  const releases = Object.fromEntries(heldKeys.map((key) => [key, deferred<void>()])) as Record<
+    string,
+    ReturnType<typeof deferred<void>>
+  >;
+  const held = new Set<string>();
+  const httpApp = createMcpHttpApp({
+    revisionStore: fixture.store,
+    maxSessions: 8,
+    sessionIdleTtlMs: 60_000,
+    afterAdmission: async (revision, request) => {
+      const body = request.body as {
+        method?: string;
+        params?: { name?: string; arguments?: { include_globs?: string[] } };
+      };
+      if (body.method !== "tools/call") return;
+      const name = body.params?.name;
+      const key = name === "repo_read_many"
+        ? `${name}:${body.params?.arguments?.include_globs ? "glob" : "explicit"}`
+        : name;
+      if (!key || !heldKeys.includes(key) || held.has(key)) return;
+      held.add(key);
+      admissions[key].resolve(revision);
+      await releases[key].promise;
+    }
+  });
+  const server = createServer(httpApp.app);
+  let client: Client | undefined;
+  const deepDirectories = ["deep-limit", ...Array.from({ length: 7 }, (_, index) => `level-${index + 1}`)];
+  const deepFilePath = [...deepDirectories, "large.txt"].join("/");
+  const tooDeepFilePath = [...deepDirectories, "level-8", "too-deep.txt"].join("/");
+  const batchPaths = Array.from({ length: 51 }, (_, index) => `batch-${String(index).padStart(2, "0")}.txt`);
+  const totalPaths = [
+    ...Array.from({ length: 6 }, (_, index) => `byte-budget/part-${index}.txt`),
+    "byte-budget/final-byte.txt"
+  ];
+
+  try {
+    await mkdir(join(fixture.oldRoot, ...deepDirectories), { recursive: true });
+    await mkdir(join(fixture.oldRoot, ...deepDirectories, "level-8"), { recursive: true });
+    await mkdir(join(fixture.oldRoot, "byte-budget"), { recursive: true });
+    await mkdir(join(fixture.oldRoot, "zz-many"), { recursive: true });
+    await Promise.all([
+      writeFile(join(fixture.oldRoot, deepFilePath), Buffer.alloc(128_001, 0x61)),
+      writeFile(join(fixture.oldRoot, [...deepDirectories, "too-large.txt"].join("/")), Buffer.alloc(128_002, 0x62)),
+      writeFile(join(fixture.oldRoot, tooDeepFilePath), "too deep"),
+      ...batchPaths.map((path) => writeFile(join(fixture.oldRoot, path), "abc")),
+      ...Array.from({ length: 6 }, (_, index) => writeFile(
+        join(fixture.oldRoot, totalPaths[index]),
+        Buffer.alloc(125_000, 0x63)
+      )),
+      writeFile(join(fixture.oldRoot, totalPaths[6]), "x")
+    ]);
+    for (let start = 0; start < 2_002; start += 100) {
+      await Promise.all(Array.from({ length: Math.min(100, 2_002 - start) }, (_, offset) => {
+        const index = start + offset;
+        return writeFile(join(fixture.oldRoot, "zz-many", `entry-${String(index).padStart(4, "0")}.txt`), "entry");
+      }));
+    }
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    client = new Client({ name: "effective-limit-activation-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+
+    const oldTreePromise = callRawTool(client, "repo_tree", {
+      repo_id: "fixture", include_files: true, max_depth: 10, page_size: 2_002
+    });
+    const oldFilePromise = callRawTool(client, "repo_fetch_file", {
+      repo_id: "fixture", path: deepFilePath, max_bytes: 200_000
+    });
+    const oldBatchPromise = callRawTool(client, "repo_read_many", {
+      repo_id: "fixture", paths: batchPaths, max_files: 52, max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
+    });
+    const oldGlobPromise = callRawTool(client, "repo_read_many", {
+      repo_id: "fixture", include_globs: ["deep-limit/**/*.txt"], max_files: 52,
+      max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
+    });
+
+    const admittedRevisions = await Promise.all(heldKeys.map((key) => admissions[key].promise));
+    const initialRevision = fixture.store.capture();
+    expect(admittedRevisions).toEqual(heldKeys.map(() => initialRevision));
+
+    await fixture.writeCandidate([repository("fixture", fixture.oldRoot, true)], undefined, newLimits);
+    await httpApp.reloadConfiguration();
+
+    const newTree = await callRawTool(client, "repo_tree", {
+      repo_id: "fixture", include_files: true, max_depth: 10, page_size: 2_002
+    });
+    const newFile = await callRawTool(client, "repo_fetch_file", {
+      repo_id: "fixture", path: deepFilePath, max_bytes: 200_000
+    });
+    const newBatch = await callRawTool(client, "repo_read_many", {
+      repo_id: "fixture", paths: batchPaths, max_files: 52, max_bytes_per_file: 200_000,
+      max_total_bytes: 1_000_000
+    });
+    const newTotalBatch = await callRawTool(client, "repo_read_many", {
+      repo_id: "fixture", paths: totalPaths, max_files: totalPaths.length,
+      max_bytes_per_file: 128_001, max_total_bytes: 1_000_000
+    });
+    const newGlobBatch = await callRawTool(client, "repo_read_many", {
+      repo_id: "fixture", include_globs: ["deep-limit/**/*.txt"], max_files: 52,
+      max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
+    });
+
+    for (const key of heldKeys) releases[key].resolve();
+
+    const treeData = newTree.structuredContent as { entries: Array<{ path: string }>; truncated: boolean };
+    expect(treeData.entries).toHaveLength(newLimits.max_tree_entries);
+    expect(treeData.truncated).toBe(true);
+    expect(treeData.entries.some((entry) => entry.path === deepFilePath)).toBe(true);
+    expect(treeData.entries.some((entry) => entry.path === tooDeepFilePath)).toBe(false);
+    expect((newFile.structuredContent as { size_bytes: number }).size_bytes).toBe(128_001);
+
+    const oldTree = await oldTreePromise;
+    const oldFile = await oldFilePromise;
+    const oldBatch = await oldBatchPromise;
+    const oldGlobBatch = await oldGlobPromise;
+    const oldTreeData = oldTree.structuredContent as { entries: Array<{ path: string }>; truncated: boolean };
+    const oldBatchData = oldBatch.structuredContent as {
+      files: Array<{ path: string }>;
+      skipped: Array<{ path: string; reason: string }>;
+      next_cursor?: string;
+    };
+    const oldGlobData = oldGlobBatch.structuredContent as { files: Array<{ path: string }>; matched_count: number };
+
+    expect(oldTreeData.entries).toHaveLength(oldLimits.max_tree_entries);
+    expect(oldTreeData.truncated).toBe(true);
+    expect(JSON.stringify(oldFile)).toContain("SIZE_LIMIT_EXCEEDED");
+    expect(oldBatchData.files.map((file) => file.path)).toEqual([batchPaths[0]]);
+    expect(oldBatchData.skipped).toEqual([{ path: batchPaths[1], reason: "MAX_TOTAL_BYTES_EXCEEDED" }]);
+    expect(oldBatchData.next_cursor).toBe("2");
+    expect(oldGlobData.files).toEqual([]);
+    expect(oldGlobData.matched_count).toBe(0);
+
+    const newBatchData = newBatch.structuredContent as { files: Array<{ path: string }>; truncated: boolean };
+    expect(newBatchData.files).toHaveLength(newLimits.max_files);
+    expect(newBatchData.truncated).toBe(false);
+    const newTotalData = newTotalBatch.structuredContent as { files: Array<{ size_bytes: number }> };
+    expect(newTotalData.files.reduce((total, file) => total + file.size_bytes, 0)).toBe(newLimits.max_total_bytes);
+    const newGlobData = newGlobBatch.structuredContent as {
+      files: Array<{ path: string; size_bytes: number }>;
+      skipped: Array<{ path: string; reason: string }>;
+    };
+    expect(newGlobData.files.map(({ path, size_bytes }) => ({ path, size_bytes }))).toEqual([
+      { path: deepFilePath, size_bytes: 128_001 }
+    ]);
+    expect(newGlobData.skipped).toContainEqual({
+      path: [...deepDirectories, "too-large.txt"].join("/"),
+      reason: "SIZE_LIMIT_EXCEEDED"
+    });
+  } finally {
+    for (const release of Object.values(releases)) release.resolve();
+    await client?.close().catch(() => undefined);
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await httpApp.dispose();
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test("a running MCP server without administrative IPC keeps its loaded generation after CLI registration", async () => {
   const fixture = await createFixture();
   const ipcDirectory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "gpt-admin-disabled-"));
@@ -730,6 +911,7 @@ function runBuiltCli(args: string[], env: NodeJS.ProcessEnv): Promise<{
 async function createFixture(options: {
   codeIntelligence?: ReturnType<typeof codeIntelligenceSettings>;
   codeIntelligenceService?: CodeIntelligenceService;
+  limits?: TestRuntimeLimits;
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "mcp-config-activation-"));
   const oldRoot = join(directory, "old-root");
@@ -744,7 +926,8 @@ async function createFixture(options: {
     await writeFile(join(oldRoot, ".chatgpt", "runs", "past", "prompt.md"), "historical delegation artifact");
     await writeFile(configPath, serializeCandidate(
       [repository("fixture", oldRoot, true)],
-      options.codeIntelligence
+      options.codeIntelligence,
+      options.limits
     ));
     const initial = await prepareConfigurationCandidate(await readFile(configPath), configPath);
     const store = new ConfigurationRevisionStore({
@@ -761,9 +944,10 @@ async function createFixture(options: {
       store,
       async writeCandidate(
         repos: ReturnType<typeof repository>[],
-        codeIntelligence?: ReturnType<typeof codeIntelligenceSettings>
+        codeIntelligence?: ReturnType<typeof codeIntelligenceSettings>,
+        limits?: TestRuntimeLimits
       ) {
-        await writeFile(configPath, serializeCandidate(repos, codeIntelligence));
+        await writeFile(configPath, serializeCandidate(repos, codeIntelligence, limits));
       }
     };
   } catch (error) {
@@ -787,17 +971,26 @@ function repository(repoId: string, root: string, writesEnabled: boolean, cleanu
   };
 }
 
+type TestRuntimeLimits = Partial<{
+  max_files: number;
+  max_bytes_per_file: number;
+  max_total_bytes: number;
+  max_tree_entries: number;
+  max_depth: number;
+}>;
+
 function codeIntelligenceSettings(overrides: Partial<ReturnType<typeof baseCodeIntelligenceSettings>> = {}) {
   return { ...baseCodeIntelligenceSettings(), ...overrides };
 }
 
 function serializeCandidate(
   repos: ReturnType<typeof repository>[],
-  codeIntelligence?: ReturnType<typeof codeIntelligenceSettings>
+  codeIntelligence?: ReturnType<typeof codeIntelligenceSettings>,
+  limits: TestRuntimeLimits = {}
 ): Buffer {
   return Buffer.from(JSON.stringify({
     repos,
-    limits: {},
+    limits,
     ...(codeIntelligence ? { code_intelligence: codeIntelligence } : {})
   }));
 }

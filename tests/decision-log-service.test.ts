@@ -78,4 +78,19 @@ describe("DecisionLogService", () => {
     expect(result.decisions.map((decision) => decision.evidence[0]?.path)).not.toContain("docs/secrets/decision.md");
     expect(result.warnings).toContain("FILE_TRUNCATED:docs/DECISIONS.md");
   });
+
+  test("uses the captured depth limit for decision sources", async () => {
+    const fixture = await createRepoFixture();
+    const nested = join(fixture.root, "docs", "level-one", "level-two");
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(nested, "DECISIONS.md"), "Decision: keep this outside the configured scan depth.\n");
+
+    const result = await new DecisionLogService(new PathSandbox(fixture.root), {
+      max_tree_entries: 20,
+      max_depth: 2
+    }).decisionLog({ include_sources: ["docs"] });
+
+    expect(result.decisions).toEqual([]);
+    expect(result.warnings).not.toContain("TREE_TRUNCATED");
+  });
 });

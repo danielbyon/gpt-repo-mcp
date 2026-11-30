@@ -12,7 +12,7 @@ import type { PathSandbox } from "./path-sandbox.js";
 import { ProductContractService } from "./product-contract-service.js";
 import { DelegationDriftService } from "./delegation-drift-service.js";
 import { projectProductBrief } from "./project-product-brief.js";
-import { RepoTreeService } from "./repo-tree-service.js";
+import { DEFAULT_REPO_TREE_LIMITS, RepoTreeService, type RepoTreeLimits } from "./repo-tree-service.js";
 import type { RepoConfig } from "./root-registry.js";
 
 const DEFAULT_INCLUDE: ProjectBriefInclude[] = ["package", "readme", "architecture", "scripts", "recent_git", "todos"];
@@ -64,7 +64,11 @@ type PackageJson = {
 export class ProjectBriefService {
   private readonly ignoreEngine = new IgnoreEngine();
 
-  constructor(private readonly repo: RepoConfig, private readonly sandbox: PathSandbox) {}
+  constructor(
+    private readonly repo: RepoConfig,
+    private readonly sandbox: PathSandbox,
+    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
+  ) {}
 
   async brief(options: ProjectBriefOptions = {}) {
     const include = new Set(options.include ?? DEFAULT_INCLUDE);
@@ -76,10 +80,10 @@ export class ProjectBriefService {
       ? ProjectProductBriefSchema.parse({ ...baseProductBrief, delegation_checkpoint: delegationDrift.checkpoint })
       : baseProductBrief;
     if (delegationDrift.checkpoint.status === "due") warnings.push("DELEGATION_PRODUCT_CHECKPOINT_DUE");
-    const tree = await new RepoTreeService(this.sandbox).tree({
+    const tree = await new RepoTreeService(this.sandbox, this.treeLimits).tree({
       include_files: true,
-      max_depth: 4,
-      page_size: MAX_TREE_ENTRIES,
+      max_depth: Math.min(4, this.treeLimits.max_depth),
+      page_size: Math.min(MAX_TREE_ENTRIES, this.treeLimits.max_tree_entries),
       respect_default_excludes: true,
       exclude_prefixes: [".chatgpt"]
     });
@@ -101,7 +105,10 @@ export class ProjectBriefService {
       : [];
     const recentGitWarnings = include.has("recent_git") ? await this.collectRecentGitWarnings(warnings) : [];
     const likelyEntrypoints = detectEntrypoints(filePaths, packageJson);
-    const contextMap = await new ContextMapService(this.sandbox).map({
+    const contextMap = await new ContextMapService(this.sandbox, {
+      maxTreeEntries: this.treeLimits.max_tree_entries,
+      maxDepth: this.treeLimits.max_depth
+    }).map({
       focus_paths: likelyEntrypoints.filter((path) => path !== "package.json"),
       max_files: 40
     });

@@ -20,7 +20,10 @@ export class FileReader {
   private readonly classifier = new FileClassifier(this.ignoreEngine);
   private readonly secretScanner = new SecretScanner();
 
-  constructor(private readonly sandbox: PathSandbox) {}
+  constructor(
+    private readonly sandbox: PathSandbox,
+    private readonly maxBytesPerFile: number = DEFAULT_LIMITS.max_bytes_per_file
+  ) {}
 
   async read(options: FetchFileOptions) {
     const resolved = await this.sandbox.resolve(options.path);
@@ -42,7 +45,7 @@ export class FileReader {
       throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret candidate blocked: ${resolved.repoPath}`);
     }
 
-    const maxBytes = Math.min(options.max_bytes ?? DEFAULT_LIMITS.max_bytes_per_file, DEFAULT_LIMITS.max_bytes_per_file);
+    const maxBytes = Math.min(options.max_bytes ?? this.maxBytesPerFile, this.maxBytesPerFile);
     const { buffer: content, truncated } = await readFilePrefix(resolved.absolutePath, maxBytes);
     if (truncated) {
       throw new RepoReaderError("SIZE_LIMIT_EXCEEDED", `File exceeds max_bytes: ${resolved.repoPath}`);

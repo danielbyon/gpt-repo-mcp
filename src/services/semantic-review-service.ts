@@ -4,13 +4,18 @@ import { GitService } from "./git-service.js";
 import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
 import { detectSemanticRisks, type ReviewDiffFile } from "./semantic-risk-detectors.js";
 import { SymbolContextService } from "./symbol-context-service.js";
+import { DEFAULT_REPO_TREE_LIMITS, type RepoTreeLimits } from "./repo-tree-service.js";
 
 const ALL_CATEGORIES: SemanticRiskCategory[] = ["public_contract", "api_schema", "migration", "authorization", "configuration", "async_error", "test_gap"];
 const DEFAULT_MAX_FINDINGS = 30;
 const SOURCE_PATH = /\.[cm]?[jt]sx?$/i;
 
 export class SemanticReviewService {
-  constructor(private readonly root: string, private readonly sandbox: PathSandbox) {}
+  constructor(
+    private readonly root: string,
+    private readonly sandbox: PathSandbox,
+    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
+  ) {}
 
   async review(input: SemanticReviewInput): Promise<SemanticReviewResult> {
     const scopedPaths = input.paths ? [...new Set(input.paths.map(validateRepoPath))].sort() : undefined;
@@ -27,7 +32,7 @@ export class SemanticReviewService {
     const reviewedPaths = [...new Set(files.map((file) => file.path))].sort();
     const symbolPaths = reviewedPaths.filter((path) => SOURCE_PATH.test(path));
     const symbolContext = symbolPaths.length > 0
-      ? await new SymbolContextService(this.root, this.sandbox).analyze({
+      ? await new SymbolContextService(this.root, this.sandbox, this.treeLimits).analyze({
         repo_id: input.repo_id,
         paths: symbolPaths,
         direction: "both",

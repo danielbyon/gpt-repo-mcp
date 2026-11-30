@@ -52,6 +52,85 @@ describe("SymbolContextService", () => {
     expect(cacheText).not.toContain(root);
   });
 
+  test("rebuilds the symbol cache when captured tree bounds change", async () => {
+    const root = await fixture();
+    const sandbox = new PathSandbox(root);
+    const narrowLimits = { max_tree_entries: 2, max_depth: 2 };
+    const expandedLimits = { max_tree_entries: 2_001, max_depth: 9 };
+    const narrowService = new SymbolContextService(root, sandbox, narrowLimits);
+    const expandedService = new SymbolContextService(root, sandbox, expandedLimits);
+
+    const first = await narrowService.analyze({ repo_id: "fixture", symbols: ["run"] });
+    const cached = await narrowService.analyze({ repo_id: "fixture", symbols: ["run"] });
+    const cacheDocument = JSON.parse(await readFile(join(root, first.cache.path), "utf8")) as {
+      schema_version: number;
+      max_tree_entries: number;
+      max_depth: number;
+    };
+    const expanded = await expandedService.analyze({ repo_id: "fixture", symbols: ["run"] });
+    const narrowedAgain = await narrowService.analyze({ repo_id: "fixture", symbols: ["run"] });
+
+    expect(first.cache.hit).toBe(false);
+    expect(cached.cache.hit).toBe(true);
+    expect(cacheDocument).toMatchObject({ schema_version: 2, ...narrowLimits });
+    expect(expanded.cache.hit).toBe(false);
+    expect(expanded.warnings).toContain("SYMBOL_CACHE_PARAMETERS_CHANGED");
+    expect(expanded.scanned_file_count).toBeGreaterThan(first.scanned_file_count);
+    expect(narrowedAgain.cache.hit).toBe(false);
+    expect(narrowedAgain.warnings).toContain("SYMBOL_CACHE_PARAMETERS_CHANGED");
+    expect(narrowedAgain.scanned_file_count).toBe(first.scanned_file_count);
+  });
+
+  test("rebuilds version-one symbol caches without applying their default bounds", async () => {
+    const root = await fixture();
+    const service = new SymbolContextService(root, new PathSandbox(root), {
+      max_tree_entries: 2,
+      max_depth: 2
+    });
+    const first = await service.analyze({ repo_id: "fixture", symbols: ["run"] });
+    const cachePath = join(root, first.cache.path);
+    const legacy = JSON.parse(await readFile(cachePath, "utf8")) as Record<string, unknown>;
+    legacy.schema_version = 1;
+    delete legacy.max_tree_entries;
+    delete legacy.max_depth;
+    await writeFile(cachePath, JSON.stringify(legacy));
+
+    const rebuilt = await service.analyze({ repo_id: "fixture", symbols: ["run"] });
+
+    expect(rebuilt.cache.hit).toBe(false);
+    expect(rebuilt.warnings).toContain("SYMBOL_CACHE_INVALID_REBUILT");
+    expect(JSON.parse(await readFile(cachePath, "utf8"))).toMatchObject({
+      schema_version: 2,
+      max_tree_entries: 2,
+      max_depth: 2
+    });
+  });
+
+  test("keeps concurrent symbol builds bound to their own tree limits", async () => {
+    const root = await fixture();
+    const sandbox = new PathSandbox(root);
+    const narrow = new SymbolIndexService(root, sandbox, {
+      treeLimits: { max_tree_entries: 2, max_depth: 2 }
+    });
+    const expanded = new SymbolIndexService(root, sandbox, {
+      treeLimits: { max_tree_entries: 2_001, max_depth: 9 }
+    });
+
+    const [narrowResult, expandedResult] = await Promise.all([narrow.load(200), expanded.load(200)]);
+    const checkedNarrow = await narrow.load(200);
+    const checkedExpanded = await expanded.load(200);
+
+    expect(narrowResult.index.max_tree_entries).toBe(2);
+    expect(narrowResult.index.max_depth).toBe(2);
+    expect(expandedResult.index.max_tree_entries).toBe(2_001);
+    expect(expandedResult.index.max_depth).toBe(9);
+    expect(expandedResult.index.scanned_file_count).toBeGreaterThan(narrowResult.index.scanned_file_count);
+    expect(checkedNarrow.index.max_tree_entries).toBe(2);
+    expect(checkedNarrow.index.max_depth).toBe(2);
+    expect(checkedExpanded.index.max_tree_entries).toBe(2_001);
+    expect(checkedExpanded.index.max_depth).toBe(9);
+  });
+
   test("reports truncation and no matches without guessing", async () => {
     const root = await fixture();
     const result = await new SymbolContextService(root, new PathSandbox(root)).analyze({
