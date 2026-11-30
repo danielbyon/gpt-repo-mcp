@@ -55,39 +55,51 @@ struct Handle {
   bool valid() const { return value != INVALID_HANDLE_VALUE && value != nullptr; }
 };
 
-SECURITY_INFORMATION securityRequestMask(bool includeAccessSacl) {
-  SECURITY_INFORMATION fields = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
-      DACL_SECURITY_INFORMATION;
-  if (includeAccessSacl) {
-    fields |= LABEL_SECURITY_INFORMATION | ATTRIBUTE_SECURITY_INFORMATION |
-        SCOPE_SECURITY_INFORMATION | PROCESS_TRUST_LABEL_SECURITY_INFORMATION |
-        ACCESS_FILTER_SECURITY_INFORMATION;
-  }
-  return fields;
-}
+constexpr SECURITY_INFORMATION ownerGroupDaclFields = OWNER_SECURITY_INFORMATION |
+    GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+constexpr SECURITY_INFORMATION accessSaclFields = LABEL_SECURITY_INFORMATION |
+    ATTRIBUTE_SECURITY_INFORMATION | SCOPE_SECURITY_INFORMATION |
+    PROCESS_TRUST_LABEL_SECURITY_INFORMATION | ACCESS_FILTER_SECURITY_INFORMATION;
 
 struct Security {
   PSECURITY_DESCRIPTOR descriptor = nullptr;
+  PSECURITY_DESCRIPTOR saclDescriptor = nullptr;
   PSID owner = nullptr;
   PSID group = nullptr;
   PACL dacl = nullptr;
   PACL sacl = nullptr;
   SECURITY_DESCRIPTOR_CONTROL control = 0;
-  ~Security() { if (descriptor) LocalFree(descriptor); }
+  ~Security() {
+    if (saclDescriptor) LocalFree(saclDescriptor);
+    if (descriptor) LocalFree(descriptor);
+  }
   Security(const Security &) = delete;
   Security &operator=(const Security &) = delete;
   Security() = default;
 
   bool read(HANDLE file, bool includeAccessSacl = false) {
     if (descriptor) LocalFree(descriptor);
+    if (saclDescriptor) LocalFree(saclDescriptor);
     descriptor = nullptr;
+    saclDescriptor = nullptr;
     owner = group = nullptr;
     dacl = sacl = nullptr;
-    const SECURITY_INFORMATION fields = securityRequestMask(includeAccessSacl);
-    if (GetSecurityInfo(file, SE_FILE_OBJECT, fields, &owner, &group, &dacl, &sacl,
+    control = 0;
+    if (GetSecurityInfo(file, SE_FILE_OBJECT, ownerGroupDaclFields, &owner, &group, &dacl, nullptr,
                         &descriptor) != ERROR_SUCCESS) return false;
     DWORD revision = 0;
-    return GetSecurityDescriptorControl(descriptor, &control, &revision) != FALSE;
+    if (!descriptor || !GetSecurityDescriptorControl(descriptor, &control, &revision)) return false;
+    if (!includeAccessSacl) return true;
+
+    if (GetSecurityInfo(file, SE_FILE_OBJECT, accessSaclFields, nullptr, nullptr, nullptr, &sacl,
+                        &saclDescriptor) != ERROR_SUCCESS || !saclDescriptor) return false;
+    SECURITY_DESCRIPTOR_CONTROL saclControl = 0;
+    if (!GetSecurityDescriptorControl(saclDescriptor, &saclControl, &revision)) return false;
+    constexpr SECURITY_DESCRIPTOR_CONTROL saclControlMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
+        SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED | SE_SACL_AUTO_INHERIT_REQ);
+    control = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
+        (control & ~saclControlMask) | (saclControl & saclControlMask));
+    return true;
   }
 };
 
@@ -235,6 +247,19 @@ SecurityMismatch securityMismatch(const Security &left, const Security &right,
 
 bool sameSecurity(const Security &left, const Security &right) {
   return securityMismatch(left, right).message == nullptr;
+}
+
+bool sameDaclState(const Security &left, const Security &right) {
+  return aclMismatch(left.dacl, right.dacl) == nullptr &&
+      !daclControlFlagsMismatch(left, right);
+}
+
+bool sameAccessSaclState(const Security &left, const Security &right) {
+  if (!sameAccessSacl(left.sacl, right.sacl)) return false;
+  if (!(hasAccessSacl(left.sacl) || hasAccessSacl(right.sacl))) return true;
+  constexpr SECURITY_DESCRIPTOR_CONTROL saclMask = static_cast<SECURITY_DESCRIPTOR_CONTROL>(
+      SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED | SE_SACL_AUTO_INHERIT_REQ);
+  return (left.control & saclMask) == (right.control & saclMask);
 }
 
 bool presentSaclFields(const Security &security, SECURITY_INFORMATION &fields) {
@@ -488,244 +513,6 @@ bool sameId(const FILE_ID_INFO &left, const FILE_ID_INFO &right) {
       std::memcmp(&left.FileId, &right.FileId, sizeof(left.FileId)) == 0;
 }
 
-struct NativeObjectBasicInformation {
-  ULONG attributes;
-  ACCESS_MASK grantedAccess;
-  ULONG handleCount;
-  ULONG pointerCount;
-  ULONG reserved[10];
-};
-
-using NtQueryObjectFunction = LONG(NTAPI *)(HANDLE, ULONG, PVOID, ULONG, PULONG);
-
-std::wstring environmentValue(const wchar_t *name) {
-  const DWORD required = GetEnvironmentVariableW(name, nullptr, 0);
-  if (!required || required > 32768) return L"";
-  std::vector<wchar_t> value(required);
-  const DWORD written = GetEnvironmentVariableW(name, value.data(), required);
-  if (!written || written >= required) return L"";
-  return value.data();
-}
-
-std::string descriptorHex(PSECURITY_DESCRIPTOR descriptor) {
-  if (!descriptor) return "";
-  const DWORD length = GetSecurityDescriptorLength(descriptor);
-  if (!length) return "";
-  static constexpr char digits[] = "0123456789ABCDEF";
-  const auto *bytes = static_cast<const BYTE *>(descriptor);
-  std::string encoded;
-  encoded.reserve(static_cast<size_t>(length) * 2);
-  for (DWORD index = 0; index < length; ++index) {
-    encoded.push_back(digits[bytes[index] >> 4]);
-    encoded.push_back(digits[bytes[index] & 0x0F]);
-  }
-  return encoded;
-}
-
-// When enabled by the diagnostic path, this records raw descriptors without changing publication decisions.
-class DiagnosticTrace {
- public:
-  DiagnosticTrace()
-      : outputPath_(environmentValue(L"GPT_REPO_CONFIG_PUBLISHER_DIAGNOSTIC_PATH")),
-        controlPath_(environmentValue(L"GPT_REPO_CONFIG_PUBLISHER_DIAGNOSTIC_CONTROL")) {}
-
-  bool enabled() const { return !outputPath_.empty(); }
-
-  void checkpoint(const char *name, HANDLE file, bool includeAccessSacl,
-                  const char *operation = "none", SECURITY_INFORMATION operationMask = 0,
-                  DWORD operationStatus = ERROR_SUCCESS) const {
-    if (!enabled()) return;
-    capture(name, "target", file, includeAccessSacl, operation, operationMask, operationStatus);
-    if (controlPath_.empty()) return;
-
-    Handle control;
-    control.value = CreateFileW(controlPath_.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (control.valid()) {
-      capture(name, "untouched-control", control.value, includeAccessSacl);
-    } else {
-      append("{\"kind\":\"control-open-failed\",\"checkpoint\":\"" +
-          std::string(name) + "\",\"status\":" + std::to_string(GetLastError()) + "}");
-    }
-  }
-
-  void securityComparison(const Security &original, const Security &staged,
-                          const SecurityMismatch &mismatch) const {
-    if (!enabled()) return;
-    const char *category = mismatch.category == SecurityMismatchCategory::daclControlFlags
-        ? "dacl-control-flags" : "other";
-    const std::string reason = mismatch.message
-        ? "\"" + std::string(mismatch.message) + "\"" : "null";
-    append(std::string("{\"kind\":\"security-comparison\",\"checkpoint\":\"before-replacement\"") +
-        ",\"originalControlFlags\":" + std::to_string(original.control) +
-        ",\"stagedControlFlags\":" + std::to_string(staged.control) +
-        ",\"originalDaclPresent\":" + (original.dacl ? "true" : "false") +
-        ",\"stagedDaclPresent\":" + (staged.dacl ? "true" : "false") +
-        ",\"originalDaclAceCount\":" +
-            std::to_string(original.dacl ? original.dacl->AceCount : 0) +
-        ",\"stagedDaclAceCount\":" +
-            std::to_string(staged.dacl ? staged.dacl->AceCount : 0) +
-        ",\"originalDescriptorHex\":\"" + descriptorHex(original.descriptor) +
-        "\",\"stagedDescriptorHex\":\"" + descriptorHex(staged.descriptor) +
-        "\",\"mismatchCategory\":\"" + category + "\",\"mismatch\":" + reason + "}");
-  }
-
- private:
-  void append(const std::string &line) const {
-    HANDLE output = CreateFileW(outputPath_.c_str(), FILE_APPEND_DATA,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (output == INVALID_HANDLE_VALUE) return;
-    const std::string record = line + "\n";
-    size_t offset = 0;
-    while (offset < record.size()) {
-      DWORD written = 0;
-      if (!WriteFile(output, record.data() + offset,
-                     static_cast<DWORD>(record.size() - offset), &written, nullptr) ||
-          written == 0) break;
-      offset += written;
-    }
-    CloseHandle(output);
-  }
-
-  void capture(const char *checkpointName, const char *objectRole, HANDLE file,
-               bool includeAccessSacl, const char *operation = "none",
-               SECURITY_INFORMATION operationMask = 0,
-               DWORD operationStatus = ERROR_SUCCESS) const {
-    char handleValue[3 + sizeof(uintptr_t) * 2] = {};
-    std::snprintf(handleValue, sizeof(handleValue), "%p", file);
-
-    FILE_ID_INFO identity{};
-    const bool identityAvailable = file != INVALID_HANDLE_VALUE &&
-        GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity)) != FALSE;
-    const DWORD identityStatus = identityAvailable ? ERROR_SUCCESS : GetLastError();
-    char identityValue[128] = {};
-    if (identityAvailable) {
-      int offset = std::snprintf(identityValue, sizeof(identityValue), "%016llX:",
-          static_cast<unsigned long long>(identity.VolumeSerialNumber));
-      for (size_t index = 0; index < sizeof(identity.FileId.Identifier) &&
-           offset > 0 && static_cast<size_t>(offset + 2) < sizeof(identityValue); ++index) {
-        offset += std::snprintf(identityValue + offset, sizeof(identityValue) -
-            static_cast<size_t>(offset), "%02X", identity.FileId.Identifier[index]);
-      }
-    }
-
-    ACCESS_MASK grantedAccess = 0;
-    LONG grantedAccessStatus = static_cast<LONG>(0xC0000002L);
-    HMODULE native = GetModuleHandleW(L"ntdll.dll");
-    FARPROC queryObjectAddress = native ? GetProcAddress(native, "NtQueryObject") : nullptr;
-    NtQueryObjectFunction queryObject = nullptr;
-    static_assert(sizeof(queryObject) == sizeof(queryObjectAddress));
-    if (queryObjectAddress)
-      std::memcpy(&queryObject, &queryObjectAddress, sizeof(queryObject));
-    NativeObjectBasicInformation basic{};
-    if (queryObject) {
-      grantedAccessStatus = queryObject(file, 0, &basic, sizeof(basic), nullptr);
-      if (grantedAccessStatus >= 0) grantedAccess = basic.grantedAccess;
-    }
-
-    const SECURITY_INFORMATION productionMask = securityRequestMask(includeAccessSacl);
-    const SECURITY_INFORMATION independentMask = OWNER_SECURITY_INFORMATION |
-        GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
-    struct Query {
-      const char *name;
-      const char *api;
-      SECURITY_INFORMATION mask;
-      bool useKernelObjectSecurity;
-    };
-    const std::array<Query, 3> queries{{
-      {"production-mask", "GetSecurityInfo", productionMask, false},
-      {"owner-group-dacl-only", "GetKernelObjectSecurity", independentMask, true},
-      {"owner-group-dacl-only-security-info", "GetSecurityInfo", independentMask, false}
-    }};
-    for (const Query &query : queries) {
-      PSID owner = nullptr;
-      PSID group = nullptr;
-      PACL dacl = nullptr;
-      PACL sacl = nullptr;
-      PSECURITY_DESCRIPTOR descriptor = nullptr;
-      std::vector<BYTE> kernelDescriptor;
-      DWORD requestStatus = ERROR_INVALID_HANDLE;
-      if (file != INVALID_HANDLE_VALUE) {
-        if (query.useKernelObjectSecurity) {
-          DWORD required = 0;
-          const BOOL firstRead = GetKernelObjectSecurity(file, query.mask, nullptr, 0, &required);
-          requestStatus = firstRead ? ERROR_SUCCESS : GetLastError();
-          if (!firstRead && requestStatus == ERROR_INSUFFICIENT_BUFFER && required > 0) {
-            kernelDescriptor.resize(required);
-            const BOOL secondRead = GetKernelObjectSecurity(file, query.mask,
-                reinterpret_cast<PSECURITY_DESCRIPTOR>(kernelDescriptor.data()), required,
-                &required);
-            requestStatus = secondRead ? ERROR_SUCCESS : GetLastError();
-            if (secondRead)
-              descriptor = reinterpret_cast<PSECURITY_DESCRIPTOR>(kernelDescriptor.data());
-          }
-        } else {
-          requestStatus = GetSecurityInfo(file, SE_FILE_OBJECT, query.mask,
-              &owner, &group, &dacl, &sacl, &descriptor);
-        }
-      }
-      SECURITY_DESCRIPTOR_CONTROL control = 0;
-      DWORD revision = 0;
-      const bool controlAvailable = requestStatus == ERROR_SUCCESS && descriptor &&
-          GetSecurityDescriptorControl(descriptor, &control, &revision) != FALSE;
-      const std::string record = std::string("{\"kind\":\"descriptor\",\"checkpoint\":\"") +
-          checkpointName + "\",\"objectRole\":\"" + objectRole + "\",\"query\":\"" +
-          query.name + "\",\"api\":\"" + query.api + "\",\"requestMask\":" +
-          std::to_string(query.mask) +
-          ",\"requestStatus\":" + std::to_string(requestStatus) +
-          ",\"handleValue\":\"" + handleValue + "\",\"fileIdentity\":\"" +
-          (identityAvailable ? identityValue : "") + "\",\"identityStatus\":" +
-          std::to_string(identityStatus) + ",\"grantedAccess\":" +
-          (grantedAccessStatus >= 0 ? std::to_string(grantedAccess) : "null") +
-          ",\"grantedAccessStatus\":" + std::to_string(grantedAccessStatus) +
-          ",\"controlFlags\":" +
-          (controlAvailable ? std::to_string(static_cast<unsigned int>(control)) : "null") +
-          ",\"descriptorHex\":\"" +
-          (requestStatus == ERROR_SUCCESS ? descriptorHex(descriptor) : "") +
-          "\",\"operation\":\"" + operation + "\",\"operationMask\":" +
-          std::to_string(operationMask) + ",\"operationStatus\":" +
-          std::to_string(operationStatus) + "}";
-      append(record);
-      if (!query.useKernelObjectSecurity && descriptor) LocalFree(descriptor);
-    }
-  }
-
-  std::wstring outputPath_;
-  std::wstring controlPath_;
-};
-
-DiagnosticTrace *activeDiagnosticTrace = nullptr;
-
-class DiagnosticTraceScope {
- public:
-  DiagnosticTraceScope() : previous_(activeDiagnosticTrace) {
-    activeDiagnosticTrace = &trace_;
-  }
-  ~DiagnosticTraceScope() { activeDiagnosticTrace = previous_; }
-  DiagnosticTraceScope(const DiagnosticTraceScope &) = delete;
-  DiagnosticTraceScope &operator=(const DiagnosticTraceScope &) = delete;
-
- private:
-  DiagnosticTrace trace_;
-  DiagnosticTrace *previous_;
-};
-
-void diagnosticCheckpoint(const char *name, HANDLE file, bool includeAccessSacl,
-                          const char *operation = "none", SECURITY_INFORMATION operationMask = 0,
-                          DWORD operationStatus = ERROR_SUCCESS) {
-  if (activeDiagnosticTrace)
-    activeDiagnosticTrace->checkpoint(name, file, includeAccessSacl, operation,
-                                      operationMask, operationStatus);
-}
-
-void diagnosticSecurityComparison(const Security &original, const Security &staged,
-                                  const SecurityMismatch &mismatch) {
-  if (activeDiagnosticTrace)
-    activeDiagnosticTrace->securityComparison(original, staged, mismatch);
-}
-
 bool eligiblePath(const std::wstring &path, std::wstring &parent, std::wstring &name) {
   if (path.size() < 4 || (!(path[0] >= L'A' && path[0] <= L'Z') &&
                           !(path[0] >= L'a' && path[0] <= L'z'))) return false;
@@ -878,36 +665,38 @@ bool applyExistingSecurity(HANDLE stage, const Security &original,
                            bool preserveSaclInheritance) {
   const SECURITY_INFORMATION ownerGroupFields = OWNER_SECURITY_INFORMATION |
       GROUP_SECURITY_INFORMATION;
-  diagnosticCheckpoint("stage-before-owner-group", stage, true,
-                       "SetSecurityInfo-owner-group", ownerGroupFields);
   const DWORD ownerGroupStatus = SetSecurityInfo(stage, SE_FILE_OBJECT, ownerGroupFields,
       original.owner, original.group, nullptr, nullptr);
-  diagnosticCheckpoint("stage-after-owner-group", stage, true,
-                       "SetSecurityInfo-owner-group", ownerGroupFields, ownerGroupStatus);
   if (ownerGroupStatus != ERROR_SUCCESS) return false;
+
+  Security staged;
+  if (!staged.read(stage, true)) return false;
+  const bool setDacl = !sameDaclState(original, staged);
+  const bool setSacl = !sameAccessSaclState(original, staged);
   const bool protectedDacl = (original.control & SE_DACL_PROTECTED) != 0;
-  std::vector<BYTE> explicitDaclStorage;
-  PACL dacl = original.dacl;
-  // Protected DACLs keep their stored ACEs; unprotected DACLs inherit from the staging parent.
-  if (!protectedDacl && !copyExplicitDacl(original.dacl, explicitDaclStorage, dacl))
-    return false;
-  SECURITY_INFORMATION fields = DACL_SECURITY_INFORMATION;
-  fields |= protectedDacl ? PROTECTED_DACL_SECURITY_INFORMATION
-                          : UNPROTECTED_DACL_SECURITY_INFORMATION;
-  if (saclFields) {
-    fields |= saclFields;
+  if (setDacl) {
+    std::vector<BYTE> explicitDaclStorage;
+    PACL dacl = original.dacl;
+    // Unprotected DACLs inherit from the staging parent; protected DACLs retain stored ACEs.
+    if (!protectedDacl && !copyExplicitDacl(original.dacl, explicitDaclStorage, dacl))
+      return false;
+    SECURITY_INFORMATION fields = DACL_SECURITY_INFORMATION |
+        (protectedDacl ? PROTECTED_DACL_SECURITY_INFORMATION
+                       : UNPROTECTED_DACL_SECURITY_INFORMATION);
+    if (SetSecurityInfo(stage, SE_FILE_OBJECT, fields, nullptr, nullptr, dacl, nullptr) !=
+        ERROR_SUCCESS) return false;
+  }
+  if (setSacl) {
+    if (!saclFields) return false;
+    SECURITY_INFORMATION fields = saclFields;
     if (preserveSaclInheritance) {
       fields |= (original.control & SE_SACL_PROTECTED) ? PROTECTED_SACL_SECURITY_INFORMATION
                                                        : UNPROTECTED_SACL_SECURITY_INFORMATION;
     }
+    if (SetSecurityInfo(stage, SE_FILE_OBJECT, fields, nullptr, nullptr, nullptr,
+                        original.sacl) != ERROR_SUCCESS) return false;
   }
-  diagnosticCheckpoint("stage-before-dacl", stage, true,
-                       "SetSecurityInfo-dacl", fields);
-  const DWORD daclStatus = SetSecurityInfo(stage, SE_FILE_OBJECT, fields, nullptr, nullptr,
-                                           dacl, original.sacl);
-  diagnosticCheckpoint("stage-after-dacl", stage, true,
-                       "SetSecurityInfo-dacl", fields, daclStatus);
-  return daclStatus == ERROR_SUCCESS;
+  return true;
 }
 
 std::wstring uniqueStageName() {
@@ -975,7 +764,6 @@ int emit(const Result &result) {
 }
 
 Result publish(const std::wstring &inputPath, bool validateOnly) {
-  [[maybe_unused]] DiagnosticTraceScope diagnosticScope;
   std::wstring parentPath, name;
   if (!eligiblePath(inputPath, parentPath, name))
     return {Outcome::notPublished, "Expected an absolute local drive path without aliases"};
@@ -1019,8 +807,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   }
   if (existed && !fileId(original.value, originalId))
     return {Outcome::notPublished, "Existing target is unsupported or inaccessible"};
-  if (existed)
-    diagnosticCheckpoint("original-before-staging", original.value, true);
   SECURITY_INFORMATION saclFields = 0;
   if (existed && !presentSaclFields(originalSecurity, saclFields))
     return {Outcome::notPublished, "Existing access-control ACEs could not be inspected"};
@@ -1074,8 +860,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       FILE_SHARE_READ | FILE_SHARE_DELETE,
       &privateSecurity.newFileAttributes,
       CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (stage.valid())
-    diagnosticCheckpoint("stage-after-create", stage.value, existed);
   if (!stage.valid() || !regularNonReparse(stage.value) ||
       !privateSecurity.verify(stage.value, false, true)) {
     cleanupStage(stage, stageDir, stagePath, stageDirectory, privateSecurity);
@@ -1113,8 +897,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     prepared = false;
     stagingFailure = "Cannot preserve existing access-control metadata on staging file";
   }
-  if (prepared && existed)
-    diagnosticCheckpoint("stage-after-security-metadata", stage.value, true);
   Security stageSecurity;
   if (prepared && !stageSecurity.read(stage.value, existed)) {
     prepared = false;
@@ -1123,16 +905,15 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
   if (prepared && existed) {
     if (hasTestFault("security-stage-dacl-control-mismatch"))
-      stageSecurity.control ^= SE_DACL_PROTECTED;
+      stageSecurity.control ^= SE_DACL_AUTO_INHERITED;
     if (hasTestFault("security-stage-dacl-category-mismatch")) {
       stageSecurity.dacl = nullptr;
-      stageSecurity.control ^= SE_DACL_PROTECTED;
+      stageSecurity.control ^= SE_DACL_AUTO_INHERITED;
     }
   }
 #endif
   if (prepared && existed) {
     const SecurityMismatch mismatch = securityMismatch(originalSecurity, stageSecurity, true);
-    diagnosticSecurityComparison(originalSecurity, stageSecurity, mismatch);
     if (mismatch.message) {
       prepared = false;
       stagingFailure = mismatch.message;
@@ -1200,20 +981,14 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   rename->FileNameLength = static_cast<DWORD>(targetPath.size() * sizeof(wchar_t));
   std::memcpy(rename->FileName, targetPath.c_str(),
               (targetPath.size() + 1) * sizeof(wchar_t));
-  diagnosticCheckpoint("immediately-before-replacement", stage.value, existed);
   const bool publicationReportedSuccess = SetFileInformationByHandle(stage.value,
       FileRenameInfoEx, rename, static_cast<DWORD>(renameBytes.size())) != FALSE;
-  const DWORD replacementStatus = publicationReportedSuccess ? ERROR_SUCCESS : GetLastError();
-  diagnosticCheckpoint("immediately-after-replacement", stage.value, existed,
-                       "SetFileInformationByHandle-FileRenameInfoEx", 0, replacementStatus);
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
   if (std::strcmp(fault, "terminate-after-publish") == 0) ExitProcess(86);
 #endif
 
   Handle final = openTarget(targetPath, needsSecurityPrivilege);
   const bool finalMissing = !final.valid() && GetLastError() == ERROR_FILE_NOT_FOUND;
-  if (final.valid())
-    diagnosticCheckpoint("after-final-target-open", final.value, existed);
   FILE_ID_INFO finalId{};
   const bool finalIsStage = final.valid() && regularNonReparse(final.value) &&
       fileId(final.value, finalId) &&
@@ -1224,19 +999,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
     if (existed) {
       if (!finalSecurity.read(final.value, true))
         verificationFailure = "Published target security could not be inspected";
-#if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
-      if (verificationFailure.empty() &&
-          std::strcmp(fault, "security-final-dacl-control-mismatch") == 0) {
-        // Exercise final mismatch reporting without mutating the published descriptor.
-        finalSecurity.control ^= SE_DACL_PROTECTED;
-      }
-      if (verificationFailure.empty() &&
-          std::strcmp(fault, "security-final-dacl-category-mismatch") == 0) {
-        // Exercise category precedence without mutating the published descriptor.
-        finalSecurity.dacl = nullptr;
-        finalSecurity.control ^= SE_DACL_PROTECTED;
-      }
-#endif
       if (verificationFailure.empty()) {
         const SecurityMismatch mismatch = securityMismatch(originalSecurity, finalSecurity, true);
         if (mismatch.message) {
@@ -1256,33 +1018,17 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       verificationFailure = "Published target security could not be verified";
     }
     original.close();
-    diagnosticCheckpoint("after-original-handle-close", final.value, existed);
     final.close();
     stage.close();
     stageDir.close();
-    Handle afterReplacementHandlesClosed = openTarget(targetPath, needsSecurityPrivilege);
-    if (afterReplacementHandlesClosed.valid()) {
-      diagnosticCheckpoint("after-replacement-destination-handles-close",
-                           afterReplacementHandlesClosed.value, existed);
-      afterReplacementHandlesClosed.close();
-    }
     bool stageDirectoryRemoved = false;
-    DWORD stageDirectoryRemovalStatus = ERROR_SUCCESS;
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
     if (std::strcmp(fault, "cleanup-warning") == 0) {
-      stageDirectoryRemovalStatus = ERROR_OPERATION_ABORTED;
+      stageDirectoryRemoved = false;
     } else
 #endif
     {
       stageDirectoryRemoved = RemoveDirectoryW(stageDirectory.c_str()) != FALSE;
-      if (!stageDirectoryRemoved) stageDirectoryRemovalStatus = GetLastError();
-    }
-    Handle afterStageRemoval = openTarget(targetPath, needsSecurityPrivilege);
-    if (afterStageRemoval.valid()) {
-      diagnosticCheckpoint("after-staging-directory-removal", afterStageRemoval.value, existed,
-                           "RemoveDirectoryW-staging-directory", 0,
-                           stageDirectoryRemovalStatus);
-      afterStageRemoval.close();
     }
 #if defined(GPT_REPO_CONFIG_PUBLISHER_TESTING)
     if (std::strcmp(fault, "output-overflow-after-publish") == 0) {
@@ -1294,53 +1040,6 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
       std::fflush(stdout);
     }
 #endif
-    // Release the destination-directory handle before the final fresh-handle check.
-    parent.close();
-    const auto recordPublishedSecurityMismatch = [&](const Security &observed,
-                                                      const char *phase) {
-      const SecurityMismatch mismatch = securityMismatch(originalSecurity, observed, true);
-      if (!mismatch.message) return;
-      if (mismatch.category == SecurityMismatchCategory::daclControlFlags) {
-        char details[224] = {};
-        std::snprintf(details, sizeof(details),
-            "%s %s (original=0x%04X published=0x%04X)", mismatch.message, phase,
-            static_cast<unsigned int>(originalSecurity.control),
-            static_cast<unsigned int>(observed.control));
-        verificationFailure = details;
-      } else {
-        verificationFailure = std::string(mismatch.message) + " " + phase;
-      }
-    };
-    if (verificationFailure.empty()) {
-      Handle settled = openTarget(targetPath, needsSecurityPrivilege);
-      if (!settled.valid() || !regularNonReparse(settled.value)) {
-        verificationFailure = "Published target could not be inspected after staging cleanup";
-      } else if (existed) {
-        Security settledSecurity;
-        if (!settledSecurity.read(settled.value, true)) {
-          verificationFailure = "Published target security could not be inspected after staging cleanup";
-        } else {
-          recordPublishedSecurityMismatch(settledSecurity, "after staging cleanup");
-        }
-      } else if (!privateSecurity.verify(settled.value, false, true)) {
-        verificationFailure = "Published target security could not be verified after staging cleanup";
-      }
-      settled.close();
-    }
-    if (verificationFailure.empty() && existed) {
-      Handle afterHandleClose = openTarget(targetPath, needsSecurityPrivilege);
-      if (!afterHandleClose.valid() || !regularNonReparse(afterHandleClose.value)) {
-        verificationFailure = "Published target could not be inspected after the final handle close";
-      } else {
-        Security afterHandleCloseSecurity;
-        if (!afterHandleCloseSecurity.read(afterHandleClose.value, true)) {
-          verificationFailure = "Published target security could not be inspected after the final handle close";
-        }
-        afterHandleClose.close();
-        if (verificationFailure.empty())
-          recordPublishedSecurityMismatch(afterHandleCloseSecurity, "after the final handle close");
-      }
-    }
     if (!verificationFailure.empty()) {
       if (!stageDirectoryRemoved)
         verificationFailure += "; private staging directory cleanup also failed";

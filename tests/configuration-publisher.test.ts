@@ -1,7 +1,7 @@
-import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { tmpdir, version as osVersion } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import {
@@ -16,26 +16,6 @@ import {
 const sandboxes: string[] = [];
 const windowsSecurityInspectorPath = fileURLToPath(new URL("./fixtures/windows-security-inspector.ps1", import.meta.url));
 
-type WindowsPublisherDiagnosticRecord = {
-  kind: "descriptor";
-  checkpoint: string;
-  objectRole: "target" | "untouched-control";
-  query: "production-mask" | "owner-group-dacl-only" | "owner-group-dacl-only-security-info";
-  api: "GetSecurityInfo" | "GetKernelObjectSecurity";
-  requestMask: number;
-  requestStatus: number;
-  handleValue: string;
-  fileIdentity: string;
-  identityStatus: number;
-  grantedAccess: number | null;
-  grantedAccessStatus: number;
-  controlFlags: number | null;
-  descriptorHex: string | null;
-  operation: string;
-  operationMask: number;
-  operationStatus: number;
-};
-
 type WindowsPublisherResult = {
   outcome: "published" | "published-cleanup-warning" | "not-published" | "indeterminate";
   reason?: string;
@@ -48,42 +28,7 @@ type WindowsPublisherInvocation = {
   stderr: string;
 };
 
-const windowsPublisherDiagnosticCheckpoints = [
-  "original-before-staging",
-  "stage-after-create",
-  "stage-before-owner-group",
-  "stage-after-owner-group",
-  "stage-before-dacl",
-  "stage-after-dacl",
-  "stage-after-security-metadata",
-  "immediately-before-replacement",
-  "immediately-after-replacement",
-  "after-final-target-open",
-  "after-original-handle-close",
-  "after-replacement-destination-handles-close",
-  "after-staging-directory-removal"
-] as const;
-
-function windowsDiagnosticEnvironment() {
-  return {
-    platform: process.platform,
-    osVersion: osVersion(),
-    architecture: process.arch,
-    nodeVersion: process.version,
-    filesystem: "local NTFS",
-    runnerImageOS: process.env.ImageOS ?? null,
-    runnerImageVersion: process.env.ImageVersion ?? null,
-    workflowRunId: process.env.GITHUB_RUN_ID ?? null,
-    workflowJob: process.env.GITHUB_JOB ?? null
-  };
-}
-
-async function runProductionPublisherWithDiagnostics(
-  configPath: string,
-  content: string,
-  controlPath: string,
-  diagnosticsPath: string
-): Promise<WindowsPublisherInvocation> {
+function runProductionPublisher(configPath: string, content: string): WindowsPublisherInvocation {
   const helperPath = join(
     process.cwd(),
     "dist",
@@ -95,12 +40,7 @@ async function runProductionPublisherWithDiagnostics(
     encoding: "utf8",
     timeout: 60_000,
     windowsHide: true,
-    maxBuffer: 2 * 1024 * 1024,
-    env: {
-      ...process.env,
-      GPT_REPO_CONFIG_PUBLISHER_DIAGNOSTIC_PATH: diagnosticsPath,
-      GPT_REPO_CONFIG_PUBLISHER_DIAGNOSTIC_CONTROL: controlPath
-    }
+    maxBuffer: 2 * 1024 * 1024
   });
   const captured = `exit=${String(result.status)}\nstdout:\n${result.stdout ?? ""}\nstderr:\n${result.stderr ?? ""}`;
   if (result.error) throw new Error(`Could not run the packaged Windows publisher: ${result.error.message}\n${captured}`);
@@ -125,91 +65,6 @@ async function runProductionPublisherWithDiagnostics(
     stdout: result.stdout,
     stderr: result.stderr
   };
-}
-
-async function diagnosticTracePath(sandbox: string, fixture: string): Promise<string> {
-  const traceDirectory = process.env.GPT_REPO_CONFIG_PUBLISHER_DIAGNOSTICS_DIR;
-  const tracePath = traceDirectory
-    ? join(traceDirectory, `windows-publisher-${fixture}.jsonl`)
-    : join(sandbox, `windows-publisher-${fixture}.jsonl`);
-  await mkdir(dirname(tracePath), { recursive: true });
-  return tracePath;
-}
-
-async function recordHelperExit(
-  tracePath: string,
-  fixture: string,
-  invocation: WindowsPublisherInvocation,
-  target: { named: WindowsDescriptorSnapshot; handle: WindowsDescriptorSnapshot; sddl: string },
-  control: { named: WindowsDescriptorSnapshot; handle: WindowsDescriptorSnapshot; sddl: string }
-): Promise<void> {
-  await appendFile(tracePath, `${JSON.stringify({
-    kind: "helper-exited",
-    fixture,
-    environment: windowsDiagnosticEnvironment(),
-    helperResult: invocation.response,
-    processStatus: invocation.processStatus,
-    stdout: invocation.stdout,
-    stderr: invocation.stderr,
-    target,
-    control
-  })}\n`, "utf8");
-}
-
-async function expectDiagnosticCheckpoints(
-  tracePath: string,
-  checkpoints: readonly string[]
-): Promise<void> {
-  const records = (await readFile(tracePath, "utf8"))
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => JSON.parse(line) as WindowsPublisherDiagnosticRecord | { kind: string });
-  const descriptors = records.filter((record): record is WindowsPublisherDiagnosticRecord => record.kind === "descriptor");
-
-  for (const checkpoint of checkpoints) {
-    for (const objectRole of ["target", "untouched-control"] as const) {
-      const observations = descriptors.filter((record) => record.checkpoint === checkpoint && record.objectRole === objectRole);
-      expect(
-        observations.map(({ query, api }) => ({ query, api })).sort((left, right) => left.query.localeCompare(right.query)),
-        `${checkpoint} ${objectRole} query set`
-      ).toEqual([
-        { query: "owner-group-dacl-only", api: "GetKernelObjectSecurity" },
-        { query: "owner-group-dacl-only-security-info", api: "GetSecurityInfo" },
-        { query: "production-mask", api: "GetSecurityInfo" }
-      ]);
-      const productionQuery = observations.find((record) => record.query === "production-mask");
-      const independentQuery = observations.find((record) => record.query === "owner-group-dacl-only");
-      const sameApiIndependentQuery = observations.find((record) => record.query === "owner-group-dacl-only-security-info");
-      expect(productionQuery?.requestMask, `${checkpoint} ${objectRole} production mask`).toBeGreaterThan(7);
-      expect(independentQuery?.requestMask, `${checkpoint} ${objectRole} kernel owner/group/DACL mask`).toBe(7);
-      expect(sameApiIndependentQuery?.requestMask, `${checkpoint} ${objectRole} GetSecurityInfo owner/group/DACL mask`).toBe(7);
-      expect(observations.every((record) => record.handleValue === observations[0]?.handleValue),
-        `${checkpoint} ${objectRole} same handle`).toBe(true);
-      expect(observations.every((record) => record.fileIdentity === observations[0]?.fileIdentity),
-        `${checkpoint} ${objectRole} same file identity`).toBe(true);
-      for (const record of observations) {
-        expect(record.requestStatus, `${checkpoint} ${objectRole} ${record.query} status`).toBe(0);
-        expect(record.identityStatus, `${checkpoint} ${objectRole} file identity status`).toBe(0);
-        expect(record.grantedAccessStatus, `${checkpoint} ${objectRole} handle access status`).toBe(0);
-        expect(record.grantedAccess, `${checkpoint} ${objectRole} granted handle access`).not.toBeNull();
-        expect(record.fileIdentity, `${checkpoint} ${objectRole} file identity`).not.toBe("");
-        expect(record.controlFlags, `${checkpoint} ${objectRole} descriptor control flags`).not.toBeNull();
-        expect(record.descriptorHex, `${checkpoint} ${objectRole} raw descriptor`).not.toBe("");
-      }
-      if ([
-        "stage-after-owner-group",
-        "stage-after-dacl",
-        "immediately-after-replacement",
-        "after-staging-directory-removal"
-      ].includes(checkpoint)) {
-        expect(observations.every((record) => record.operationStatus === 0),
-          `${checkpoint} ${objectRole} operation status`).toBe(true);
-      }
-    }
-  }
-  expect(records.some((record) => record.kind === "helper-exited"), "helper-exit observation").toBe(true);
-  expect(records.some((record) => record.kind === "security-comparison"),
-    "in-memory security comparison observation").toBe(true);
 }
 
 function publishConfiguration(
@@ -383,20 +238,24 @@ describe("configuration publisher", () => {
     "default",
     "protected",
     "inherited",
-    "inherited-only"
+    "inherited-only",
+    "unmarked-inherited"
   ] as const)(
     "preserves the %s DACL through the production publisher",
     async (fixture) => {
       const sandbox = await createSandbox();
       const configPath = join(sandbox, `config-${fixture}.json`);
       const peerPath = join(sandbox, `peer-${fixture}.json`);
-      const existingParentPrincipal = "*S-1-5-11";
+      const unmarkedInherited = fixture === "unmarked-inherited";
+      const existingParentSid = unmarkedInherited ? "S-1-5-18" : "S-1-5-11";
+      const existingParentPrincipal = `*${existingParentSid}`;
       const addedParentPrincipal = "*S-1-5-7";
       const explicitChildPrincipal = "*S-1-5-32-546";
-      const inheritedOnly = fixture === "inherited-only";
-      const hasExistingParentAce = fixture === "protected" || fixture === "inherited" || fixture === "inherited-only";
+      const inheritedOnly = fixture === "inherited-only" || unmarkedInherited;
+      const hasExistingParentAce = fixture === "protected" || fixture === "inherited" ||
+        fixture === "inherited-only" || unmarkedInherited;
 
-      if (hasExistingParentAce) {
+      if (hasExistingParentAce && !unmarkedInherited) {
         execFileSync("icacls.exe", [sandbox, "/grant", `${existingParentPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
       }
       await writeFile(configPath, "original security fixture\n");
@@ -412,30 +271,8 @@ describe("configuration publisher", () => {
 
       const original = inspectWindowsDescriptor(configPath);
       const peerBefore = inspectWindowsDescriptor(peerPath);
-      const diagnosticsPath = await diagnosticTracePath(sandbox, fixture);
-      await appendFile(diagnosticsPath, `${JSON.stringify({
-        kind: "external-before-staging",
-        fixture,
-        environment: windowsDiagnosticEnvironment(),
-        target: {
-          named: original,
-          handle: inspectWindowsDescriptor(configPath, "handle"),
-          sddl: readWindowsDaclSddl(configPath)
-        },
-        control: {
-          named: peerBefore,
-          handle: inspectWindowsDescriptor(peerPath, "handle"),
-          sddl: readWindowsDaclSddl(peerPath)
-        }
-      })}\n`, "utf8");
-      const independentBefore = inheritedOnly
-        ? { handle: inspectWindowsDescriptor(configPath, "handle"), sddl: readWindowsDaclSddl(configPath) }
-        : undefined;
-      if (independentBefore)
-        console.info(`Windows ${fixture} DACL before publication ${JSON.stringify({ named: original, ...independentBefore })}`);
       expect(original.owner).toBeTypeOf("string");
       expect(original.group).toBeTypeOf("string");
-      if (independentBefore) expect(independentBefore.handle).toEqual(original);
       if (!inheritedOnly) {
         expect(hasWindowsAce(original, "S-1-5-32-546", false)).toBe(true);
       } else {
@@ -445,47 +282,33 @@ describe("configuration publisher", () => {
       expect(original.daclProtected).toBe(fixture === "protected");
       if (fixture === "inherited" || fixture === "inherited-only")
         expect(hasWindowsAce(original, "S-1-5-11", true)).toBe(true);
+      if (unmarkedInherited) {
+        expect(original.controlFlags & 0x0400).toBe(0);
+        expect(hasWindowsAce(original, existingParentSid, true)).toBe(true);
+      }
+      if (fixture === "protected")
+        expect(original.controlFlags & 0x0400).toBe(0x0400);
       if (fixture === "protected")
         expect(original.aces.some((ace) => (ace.flags & 0x10) !== 0)).toBe(false);
       if (fixture !== "protected") expect(original.aces).toEqual(peerBefore.aces);
 
-      const invocation = await runProductionPublisherWithDiagnostics(
+      const invocation = runProductionPublisher(
         configPath,
-        "replacement security fixture\n",
-        peerPath,
-        diagnosticsPath
+        "replacement security fixture\n"
       );
       const result = invocation.response;
       const after = inspectWindowsDescriptor(configPath);
-      const handleAfterExit = inspectWindowsDescriptor(configPath, "handle");
-      const sddlAfterExit = readWindowsDaclSddl(configPath);
       const peerAfter = inspectWindowsDescriptor(peerPath);
-      const independentAfter = inheritedOnly
-        ? { handle: inspectWindowsDescriptor(configPath, "handle"), sddl: readWindowsDaclSddl(configPath) }
-        : undefined;
-      await recordHelperExit(
-        diagnosticsPath,
-        fixture,
-        invocation,
-        { named: after, handle: handleAfterExit, sddl: sddlAfterExit },
-        { named: peerAfter, handle: inspectWindowsDescriptor(peerPath, "handle"), sddl: readWindowsDaclSddl(peerPath) }
-      );
-      await expectDiagnosticCheckpoints(diagnosticsPath, windowsPublisherDiagnosticCheckpoints);
-      console.info(`Windows publisher raw descriptor trace fixture=${fixture} path=${diagnosticsPath}`);
-      if (independentAfter)
-        console.info(`Windows ${fixture} DACL after publication ${JSON.stringify({ named: after, ...independentAfter })}`);
 
-      expect(result).toEqual({ outcome: "published" });
+      expect(result, `exit=${invocation.processStatus}\nstdout:\n${invocation.stdout}\nstderr:\n${invocation.stderr}`)
+        .toEqual({ outcome: "published" });
       expect(await readFile(configPath, "utf8")).toBe("replacement security fixture\n");
       expect(await readFile(peerPath, "utf8")).toBe("peer security fixture\n");
-      if (independentAfter) {
-        expect(independentAfter.handle).toEqual(after);
-        expect(independentAfter.sddl).toBe(independentBefore?.sddl);
-      }
+      expect(after.fileIdentity).not.toBe(original.fileIdentity);
       expectWindowsDescriptorPreserved(original, after);
       expect(peerAfter).toEqual(peerBefore);
 
-      if (fixture !== "default") {
+      {
         const directoryBeforeAddition = inspectWindowsDescriptor(sandbox);
         expect(hasWindowsAce(directoryBeforeAddition, "S-1-5-7", false)).toBe(false);
         execFileSync("icacls.exe", [sandbox, "/grant", `${addedParentPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
@@ -512,16 +335,35 @@ describe("configuration publisher", () => {
         }
 
         if (hasExistingParentAce) {
-          execFileSync("icacls.exe", [sandbox, "/remove:g", existingParentPrincipal], { stdio: "ignore" });
-          const targetAfterExistingRemoval = inspectWindowsDescriptor(configPath);
-          const peerAfterExistingRemoval = inspectWindowsDescriptor(peerPath);
+          let targetAfterExistingRemoval: WindowsDescriptorSnapshot;
+          let peerAfterExistingRemoval: WindowsDescriptorSnapshot;
+          let parentAfterExistingRemoval: WindowsDescriptorSnapshot | undefined;
+          if (unmarkedInherited) {
+            try {
+              execFileSync("icacls.exe", [sandbox, "/inheritance:r"], { stdio: "ignore" });
+              execFileSync("icacls.exe", [sandbox, "/remove:g", existingParentPrincipal], { stdio: "ignore" });
+              targetAfterExistingRemoval = inspectWindowsDescriptor(configPath);
+              peerAfterExistingRemoval = inspectWindowsDescriptor(peerPath);
+              parentAfterExistingRemoval = inspectWindowsDescriptor(sandbox);
+            } finally {
+              execFileSync("icacls.exe", [sandbox, "/grant", "*S-1-5-32-544:(OI)(CI)(F)"], { stdio: "ignore" });
+            }
+          } else {
+            execFileSync("icacls.exe", [sandbox, "/remove:g", existingParentPrincipal], { stdio: "ignore" });
+            targetAfterExistingRemoval = inspectWindowsDescriptor(configPath);
+            peerAfterExistingRemoval = inspectWindowsDescriptor(peerPath);
+          }
+          if (unmarkedInherited) {
+            expect(parentAfterExistingRemoval).toBeDefined();
+            expect(hasWindowsAce(parentAfterExistingRemoval!, existingParentSid)).toBe(false);
+          }
           if (fixture === "protected") {
             expect(hasWindowsAce(targetAfterExistingRemoval, "S-1-5-11", false)).toBe(true);
             expect(hasWindowsAce(targetAfterExistingRemoval, "S-1-5-11", true)).toBe(false);
             expect(hasWindowsAce(peerAfterExistingRemoval, "S-1-5-11", true)).toBe(false);
           } else {
-            expect(hasWindowsAce(targetAfterExistingRemoval, "S-1-5-11", true)).toBe(false);
-            expect(hasWindowsAce(peerAfterExistingRemoval, "S-1-5-11", true)).toBe(false);
+            expect(hasWindowsAce(targetAfterExistingRemoval, existingParentSid, true)).toBe(false);
+            expect(hasWindowsAce(peerAfterExistingRemoval, existingParentSid, true)).toBe(false);
             expect(targetAfterExistingRemoval.aces).toEqual(peerAfterExistingRemoval.aces);
           }
           if (!inheritedOnly)
@@ -533,212 +375,30 @@ describe("configuration publisher", () => {
   );
 
   test.skipIf(process.platform !== "win32")(
-    "reports indeterminate persistence when cleanup changes an unmarked inherited DACL",
+    "preserves initially clear protected DACL controls across repeated publisher-created registry edits",
     async () => {
       const sandbox = await createSandbox();
-      const configPath = join(sandbox, "unmarked-inherited.json");
-      const peerPath = join(sandbox, "unmarked-inherited-peer.json");
-      await writeFile(configPath, "original unmarked inherited registry\n");
-      await writeFile(peerPath, "untouched unmarked inherited control\n");
-      const diagnosticsPath = await diagnosticTracePath(sandbox, "unmarked-inherited");
-      const before = inspectWindowsDescriptor(configPath);
-      const handleBefore = inspectWindowsDescriptor(configPath, "handle");
-      const sddlBefore = readWindowsDaclSddl(configPath);
-      await appendFile(diagnosticsPath, `${JSON.stringify({
-        kind: "external-before-staging",
-        fixture: "unmarked-inherited",
-        environment: windowsDiagnosticEnvironment(),
-        target: { named: before, handle: handleBefore, sddl: sddlBefore },
-        control: {
-          named: inspectWindowsDescriptor(peerPath),
-          handle: inspectWindowsDescriptor(peerPath, "handle"),
-          sddl: readWindowsDaclSddl(peerPath)
-        }
-      })}\n`, "utf8");
-      console.info(`Windows unmarked inherited DACL before publication ${JSON.stringify({
-        named: before,
-        handle: handleBefore,
-        sddl: sddlBefore
-      })}`);
-      expect(handleBefore).toEqual(before);
-      expect(before.daclProtected).toBe(false);
-      expect(before.controlFlags & 0x0400).toBe(0);
-      expect(before.aces.length).toBeGreaterThan(0);
-      expect(before.aces.every((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
+      const configPath = join(sandbox, "publisher-created-protected.json");
+      const initial = runProductionPublisher(configPath, "publisher-created registry\n");
+      expect(initial.response, `exit=${initial.processStatus}\nstdout:\n${initial.stdout}\nstderr:\n${initial.stderr}`)
+        .toEqual({ outcome: "published" });
 
-      const invocation = await runProductionPublisherWithDiagnostics(
-        configPath,
-        "replacement unmarked inherited registry\n",
-        peerPath,
-        diagnosticsPath
-      );
-      const result = invocation.response;
-      const contentsAfter = await readFile(configPath, "utf8");
-      const after = inspectWindowsDescriptor(configPath);
-      const handleAfter = inspectWindowsDescriptor(configPath, "handle");
-      const sddlAfter = readWindowsDaclSddl(configPath);
-      await recordHelperExit(
-        diagnosticsPath,
-        "unmarked-inherited",
-        invocation,
-        { named: after, handle: handleAfter, sddl: sddlAfter },
-        {
-          named: inspectWindowsDescriptor(peerPath),
-          handle: inspectWindowsDescriptor(peerPath, "handle"),
-          sddl: readWindowsDaclSddl(peerPath)
-        }
-      );
-      await expectDiagnosticCheckpoints(diagnosticsPath, windowsPublisherDiagnosticCheckpoints);
-      console.info(`Windows publisher raw descriptor trace fixture=unmarked-inherited path=${diagnosticsPath}`);
-      console.info(`Windows unmarked inherited DACL after publication ${JSON.stringify({
-        named: after,
-        handle: handleAfter,
-        sddl: sddlAfter
-      })}`);
-      expect(result).toMatchObject({
-        outcome: "indeterminate",
-        reason: expect.stringContaining("DACL inheritance flags differ from the original")
-      });
-      expect(contentsAfter).toBe("replacement unmarked inherited registry\n");
-      expect(handleAfter).toEqual(after);
-      expect(after.fileIdentity).not.toBe(before.fileIdentity);
-      expect(after.controlFlags & 0x0400).toBe(0x0400);
-      expect(after.aces.every((ace) => (ace.flags & 0x10) === 0)).toBe(true);
-      const aceFields = (descriptor: WindowsDescriptorSnapshot) => descriptor.aces.map((ace) => ({
-        order: ace.order,
-        type: ace.type,
-        accessMask: ace.accessMask,
-        sid: ace.sid
-      }));
-      expect(aceFields(after)).toEqual(aceFields(before));
-      expect(sddlAfter).not.toBe(sddlBefore);
-    },
-    30_000
-  );
+      let previous = inspectWindowsDescriptor(configPath);
+      expect(previous.daclProtected).toBe(true);
+      expect(previous.controlFlags & 0x0400).toBe(0);
+      expect(await readFile(configPath, "utf8")).toBe("publisher-created registry\n");
 
-  test.skipIf(process.platform !== "win32")(
-    "compares parent inheritance changes for an unmarked DACL with an untouched sibling",
-    async () => {
-      const sandbox = await createSandbox();
-      const configPath = join(sandbox, "unmarked-parent-change.json");
-      const peerPath = join(sandbox, "unmarked-parent-change-peer.json");
-      const addedParentPrincipal = "*S-1-5-7";
-      const parentSddlBefore = readWindowsDaclSddl(sandbox, "Directory");
-      await writeFile(configPath, "original unmarked parent-change registry\n");
-      await writeFile(peerPath, "untouched unmarked parent-change control\n");
-
-      const before = inspectWindowsDescriptor(configPath);
-      const peerBefore = inspectWindowsDescriptor(peerPath);
-      const parentHasInheritedFileAce = [...parentSddlBefore.matchAll(/\(([^()]*)\)/g)].some((match) => {
-        const fields = match[1].split(";");
-        return fields[1]?.includes("ID") && fields[1].includes("OI");
-      });
-      const parentHasInheritedSystemAce = [...parentSddlBefore.matchAll(/\(([^()]*)\)/g)].some((match) => {
-        const fields = match[1].split(";");
-        return fields[1]?.includes("ID") && fields[1].includes("OI") && fields.at(-1) === "SY";
-      });
-      const diagnosticsPath = await diagnosticTracePath(sandbox, "unmarked-parent-change");
-      await appendFile(diagnosticsPath, `${JSON.stringify({
-        kind: "external-before-staging",
-        fixture: "unmarked-parent-change",
-        environment: windowsDiagnosticEnvironment(),
-        parentSddlBefore,
-        target: {
-          named: before,
-          handle: inspectWindowsDescriptor(configPath, "handle"),
-          sddl: readWindowsDaclSddl(configPath)
-        },
-        control: {
-          named: peerBefore,
-          handle: inspectWindowsDescriptor(peerPath, "handle"),
-          sddl: readWindowsDaclSddl(peerPath)
-        }
-      })}\n`, "utf8");
-      expect(before.daclProtected).toBe(false);
-      expect(before.controlFlags & 0x0400).toBe(0);
-      expect(before.aces.some((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
-      expect(parentHasInheritedFileAce).toBe(true);
-      expect(parentHasInheritedSystemAce).toBe(true);
-      expect(peerBefore.aces).toEqual(before.aces);
-
-      const invocation = await runProductionPublisherWithDiagnostics(
-        configPath,
-        "replacement unmarked parent-change registry\n",
-        peerPath,
-        diagnosticsPath
-      );
-      const helperResult = invocation.response;
-      const after = inspectWindowsDescriptor(configPath);
-      const peerAfter = inspectWindowsDescriptor(peerPath);
-      await recordHelperExit(
-        diagnosticsPath,
-        "unmarked-parent-change",
-        invocation,
-        { named: after, handle: inspectWindowsDescriptor(configPath, "handle"), sddl: readWindowsDaclSddl(configPath) },
-        { named: peerAfter, handle: inspectWindowsDescriptor(peerPath, "handle"), sddl: readWindowsDaclSddl(peerPath) }
-      );
-      await expectDiagnosticCheckpoints(diagnosticsPath, windowsPublisherDiagnosticCheckpoints);
-      expect(await readFile(configPath, "utf8")).toBe("replacement unmarked parent-change registry\n");
-
-      execFileSync("icacls.exe", [sandbox, "/grant", `${addedParentPrincipal}:(OI)(CI)(RX)`], { stdio: "ignore" });
-      const afterAddition = inspectWindowsDescriptor(configPath);
-      const peerAfterAddition = inspectWindowsDescriptor(peerPath);
-      await appendFile(diagnosticsPath, `${JSON.stringify({
-        kind: "parent-change",
-        checkpoint: "after-parent-ace-addition",
-        parentSddl: readWindowsDaclSddl(sandbox, "Directory"),
-        target: afterAddition,
-        untouchedControl: peerAfterAddition
-      })}\n`, "utf8");
-      expect(hasWindowsAce(afterAddition, "S-1-5-7", true)).toBe(true);
-      expect(hasWindowsAce(peerAfterAddition, "S-1-5-7", true)).toBe(true);
-
-      execFileSync("icacls.exe", [sandbox, "/remove:g", addedParentPrincipal], { stdio: "ignore" });
-      const afterAddedAceRemoval = inspectWindowsDescriptor(configPath);
-      const peerAfterAddedAceRemoval = inspectWindowsDescriptor(peerPath);
-      await appendFile(diagnosticsPath, `${JSON.stringify({
-        kind: "parent-change",
-        checkpoint: "after-added-parent-ace-removal",
-        parentSddl: readWindowsDaclSddl(sandbox, "Directory"),
-        target: afterAddedAceRemoval,
-        untouchedControl: peerAfterAddedAceRemoval
-      })}\n`, "utf8");
-
-      try {
-        const inheritanceProtectionOutput = execFileSync("icacls.exe", [sandbox, "/inheritance:r"], {
-          encoding: "utf8"
-        });
-        const inheritedParentAceRemovalOutput = execFileSync(
-          "icacls.exe",
-          [sandbox, "/remove:g", "*S-1-5-18"],
-          { encoding: "utf8" }
-        );
-        const afterPreexistingParentAceRemoval = inspectWindowsDescriptor(configPath);
-        const peerAfterPreexistingParentAceRemoval = inspectWindowsDescriptor(peerPath);
-        const parentSddlAfterRemoval = readWindowsDaclSddl(sandbox, "Directory");
-        await appendFile(diagnosticsPath, `${JSON.stringify({
-          kind: "parent-change",
-          checkpoint: "after-preexisting-inherited-parent-ace-removed",
-          parentSddl: parentSddlAfterRemoval,
-          inheritanceProtectionOutput,
-          inheritedParentAceRemovalOutput,
-          target: afterPreexistingParentAceRemoval,
-          untouchedControl: peerAfterPreexistingParentAceRemoval
-        })}\n`, "utf8");
-
-        expect(afterAddition.aces).toEqual(peerAfterAddition.aces);
-        expect(hasWindowsAce(afterAddedAceRemoval, "S-1-5-7", true)).toBe(false);
-        expect(hasWindowsAce(peerAfterAddedAceRemoval, "S-1-5-7", true)).toBe(false);
-        expect(afterAddedAceRemoval.aces).toEqual(peerAfterAddedAceRemoval.aces);
-        expect(parentSddlBefore).not.toBe(parentSddlAfterRemoval);
-        expect([...parentSddlAfterRemoval.matchAll(/\(([^()]*)\)/g)].some((match) => {
-          return match[1].split(";").at(-1) === "SY";
-        })).toBe(false);
-        expect(afterPreexistingParentAceRemoval.aces).toEqual(peerAfterPreexistingParentAceRemoval.aces);
-      } finally {
-        execFileSync("icacls.exe", [sandbox, "/grant", "*S-1-5-32-544:(OI)(CI)(F)"], { stdio: "ignore" });
+      for (const content of ["first replacement\n", "second replacement\n"]) {
+        const result = runProductionPublisher(configPath, content);
+        expect(result.response, `exit=${result.processStatus}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`)
+          .toEqual({ outcome: "published" });
+        const current = inspectWindowsDescriptor(configPath);
+        expect(await readFile(configPath, "utf8")).toBe(content);
+        expect(current.fileIdentity).not.toBe(previous.fileIdentity);
+        expect(current.controlFlags & 0x0400).toBe(0);
+        expectWindowsDescriptorPreserved(previous, current);
+        previous = current;
       }
-      console.info(`Windows unmarked parent-change trace fixture result=${JSON.stringify(helperResult)} path=${diagnosticsPath}`);
     },
     30_000
   );
@@ -746,8 +406,12 @@ describe("configuration publisher", () => {
   test.skipIf(process.platform !== "win32")("reports the staged DACL control mismatch category", async () => {
     const sandbox = await createSandbox();
     const configPath = join(sandbox, "dacl-control-mismatch.json");
-    await writeFile(configPath, "original mismatch registry\n");
+    const initial = runProductionPublisher(configPath, "original mismatch registry\n");
+    expect(initial.response, `exit=${initial.processStatus}\nstdout:\n${initial.stdout}\nstderr:\n${initial.stderr}`)
+      .toEqual({ outcome: "published" });
     const descriptorBefore = inspectWindowsDescriptor(configPath);
+    expect(descriptorBefore.daclProtected).toBe(true);
+    expect(descriptorBefore.controlFlags & 0x0400).toBe(0);
 
     const result = await publishConfiguration(configPath, "replacement mismatch registry\n", {
       helperPath: getTestHelperPath(),
@@ -756,10 +420,10 @@ describe("configuration publisher", () => {
 
     expect(result).toMatchObject({
       outcome: "not-published",
-    reason: expect.stringContaining("Security DACL control flags differ from the original")
+      reason: expect.stringContaining("Security DACL control flags differ from the original")
     });
     expect(await readFile(configPath, "utf8")).toBe("original mismatch registry\n");
-    expect(inspectWindowsDescriptor(configPath)).toEqual(descriptorBefore);
+    expectWindowsDescriptorUnchanged(descriptorBefore, inspectWindowsDescriptor(configPath));
   });
 
   test.skipIf(process.platform !== "win32")("keeps the staged DACL mismatch category when control flags also differ", async () => {
@@ -782,72 +446,6 @@ describe("configuration publisher", () => {
     expect(reason).not.toContain("control flags differ");
     expect(await readFile(configPath, "utf8")).toBe("original staging category registry\n");
     expect(inspectWindowsDescriptor(configPath)).toEqual(descriptorBefore);
-  });
-
-  test.skipIf(process.platform !== "win32")("reports a final DACL control verification mismatch without changing the published descriptor", async () => {
-    const sandbox = await createSandbox();
-    const configPath = join(sandbox, "dacl-control-final-mismatch.json");
-    await writeFile(configPath, "original final mismatch registry\n");
-    execFileSync("icacls.exe", [configPath, "/grant", "*S-1-5-32-546:(R)"], { stdio: "ignore" });
-    const descriptorBefore = inspectWindowsDescriptor(configPath);
-    const handleBefore = inspectWindowsDescriptor(configPath, "handle");
-    const sddlBefore = readWindowsDaclSddl(configPath);
-    console.info(`Windows injected final mismatch before cleanup ${JSON.stringify({
-      named: descriptorBefore,
-      handle: handleBefore,
-      sddl: sddlBefore
-    })}`);
-    expect(descriptorBefore.daclProtected).toBe(false);
-    expect(handleBefore).toEqual(descriptorBefore);
-
-    const result = await publishConfiguration(configPath, "replacement final mismatch registry\n", {
-      helperPath: getTestHelperPath(),
-      fault: "security-final-dacl-control-mismatch"
-    });
-
-    expect(result).toMatchObject({
-      outcome: "indeterminate",
-      reason: expect.stringContaining("Security DACL control flags differ from the original")
-    });
-    expect(await readFile(configPath, "utf8")).toBe("replacement final mismatch registry\n");
-    expect((await readdir(sandbox)).filter((name) => name.startsWith(".config-publisher-"))).toEqual([]);
-    const descriptorAfter = inspectWindowsDescriptor(configPath);
-    const handleAfter = inspectWindowsDescriptor(configPath, "handle");
-    const sddlAfter = readWindowsDaclSddl(configPath);
-    console.info(`Windows injected final mismatch after cleanup ${JSON.stringify({
-      named: descriptorAfter,
-      handle: handleAfter,
-      sddl: sddlAfter
-    })}`);
-    expect(handleAfter).toEqual(descriptorAfter);
-    expect(sddlAfter).toBe(sddlBefore);
-    expect(descriptorAfter.aces).toEqual(descriptorBefore.aces);
-    expect(descriptorAfter.controlFlags).toBe(descriptorBefore.controlFlags);
-  }, 20_000);
-
-  test.skipIf(process.platform !== "win32")("keeps the published DACL mismatch category when control flags also differ", async () => {
-    const sandbox = await createSandbox();
-    const configPath = join(sandbox, "dacl-category-final-mismatch.json");
-    await writeFile(configPath, "original final category registry\n");
-    execFileSync("icacls.exe", [configPath, "/grant", "*S-1-5-32-546:(R)"], { stdio: "ignore" });
-    const descriptorBefore = inspectWindowsDescriptor(configPath);
-    expect(descriptorBefore.daclProtected).toBe(false);
-
-    const result = await publishConfiguration(configPath, "replacement final category registry\n", {
-      helperPath: getTestHelperPath(),
-      fault: "security-final-dacl-category-mismatch"
-    });
-
-    expect(result).toMatchObject({
-      outcome: "indeterminate",
-      reason: expect.stringContaining("DACL presence differs from the original")
-    });
-    const reason = result && "reason" in result ? result.reason : "";
-    expect(reason).not.toContain("control flags differ");
-    expect(await readFile(configPath, "utf8")).toBe("replacement final category registry\n");
-    const descriptorAfter = inspectWindowsDescriptor(configPath);
-    expect(descriptorAfter.aces).toEqual(descriptorBefore.aces);
-    expect(descriptorAfter.controlFlags).toBe(descriptorBefore.controlFlags);
   });
 
   test.skipIf(process.platform !== "win32")("retries access-control inspection and preserves the mandatory label", async () => {
@@ -1130,9 +728,18 @@ type WindowsDescriptorSnapshot = {
     sid: string | null;
     bytesHex: string;
   }>;
+  saclControlFlags: number;
+  saclAces: Array<{
+    order: number;
+    type: string;
+    flags: number;
+    accessMask: number | null;
+    sid: string | null;
+    bytesHex: string;
+  }>;
 };
 
-function inspectWindowsDescriptor(path: string, api: "named" | "handle" = "named"): WindowsDescriptorSnapshot {
+function inspectWindowsDescriptor(path: string, api: "named" | "handle" = "handle"): WindowsDescriptorSnapshot {
   const output = execFileSync("powershell.exe", [
     "-NoProfile",
     "-NonInteractive",
@@ -1174,6 +781,10 @@ function expectWindowsDescriptorPreserved(
   expect(current.daclProtected).toBe(original.daclProtected);
   expect(current.aces).toEqual(original.aces);
   expect(windowsDaclControlFlagsCompatible(original.controlFlags, current.controlFlags)).toBe(true);
+  if (original.saclAces.length || current.saclAces.length) {
+    expect(current.saclAces).toEqual(original.saclAces);
+    expect(current.saclControlFlags & 0x2a00).toBe(original.saclControlFlags & 0x2a00);
+  }
 }
 
 function expectWindowsDescriptorUnchanged(

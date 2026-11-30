@@ -122,17 +122,7 @@ jobs:
 
       - name: Qualify the built Windows configuration publisher
         if: ${{ !cancelled() && steps.build_production_package.outcome == 'success' }}
-        env:
-          GPT_REPO_CONFIG_PUBLISHER_DIAGNOSTICS_DIR: ${{ runner.temp }}\gpt-repo-mcp-windows-descriptor-diagnostics
         run: npm run test:configuration-publisher
-
-      - name: Preserve Windows publisher descriptor traces
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-publisher-descriptor-traces-node-${{ matrix.node-version }}
-          path: ${{ runner.temp }}\gpt-repo-mcp-windows-descriptor-diagnostics\*.jsonl
-          if-no-files-found: ignore
 
       - name: Windows process supervision, contracts, and receipt mutations
         env:

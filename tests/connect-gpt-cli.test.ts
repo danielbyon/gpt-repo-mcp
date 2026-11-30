@@ -42,6 +42,32 @@ function expectCliExitCode(
   expect(result.code, details).toBe(expected);
 }
 
+function runBuiltCli(argv: string[], cwd: string): Awaited<ReturnType<typeof runCli>> {
+  const environmentNames = process.platform === "win32"
+    ? ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]
+    : ["PATH", "HOME", "TMPDIR"];
+  const env = Object.fromEntries(environmentNames.flatMap((name) => {
+    const value = process.env[name];
+    return value === undefined ? [] : [[name, value]];
+  }));
+  const result = spawnSync(process.execPath, [
+    join(process.cwd(), "dist", "cli", "connect-gpt.js"),
+    ...argv
+  ], {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 60_000,
+    windowsHide: true
+  });
+  const stdout = result.stdout ?? "";
+  const stderr = result.stderr ?? "";
+  if (result.error) {
+    throw new Error(`Could not run the built CLI: ${result.error.message}\nstdout:\n${stdout}\nstderr:\n${stderr}`);
+  }
+  return { code: result.status ?? 1, stdout, stderr };
+}
+
 async function captureRecoveryCommandArguments(command: string): Promise<string[]> {
   if (process.platform === "win32") {
     const script = [
@@ -538,43 +564,52 @@ describe("connect-gpt config CLI", () => {
     });
   });
 
-  test("supports add/list/remove/check flow", async () => {
+  test("built CLI completes add/list/remove/check across repeated registry edits", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-"));
     const configPath = join(sandbox, "config.local.json");
-    const repoRoot = join(sandbox, "demo-repo");
-    await mkdir(join(repoRoot, ".git"), { recursive: true });
-    await writeFile(join(repoRoot, "package.json"), JSON.stringify({ name: "@scope/Demo Repo" }, null, 2));
+    const firstRoot = join(sandbox, "first-repo");
+    const secondRoot = join(sandbox, "second-repo");
+    await mkdir(join(firstRoot, ".git"), { recursive: true });
+    await mkdir(join(secondRoot, ".git"), { recursive: true });
+    await writeFile(join(firstRoot, "package.json"), JSON.stringify({ name: "first repo" }, null, 2));
+    await writeFile(join(secondRoot, "package.json"), JSON.stringify({ name: "second repo" }, null, 2));
 
-    const added = await runCli(["config", "add", repoRoot, "--config", configPath], sandbox);
-    expectCliExitCode(added, 0, "config add");
-    expect(added.stdout).toContain("repo_id=scope-demo-repo");
-    expect(added.stdout).toContain("display_name=@scope/Demo Repo");
+    try {
+      const firstAdd = runBuiltCli(["config", "add", firstRoot, "--id", "first", "--mode", "read", "--config", configPath], sandbox);
+      expectCliExitCode(firstAdd, 0, "built config add (creates registry)");
+      expect(firstAdd.stdout).toContain("repo_id=first");
 
-    const listed = await runCli(["config", "list", "--config", configPath], sandbox);
-    expectCliExitCode(listed, 0, "config list before remove");
-    expect(listed.stdout).toContain("repo_id\tdisplay_name\troot");
-    expect(listed.stdout).toContain("scope-demo-repo\t@scope/Demo Repo");
+      const secondAdd = runBuiltCli(["config", "add", secondRoot, "--id", "second", "--mode", "read", "--config", configPath], sandbox);
+      expectCliExitCode(secondAdd, 0, "built config add (edits publisher-created registry)");
+      expect(secondAdd.stdout).toContain("repo_id=second");
 
-    const checked = await runCli(["config", "check", "--config", configPath], sandbox);
-    expectCliExitCode(checked, 0, "config check before remove");
-    expect(checked.stdout).toContain("PASS 1 repo(s) validated.");
+      const listed = runBuiltCli(["config", "list", "--config", configPath], sandbox);
+      expectCliExitCode(listed, 0, "built config list");
+      expect(listed.stdout).toContain("first\tfirst repo");
+      expect(listed.stdout).toContain("second\tsecond repo");
 
-    const registryBeforeRemove = await readFile(configPath, "utf8");
-    const removed = await runCli(["config", "remove", "scope-demo-repo", "--config", configPath], sandbox);
-    const registryAfterRemove = await readFile(configPath, "utf8").catch((error: unknown) =>
-      `<unreadable: ${error instanceof Error ? error.message : String(error)}>`
-    );
-    expectCliExitCode(
-      removed,
-      0,
-      "config remove (persistence result is reported before activation; stdout/stderr record activation outcome)",
-      `before:\n${registryBeforeRemove}\nafter:\n${registryAfterRemove}`
-    );
-    expect(removed.stdout).toContain("Removed repo_id=scope-demo-repo");
+      const checked = runBuiltCli(["config", "check", "--config", configPath], sandbox);
+      expectCliExitCode(checked, 0, "built config check with both registrations");
+      expect(checked.stdout).toContain("PASS 2 repo(s) validated.");
 
-    const empty = await runCli(["config", "list", "--config", configPath], sandbox);
-    expectCliExitCode(empty, 0, "config list after remove");
-    expect(empty.stdout).toContain("No approved repositories configured.");
+      const removeSecond = runBuiltCli(["config", "remove", "second", "--config", configPath], sandbox);
+      expectCliExitCode(removeSecond, 0, "built config remove after repeated edit");
+      expect(removeSecond.stdout).toContain("Removed repo_id=second");
+
+      const checkRemaining = runBuiltCli(["config", "check", "--config", configPath], sandbox);
+      expectCliExitCode(checkRemaining, 0, "built config check after remove");
+      expect(checkRemaining.stdout).toContain("PASS 1 repo(s) validated.");
+
+      const removeFirst = runBuiltCli(["config", "remove", "first", "--config", configPath], sandbox);
+      expectCliExitCode(removeFirst, 0, "built config remove final registration");
+      expect(removeFirst.stdout).toContain("Removed repo_id=first");
+
+      const empty = runBuiltCli(["config", "list", "--config", configPath], sandbox);
+      expectCliExitCode(empty, 0, "built config list after final remove");
+      expect(empty.stdout).toContain("No approved repositories configured.");
+    } finally {
+      await rm(sandbox, { recursive: true, force: true });
+    }
   });
 
   test("supports top-level gpt-repo add/list/check commands", async () => {
