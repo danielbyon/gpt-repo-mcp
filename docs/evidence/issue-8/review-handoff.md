@@ -710,6 +710,21 @@ The historical inherited-ACE findings remain accurate for the earlier
 candidate. The corrected candidate passed its Windows production fixtures;
 the earlier raw captures remain preserved for comparison.
 
+### Final Cubic results for the qualified tree
+
+These reviews ran on the same tree later committed as
+`4e7dd01cc9d6d142fae8aac538356bdf30d11f98`.
+
+| Invocation | Coverage and result | Disposition |
+| --- | --- | --- |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Cumulative approved-baseline range; exit `1`, P1 “Publication can silently alter inherited DACLs.” | The report cites preserved pre-correction runs. The corrected production fixture compares the descriptor after the helper exits and passed for the unmarked-inherited DACL under both Windows Node versions in run `46329017035`. Keep the old capture as historical evidence; it does not reproduce on the qualified candidate. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format text` | Cumulative rerun; exit `1`, P1 “Publisher accepts inherited DACLs after inheritance markers are lost” and P2 “Windows publisher exceeds the module size boundary.” | The P1 uses the same earlier captures and is superseded by the strict post-exit production qualification. The translation-unit split is a maintainability suggestion outside the approved scope. |
+| `cubic review --base 2e52c44f0b0c12d2045f8e261d9dc9fbbc2a0f32 --output-format json` | Correction delta; exit `0`, `issues: []`. | No correction-delta findings on this final run. |
+
+Both reviewers reported that Cubic could not access repository context and
+reviewed the local source and diff. The raw evidence, strict regression results,
+and review dispositions remain available for direct implementation review.
+
 Cubic ran, so the pinned process does not call for a separate Codex review.
 The current candidate still needs ChatGPT's direct inspection of the source,
 tests, and diagnostic evidence.
