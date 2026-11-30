@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { FileReader } from "../src/services/file-reader.js";
 import { PathSandbox } from "../src/services/path-sandbox.js";
 import { createRepoFixture } from "./fixtures/repo-fixture.js";
@@ -124,6 +124,24 @@ describe("FileReader", () => {
     await expect(reader.read({ path: "src/app.ts", max_bytes: 10 })).rejects.toMatchObject({
       code: "SIZE_LIMIT_EXCEEDED"
     });
+  });
+
+  test("preserves the internal error contract when the runtime cannot represent the decoded string", async () => {
+    const fixture = await createRepoFixture();
+    const reader = new FileReader(new PathSandbox(fixture.root));
+    const failure = new RangeError("Runtime string representation limit exceeded.");
+    const conversion = vi.spyOn(Buffer.prototype, "toString").mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    try {
+      await expect(reader.read({ path: "src/app.ts" })).rejects.toMatchObject({
+        code: "INTERNAL_ERROR",
+        message: failure.message
+      });
+    } finally {
+      conversion.mockRestore();
+    }
   });
 
   test("clamps the requested byte allowance to the active repository limit", async () => {

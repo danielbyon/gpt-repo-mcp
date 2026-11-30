@@ -51,8 +51,6 @@ Manual config remains supported. The following is a full policy-shape example fo
 
 The five limits below are upper bounds for each admitted request. Tool arguments can lower a limit but cannot raise it. `max_bytes_per_file` applies to both `repo_fetch_file` and each `repo_read_many` item. `max_total_bytes` counts the `size_bytes` of returned files. `max_tree_entries` and `max_depth` apply to `repo_tree` and the tree walks used by search, symbol context, task inventory, decision log, context map, change planning, project brief, and batch glob expansion. Some tools keep additional, smaller limits for their own work.
 
-Batch glob reads process one tree page at a time. When more pages remain, pass `repo_read_many.next_cursor` back unchanged to continue.
-
 File prefixes are read in 64 KiB chunks. A large allowed file can still use substantial memory because the complete returned prefix is held in memory.
 
 ```json

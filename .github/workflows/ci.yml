@@ -159,6 +159,16 @@ jobs:
           -t "pins the repository package inventory to its runtime files|requires both Windows native hosts only for Windows package builds|checks the parent route before treating an absent Windows host as optional"
           --reporter=verbose
 
+      - name: Windows affected repository read and derived-service suites
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          tests/bounded-read.test.ts tests/file-reader.test.ts
+          tests/repo-tree-service.test.ts tests/read-many.test.ts tests/search-service.test.ts
+          tests/context-map-service.test.ts tests/change-plan-service.test.ts tests/decision-log-service.test.ts
+          tests/project-brief-service.test.ts tests/symbol-context-service.test.ts tests/task-inventory-service.test.ts
+          tests/failure-diagnose-service.test.ts tests/semantic-review-service.test.ts tests/integration-review-service.test.ts
+          --reporter=verbose
+
       - name: Lint
         run: npm run lint
 
@@ -213,3 +223,13 @@ jobs:
           --fileParallelism=false
           --maxWorkers=1
           --testTimeout=15000
+
+      - name: macOS affected repository read and derived-service suites
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          tests/bounded-read.test.ts tests/file-reader.test.ts
+          tests/repo-tree-service.test.ts tests/read-many.test.ts tests/search-service.test.ts
+          tests/context-map-service.test.ts tests/change-plan-service.test.ts tests/decision-log-service.test.ts
+          tests/project-brief-service.test.ts tests/symbol-context-service.test.ts tests/task-inventory-service.test.ts
+          tests/failure-diagnose-service.test.ts tests/semantic-review-service.test.ts tests/integration-review-service.test.ts
+          --reporter=verbose

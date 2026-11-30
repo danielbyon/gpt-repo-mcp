@@ -11,17 +11,12 @@ export type BoundedReadResult = {
 /** Reads a file prefix in bounded chunks and checks whether more bytes remain past that prefix. */
 export async function readFilePrefix(
   absolutePath: string,
-  maxBytes: number,
-  maxBufferBytes = bufferConstants.MAX_LENGTH
+  maxBytes: number
 ): Promise<BoundedReadResult> {
   const handle = await open(absolutePath, "r");
   try {
     const requestedLimit = Math.max(0, Math.floor(maxBytes));
-    const representationLimit = Math.min(
-      bufferConstants.MAX_LENGTH,
-      Math.max(0, Math.floor(maxBufferBytes))
-    );
-    const readLimit = Math.min(requestedLimit, representationLimit);
+    const readLimit = Math.min(requestedLimit, bufferConstants.MAX_LENGTH);
     const chunks: Buffer[] = [];
     let totalBytes = 0;
     let reachedEnd = false;
@@ -34,7 +29,14 @@ export async function readFilePrefix(
         reachedEnd = true;
         break;
       }
-      chunks.push(chunk.subarray(0, bytesRead));
+      if (bytesRead === chunkSize) {
+        chunks.push(chunk);
+      } else {
+        // Keep only the bytes read instead of retaining the full chunk allocation.
+        const shortChunk = Buffer.allocUnsafeSlow(bytesRead);
+        chunk.copy(shortChunk, 0, 0, bytesRead);
+        chunks.push(shortChunk);
+      }
       totalBytes += bytesRead;
     }
 

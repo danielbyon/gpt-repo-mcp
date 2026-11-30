@@ -106,32 +106,4 @@ describe("SearchService", () => {
     expect(result.matched_count).toBe(0);
   });
 
-  test("continues searching when a truncated tree page has fewer than max_results", async () => {
-    const fixture = await createRepoFixture();
-    await writeFile(join(fixture.root, "src", "app.ts"), "const first = 'cursor-marker';\nconst second = 'cursor-marker';\n");
-    const service = new SearchService(new PathSandbox(fixture.root), {
-      max_tree_entries: 2,
-      max_depth: 8
-    });
-    const options = { query: "cursor-marker", include_globs: ["src/**/*.ts"], max_results: 1 };
-
-    const first = await service.search(options);
-    expect(first.results).toEqual([]);
-    expect(first.truncated).toBe(true);
-    expect(first.warnings).toContain("TREE_TRUNCATED");
-    expect(first.next_cursor).toBeDefined();
-
-    let page = first;
-    const results = [...first.results];
-    for (let pageIndex = 0; page.next_cursor && pageIndex < 30; pageIndex += 1) {
-      page = await service.search({ ...options, cursor: page.next_cursor });
-      results.push(...page.results);
-    }
-
-    expect(page.truncated).toBe(false);
-    expect(results.map((match) => [match.path, match.line])).toEqual([
-      ["src/app.ts", 1],
-      ["src/app.ts", 2]
-    ]);
-  });
 });

@@ -534,8 +534,8 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
     max_files: 2,
     max_bytes_per_file: 4,
     max_total_bytes: 5,
-    max_tree_entries: 2,
-    max_depth: 1
+  max_tree_entries: 200,
+  max_depth: 2
   };
   const newLimits = {
     max_files: 51,
@@ -545,7 +545,7 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
     max_depth: 9
   };
   const fixture = await createFixture({ limits: oldLimits });
-  const heldKeys = ["repo_tree", "repo_fetch_file", "repo_read_many:explicit", "repo_read_many:glob"];
+const heldKeys = ["repo_tree", "repo_fetch_file", "repo_read_many:explicit", "repo_read_many:glob", "repo_project_brief"];
   const admissions = Object.fromEntries(heldKeys.map((key) => [key, deferred<EffectiveHotRevision>()])) as Record<
     string,
     ReturnType<typeof deferred<EffectiveHotRevision>>
@@ -580,7 +580,9 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
   const deepDirectories = ["deep-limit", ...Array.from({ length: 7 }, (_, index) => `level-${index + 1}`)];
   const deepFilePath = [...deepDirectories, "large.txt"].join("/");
   const tooDeepFilePath = [...deepDirectories, "level-8", "too-deep.txt"].join("/");
-  const batchPaths = Array.from({ length: 51 }, (_, index) => `batch-${String(index).padStart(2, "0")}.txt`);
+const nestedLimitPath = "nested-limit/old-large.txt";
+const briefSourcePath = "consumer-nested/level/source.py";
+const batchPaths = Array.from({ length: 52 }, (_, index) => `batch-${String(index).padStart(2, "0")}.txt`);
   const totalPaths = [
     ...Array.from({ length: 6 }, (_, index) => `byte-budget/part-${index}.txt`),
     "byte-budget/final-byte.txt"
@@ -590,17 +592,21 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
     await mkdir(join(fixture.oldRoot, ...deepDirectories), { recursive: true });
     await mkdir(join(fixture.oldRoot, ...deepDirectories, "level-8"), { recursive: true });
     await mkdir(join(fixture.oldRoot, "byte-budget"), { recursive: true });
+  await mkdir(join(fixture.oldRoot, "nested-limit"), { recursive: true });
+  await mkdir(join(fixture.oldRoot, "consumer-nested", "level"), { recursive: true });
     await mkdir(join(fixture.oldRoot, "zz-many"), { recursive: true });
     await Promise.all([
       writeFile(join(fixture.oldRoot, deepFilePath), Buffer.alloc(128_001, 0x61)),
       writeFile(join(fixture.oldRoot, [...deepDirectories, "too-large.txt"].join("/")), Buffer.alloc(128_002, 0x62)),
       writeFile(join(fixture.oldRoot, tooDeepFilePath), "too deep"),
+    writeFile(join(fixture.oldRoot, nestedLimitPath), Buffer.alloc(8, 0x64)),
+    writeFile(join(fixture.oldRoot, briefSourcePath), "def consumer_marker():\n    return True\n"),
       ...batchPaths.map((path) => writeFile(join(fixture.oldRoot, path), "abc")),
       ...Array.from({ length: 6 }, (_, index) => writeFile(
         join(fixture.oldRoot, totalPaths[index]),
         Buffer.alloc(125_000, 0x63)
       )),
-      writeFile(join(fixture.oldRoot, totalPaths[6]), "x")
+    writeFile(join(fixture.oldRoot, totalPaths[6]), "xx")
     ]);
     for (let start = 0; start < 2_002; start += 100) {
       await Promise.all(Array.from({ length: Math.min(100, 2_002 - start) }, (_, offset) => {
@@ -624,9 +630,10 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
       repo_id: "fixture", paths: batchPaths, max_files: 52, max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
     });
     const oldGlobPromise = callRawTool(client, "repo_read_many", {
-      repo_id: "fixture", include_globs: ["deep-limit/**/*.txt"], max_files: 52,
+  repo_id: "fixture", include_globs: ["deep-limit/**/*.txt", "nested-limit/**/*.txt"], max_files: 52,
       max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
     });
+const oldProjectBriefPromise = callRawTool(client, "repo_project_brief", { repo_id: "fixture" });
 
     const admittedRevisions = await Promise.all(heldKeys.map((key) => admissions[key].promise));
     const initialRevision = fixture.store.capture();
@@ -650,9 +657,10 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
       max_bytes_per_file: 128_001, max_total_bytes: 1_000_000
     });
     const newGlobBatch = await callRawTool(client, "repo_read_many", {
-      repo_id: "fixture", include_globs: ["deep-limit/**/*.txt"], max_files: 52,
+  repo_id: "fixture", include_globs: ["deep-limit/**/*.txt", "nested-limit/**/*.txt"], max_files: 52,
       max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
     });
+const newProjectBrief = await callRawTool(client, "repo_project_brief", { repo_id: "fixture" });
 
     for (const key of heldKeys) releases[key].resolve();
 
@@ -667,39 +675,58 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
     const oldFile = await oldFilePromise;
     const oldBatch = await oldBatchPromise;
     const oldGlobBatch = await oldGlobPromise;
+const oldProjectBrief = await oldProjectBriefPromise;
     const oldTreeData = oldTree.structuredContent as { entries: Array<{ path: string }>; truncated: boolean };
     const oldBatchData = oldBatch.structuredContent as {
       files: Array<{ path: string }>;
       skipped: Array<{ path: string; reason: string }>;
       next_cursor?: string;
     };
-    const oldGlobData = oldGlobBatch.structuredContent as { files: Array<{ path: string }>; matched_count: number };
+const oldGlobData = oldGlobBatch.structuredContent as {
+  files: Array<{ path: string }>;
+  skipped: Array<{ path: string; reason: string }>;
+  matched_count: number;
+};
+const oldProjectBriefData = oldProjectBrief.structuredContent as { languages: string[] };
 
-    expect(oldTreeData.entries).toHaveLength(oldLimits.max_tree_entries);
+expect(oldTreeData.entries).toHaveLength(oldLimits.max_tree_entries);
     expect(oldTreeData.truncated).toBe(true);
     expect(JSON.stringify(oldFile)).toContain("SIZE_LIMIT_EXCEEDED");
     expect(oldBatchData.files.map((file) => file.path)).toEqual([batchPaths[0]]);
     expect(oldBatchData.skipped).toEqual([{ path: batchPaths[1], reason: "MAX_TOTAL_BYTES_EXCEEDED" }]);
     expect(oldBatchData.next_cursor).toBe("2");
-    expect(oldGlobData.files).toEqual([]);
-    expect(oldGlobData.matched_count).toBe(0);
+expect(oldGlobData.files).toEqual([]);
+expect(oldGlobData.matched_count).toBe(1);
+expect(oldGlobData.skipped).toEqual([{ path: nestedLimitPath, reason: "SIZE_LIMIT_EXCEEDED" }]);
+expect(oldProjectBriefData.languages).not.toContain("Python");
 
-    const newBatchData = newBatch.structuredContent as { files: Array<{ path: string }>; truncated: boolean };
+const newBatchData = newBatch.structuredContent as {
+  files: Array<{ path: string }>;
+  truncated: boolean;
+  next_cursor?: string;
+};
     expect(newBatchData.files).toHaveLength(newLimits.max_files);
-    expect(newBatchData.truncated).toBe(false);
-    const newTotalData = newTotalBatch.structuredContent as { files: Array<{ size_bytes: number }> };
-    expect(newTotalData.files.reduce((total, file) => total + file.size_bytes, 0)).toBe(newLimits.max_total_bytes);
+expect(newBatchData.truncated).toBe(true);
+expect(newBatchData.next_cursor).toBe(String(newLimits.max_files));
+const newTotalData = newTotalBatch.structuredContent as {
+  files: Array<{ size_bytes: number }>;
+  skipped: Array<{ path: string; reason: string }>;
+};
+expect(newTotalData.files.reduce((total, file) => total + file.size_bytes, 0)).toBe(newLimits.max_total_bytes - 1);
+expect(newTotalData.skipped).toEqual([{ path: totalPaths[6], reason: "MAX_TOTAL_BYTES_EXCEEDED" }]);
     const newGlobData = newGlobBatch.structuredContent as {
       files: Array<{ path: string; size_bytes: number }>;
       skipped: Array<{ path: string; reason: string }>;
     };
     expect(newGlobData.files.map(({ path, size_bytes }) => ({ path, size_bytes }))).toEqual([
-      { path: deepFilePath, size_bytes: 128_001 }
+  { path: deepFilePath, size_bytes: 128_001 },
+  { path: nestedLimitPath, size_bytes: 8 }
     ]);
     expect(newGlobData.skipped).toContainEqual({
       path: [...deepDirectories, "too-large.txt"].join("/"),
       reason: "SIZE_LIMIT_EXCEEDED"
     });
+expect((newProjectBrief.structuredContent as { languages: string[] }).languages).toContain("Python");
   } finally {
     for (const release of Object.values(releases)) release.resolve();
     await client?.close().catch(() => undefined);

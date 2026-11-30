@@ -17,11 +17,6 @@ export type SearchOptions = {
   cursor?: string;
 };
 
-type SearchCursor = {
-  offset: number;
-  treeCursor?: string;
-};
-
 export class SearchService {
   private readonly ignoreEngine = new IgnoreEngine();
   private readonly classifier = new FileClassifier(this.ignoreEngine);
@@ -34,14 +29,11 @@ export class SearchService {
   async search(options: SearchOptions) {
     const maxResults = Math.min(options.max_results ?? DEFAULT_LIMITS.max_search_results, DEFAULT_LIMITS.max_search_results);
     const contextLines = Math.min(options.context_lines ?? 0, 5);
-    const cursor = parseCursor(options.cursor);
-    const warnings: string[] = [];
+    const start = parseCursor(options.cursor);
     const tree = await new RepoTreeService(this.sandbox, this.treeLimits).tree({
       include_files: true,
-      respect_default_excludes: true,
-      cursor: cursor.treeCursor
+      respect_default_excludes: true
     });
-    if (tree.truncated) warnings.push("TREE_TRUNCATED");
     const matcher = createMatcher(options);
     const matches: Array<{
       path: string;
@@ -51,6 +43,8 @@ export class SearchService {
       before: string[];
       after: string[];
     }> = [];
+    const warnings: string[] = [];
+
     for (const entry of tree.entries) {
       if (entry.type !== "file") {
         continue;
@@ -85,23 +79,15 @@ export class SearchService {
     }
 
     matches.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.column - b.column);
-    const results = matches.slice(cursor.offset, cursor.offset + maxResults);
-    const nextIndex = cursor.offset + results.length;
-    const hasMoreMatches = nextIndex < matches.length;
-    const truncated = tree.truncated || hasMoreMatches;
-    const nextCursor = hasMoreMatches
-      ? cursor.treeCursor
-        ? encodeCursor(cursor.treeCursor, nextIndex)
-        : String(nextIndex)
-      : tree.truncated && tree.next_cursor
-        ? encodeCursor(tree.next_cursor, 0)
-        : undefined;
+    const results = matches.slice(start, start + maxResults);
+    const nextIndex = start + results.length;
+    const truncated = nextIndex < matches.length;
     return {
       results,
       matched_count: matches.length,
       returned_count: results.length,
       truncated,
-      next_cursor: nextCursor,
+      next_cursor: truncated ? String(nextIndex) : undefined,
       warnings
     };
   }
@@ -138,35 +124,10 @@ function isIncluded(path: string, includeGlobs: string[] = []): boolean {
   return includeGlobs.some((glob) => matchesGlob(path, glob));
 }
 
-function parseCursor(cursor?: string): SearchCursor {
+function parseCursor(cursor?: string): number {
   if (!cursor) {
-    return { offset: 0 };
-  }
-  if (cursor.startsWith("sr2:")) {
-    try {
-      const parsed = JSON.parse(Buffer.from(cursor.slice(4), "base64url").toString("utf8")) as {
-        tree_cursor?: unknown;
-        offset?: unknown;
-      };
-      if (
-        typeof parsed.tree_cursor === "string"
-        && parsed.tree_cursor.startsWith("v2:")
-        && Number.isSafeInteger(parsed.offset)
-        && (parsed.offset as number) >= 0
-      ) {
-        return { treeCursor: parsed.tree_cursor, offset: parsed.offset as number };
-      }
-    } catch {
-      return { offset: 0 };
-    }
-    return { offset: 0 };
+    return 0;
   }
   const parsed = Number.parseInt(cursor, 10);
-  return { offset: Number.isFinite(parsed) && parsed > 0 ? parsed : 0 };
-}
-
-/** Keeps the scanned tree page and match offset together for the next search request. */
-function encodeCursor(treeCursor: string, offset: number): string {
-  const payload = Buffer.from(JSON.stringify({ tree_cursor: treeCursor, offset })).toString("base64url");
-  return `sr2:${payload}`;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }

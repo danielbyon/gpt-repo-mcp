@@ -1,4 +1,4 @@
-import { constants as bufferConstants } from "node:buffer";
+import { Buffer, constants as bufferConstants } from "node:buffer";
 import type { FileHandle } from "node:fs/promises";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -69,6 +69,32 @@ describe("readFilePrefix", () => {
     expect(handle.close).toHaveBeenCalledOnce();
   });
 
+  test("copies a positive short read into a right-sized backing buffer", async () => {
+    const handle = createHandle((buffer, offset, _length, position) => {
+      if (position > 0) return 0;
+      buffer[offset] = 0x61;
+      return 1;
+    });
+    openOverride.mockResolvedValue(handle);
+    const originalConcat = Buffer.concat;
+    let retainedBackingBytes: number[] = [];
+    const concatSpy = vi.spyOn(Buffer, "concat").mockImplementation((chunks, totalLength) => {
+      retainedBackingBytes = chunks.map((chunk) => chunk.buffer.byteLength);
+      return originalConcat(chunks, totalLength);
+    });
+
+    try {
+      const result = await readFilePrefix("controlled-file", 1_000_000);
+
+      expect(result).toEqual({ buffer: Buffer.from("a"), truncated: false });
+      expect(retainedBackingBytes).toEqual([1]);
+      expect(handle.read).toHaveBeenCalledTimes(2);
+      expect(handle.close).toHaveBeenCalledOnce();
+    } finally {
+      concatSpy.mockRestore();
+    }
+  });
+
   test("treats a zero-byte read after short reads as EOF", async () => {
     const contents = Buffer.from("abc");
     const handle = createHandle(async (buffer, offset, length, position) => {
@@ -96,21 +122,6 @@ describe("readFilePrefix", () => {
     expect(handle.close).toHaveBeenCalledOnce();
   });
 
-  test("reports truncation when the requested prefix exceeds the representation limit", async () => {
-    const contents = Buffer.from("12345");
-    const handle = createHandle(async (buffer, offset, length, position) => {
-      const bytesRead = Math.min(length, contents.length - position);
-      if (bytesRead > 0) contents.copy(buffer, offset, position, position + bytesRead);
-      return bytesRead;
-    });
-    openOverride.mockResolvedValue(handle);
-
-    const result = await readFilePrefix("controlled-file", 10, 4);
-
-    expect(result).toEqual({ buffer: Buffer.from("1234"), truncated: true });
-    expect(handle.read.mock.calls.map((call) => call[2])).toEqual([4, 1]);
-    expect(handle.close).toHaveBeenCalledOnce();
-  });
 });
 
 function createHandle(

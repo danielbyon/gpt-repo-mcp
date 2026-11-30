@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_LIMITS } from "../policies/limits.js";
-import { RepoReaderError } from "../runtime/errors.js";
+import { RepoReaderError, toRepoReaderError } from "../runtime/errors.js";
 import { FileClassifier } from "./file-classifier.js";
 import { IgnoreEngine, isPublicEnvTemplatePath } from "./ignore-engine.js";
 import { PathSandbox } from "./path-sandbox.js";
@@ -55,7 +55,15 @@ export class FileReader {
       throw new RepoReaderError("BINARY_FILE_REJECTED", `Binary file blocked: ${resolved.repoPath}`);
     }
 
-    const rawText = content.toString("utf8");
+    let rawText: string;
+    try {
+      rawText = content.toString("utf8");
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw toRepoReaderError(error);
+      }
+      throw error;
+    }
     if (isPublicEnvTemplatePath(resolved.repoPath) && this.secretScanner.hasSecretValue(rawText)) {
       throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret candidate blocked: ${resolved.repoPath}`);
     }
