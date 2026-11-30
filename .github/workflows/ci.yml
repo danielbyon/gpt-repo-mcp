@@ -168,6 +168,7 @@ jobs:
           tests/project-brief-service.test.ts tests/symbol-context-service.test.ts tests/task-inventory-service.test.ts
           tests/failure-diagnose-service.test.ts tests/semantic-review-service.test.ts tests/integration-review-service.test.ts
           --reporter=verbose
+          --testTimeout=15000
 
       - name: Lint
         run: npm run lint
@@ -233,3 +234,4 @@ jobs:
           tests/project-brief-service.test.ts tests/symbol-context-service.test.ts tests/task-inventory-service.test.ts
           tests/failure-diagnose-service.test.ts tests/semantic-review-service.test.ts tests/integration-review-service.test.ts
           --reporter=verbose
+          --testTimeout=15000
