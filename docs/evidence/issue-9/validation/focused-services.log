@@ -1,0 +1,38 @@
+
+> gpt-repo-mcp@0.2.0 pretest
+> node scripts/build-windows-process-host.mjs && node scripts/build-windows-process-host.mjs --test && node scripts/build-windows-configuration-admin-host.mjs && node scripts/build-windows-configuration-admin-host.mjs --test && node scripts/build-configuration-publisher.mjs && node scripts/build-configuration-publisher.mjs --test
+
+ld: warning: search path '<OPTIONAL_LINKER_DIR>' is not a directory
+ld: warning: search path '<OPTIONAL_LINKER_DIR>' is not a directory
+
+> gpt-repo-mcp@0.2.0 test
+> vitest run tests/semantic-review-service.test.ts tests/failure-diagnose-service.test.ts tests/symbol-context-service.test.ts --reporter=verbose
+
+
+ RUN  v4.1.12 <TASK_WORKTREE>
+
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > returns bounded definitions, calls, implementations, dependents, and affected tests 104ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > returns concrete contract, schema, config, async, and test-gap findings 141ms
+ ✓ tests/failure-diagnose-service.test.ts > FailureDiagnoseService > normalizes validation evidence and correlates changes, symbols, work state, and allowed tests 154ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > reuses HEAD/worktree-keyed content-free cache 124ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > reports symbol-context truncation when the admitted tree-entry limit is reached 126ms
+ ✓ tests/failure-diagnose-service.test.ts > FailureDiagnoseService > reports symbol-context truncation when the admitted tree-entry limit is reached 127ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > rebuilds the symbol cache when captured tree bounds change 171ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > limits test-gap evidence to symbols within the admitted tree depth 124ms
+ ✓ tests/failure-diagnose-service.test.ts > FailureDiagnoseService > limits diagnosis symbol correlation to the admitted tree depth 126ms
+ ✓ tests/failure-diagnose-service.test.ts > FailureDiagnoseService > does not suggest focused validation when repository policy does not allow test paths 124ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > rebuilds version-one symbol caches without applying their default bounds 113ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > detects schema changes without migrations and authorization control-flow changes 153ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > does not report semantic findings for a pure internal file rename 168ms
+ ✓ tests/semantic-review-service.test.ts > SemanticReviewService > links failed validation to failure diagnosis without treating low-confidence findings as blockers 111ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > keeps concurrent symbol builds bound to their own tree limits in both publication orders 381ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > reports truncation and no matches without guessing 71ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > rejects and rebuilds a cache containing unsafe or extra metadata 99ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > writes a byte-bounded cache that the same service can reuse 95ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > reports and rebuilds an oversized cache entry 87ms
+ ✓ tests/symbol-context-service.test.ts > SymbolContextService > prunes stale cache files while preserving the current entry 88ms
+
+ Test Files  3 passed (3)
+      Tests  20 passed (20)
+   Start at  08:58:46
+   Duration  1.75s (transform 355ms, setup 46ms, import 839ms, tests 2.69s, environment 0ms)

@@ -3,12 +3,35 @@ import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/prom
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { PathSandbox } from "../src/services/path-sandbox.js";
 import { SymbolContextService } from "../src/services/symbol-context-service.js";
-import { SymbolIndexService } from "../src/services/symbol-index-service.js";
+import { SymbolIndexService, type SymbolIndex } from "../src/services/symbol-index-service.js";
 
 const execFileAsync = promisify(execFile);
+type AtomicPublisher = (path: string, value: unknown, publish: (path: string, value: unknown) => Promise<void>) => Promise<void>;
+
+const atomicWriteGate = vi.hoisted(() => ({
+  handler: undefined as AtomicPublisher | undefined
+}));
+
+vi.mock("../src/runtime/fs-helpers.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/runtime/fs-helpers.js")>();
+  return {
+    ...actual,
+    atomicWriteJson: async (path: string, value: unknown) => {
+      if (atomicWriteGate.handler) {
+        await atomicWriteGate.handler(path, value, actual.atomicWriteJson);
+      } else {
+        await actual.atomicWriteJson(path, value);
+      }
+    }
+  };
+});
+
+afterEach(() => {
+  atomicWriteGate.handler = undefined;
+});
 
 describe("SymbolContextService", () => {
   test("returns bounded definitions, calls, implementations, dependents, and affected tests", async () => {
@@ -50,6 +73,140 @@ describe("SymbolContextService", () => {
     const cacheText = await readFile(join(root, first.cache.path), "utf8");
     expect(cacheText).not.toContain("source secret marker");
     expect(cacheText).not.toContain(root);
+  });
+
+  test("rebuilds the symbol cache when captured tree bounds change", async () => {
+    const root = await fixture();
+    const sandbox = new PathSandbox(root);
+    const narrowLimits = { max_tree_entries: 2, max_depth: 2 };
+    const expandedLimits = { max_tree_entries: 2_001, max_depth: 9 };
+    const narrowService = new SymbolContextService(root, sandbox, narrowLimits);
+    const expandedService = new SymbolContextService(root, sandbox, expandedLimits);
+
+    const first = await narrowService.analyze({ repo_id: "fixture", symbols: ["run"] });
+    const cached = await narrowService.analyze({ repo_id: "fixture", symbols: ["run"] });
+    const cacheDocument = JSON.parse(await readFile(join(root, first.cache.path), "utf8")) as {
+      schema_version: number;
+      max_tree_entries: number;
+      max_depth: number;
+    };
+    const expanded = await expandedService.analyze({ repo_id: "fixture", symbols: ["run"] });
+    const narrowedAgain = await narrowService.analyze({ repo_id: "fixture", symbols: ["run"] });
+
+    expect(first.cache.hit).toBe(false);
+    expect(cached.cache.hit).toBe(true);
+    expect(cacheDocument).toMatchObject({ schema_version: 2, ...narrowLimits });
+    expect(expanded.cache.hit).toBe(false);
+    expect(expanded.warnings).toContain("SYMBOL_CACHE_PARAMETERS_CHANGED");
+    expect(expanded.scanned_file_count).toBeGreaterThan(first.scanned_file_count);
+    expect(narrowedAgain.cache.hit).toBe(false);
+    expect(narrowedAgain.warnings).toContain("SYMBOL_CACHE_PARAMETERS_CHANGED");
+    expect(narrowedAgain.scanned_file_count).toBe(first.scanned_file_count);
+  });
+
+  test("rebuilds version-one symbol caches without applying their default bounds", async () => {
+    const root = await fixture();
+    const service = new SymbolContextService(root, new PathSandbox(root), {
+      max_tree_entries: 2,
+      max_depth: 2
+    });
+    const first = await service.analyze({ repo_id: "fixture", symbols: ["run"] });
+    const cachePath = join(root, first.cache.path);
+    const legacy = JSON.parse(await readFile(cachePath, "utf8")) as Record<string, unknown>;
+    legacy.schema_version = 1;
+    delete legacy.max_tree_entries;
+    delete legacy.max_depth;
+    await writeFile(cachePath, JSON.stringify(legacy));
+
+    const rebuilt = await service.analyze({ repo_id: "fixture", symbols: ["run"] });
+
+    expect(rebuilt.cache.hit).toBe(false);
+    expect(rebuilt.warnings).toContain("SYMBOL_CACHE_INVALID_REBUILT");
+    expect(JSON.parse(await readFile(cachePath, "utf8"))).toMatchObject({
+      schema_version: 2,
+      max_tree_entries: 2,
+      max_depth: 2
+    });
+  });
+
+  test("keeps concurrent symbol builds bound to their own tree limits in both publication orders", async () => {
+    for (const firstPublisher of ["narrow", "expanded"] as const) {
+      const root = await fixture();
+      const deepFile = join(root, "src", "nested", "deep-only.ts");
+      await mkdir(join(root, "src", "nested"), { recursive: true });
+      await writeFile(deepFile, "export function deepOnly(): boolean { return true; }\n");
+      const sandbox = new PathSandbox(root);
+      const narrowLimits = { max_tree_entries: 20, max_depth: 2 };
+      const expandedLimits = { max_tree_entries: 2_001, max_depth: 9 };
+      const narrow = new SymbolIndexService(root, sandbox, { treeLimits: narrowLimits });
+      const expanded = new SymbolIndexService(root, sandbox, { treeLimits: expandedLimits });
+      const ready = deferred();
+      const releases = { narrow: deferred(), expanded: deferred() };
+      const arrivals: Array<{ publisher: "narrow" | "expanded"; path: string }> = [];
+
+      atomicWriteGate.handler = async (path, value, publish) => {
+        const index = value as SymbolIndex;
+        const publisher = index.max_depth === narrowLimits.max_depth ? "narrow" : "expanded";
+        arrivals.push({ publisher, path });
+        if (arrivals.length === 2) ready.resolve();
+        await releases[publisher].promise;
+        await publish(path, value);
+      };
+
+      const narrowPromise = narrow.load(200);
+      const expandedPromise = expanded.load(200);
+      try {
+        await ready.promise;
+        expect(arrivals.map(({ publisher }) => publisher).sort()).toEqual(["expanded", "narrow"]);
+        expect(new Set(arrivals.map(({ path }) => path)).size).toBe(1);
+
+        const otherPublisher = firstPublisher === "narrow" ? "expanded" : "narrow";
+        releases[firstPublisher].resolve();
+        await (firstPublisher === "narrow" ? narrowPromise : expandedPromise);
+        releases[otherPublisher].resolve();
+
+        const [narrowResult, expandedResult] = await Promise.all([narrowPromise, expandedPromise]);
+        expect(narrowResult.index.max_tree_entries).toBe(narrowLimits.max_tree_entries);
+        expect(narrowResult.index.max_depth).toBe(narrowLimits.max_depth);
+        expect(narrowResult.index.definitions.some((definition) => definition.name === "deepOnly")).toBe(false);
+        expect(expandedResult.index.max_tree_entries).toBe(expandedLimits.max_tree_entries);
+        expect(expandedResult.index.max_depth).toBe(expandedLimits.max_depth);
+        expect(expandedResult.index.definitions.some((definition) => definition.name === "deepOnly")).toBe(true);
+
+        const finalLimits = firstPublisher === "narrow" ? expandedLimits : narrowLimits;
+        const finalCache = JSON.parse(await readFile(join(root, narrowResult.cache_path), "utf8")) as SymbolIndex;
+        expect(finalCache).toMatchObject(finalLimits);
+
+        atomicWriteGate.handler = undefined;
+        const incompatible = firstPublisher === "narrow"
+          ? await narrow.load(200)
+          : await expanded.load(200);
+        expect(incompatible.cache_hit).toBe(false);
+        expect(incompatible.index.warnings).toContain("SYMBOL_CACHE_PARAMETERS_CHANGED");
+        expect(incompatible.index.definitions.some((definition) => definition.name === "deepOnly"))
+          .toBe(firstPublisher === "expanded");
+
+        const reused = firstPublisher === "narrow"
+          ? await narrow.load(200)
+          : await expanded.load(200);
+        expect(reused.cache_hit).toBe(true);
+        expect(reused.index.definitions.some((definition) => definition.name === "deepOnly"))
+          .toBe(firstPublisher === "expanded");
+
+        const narrowPublic = await new SymbolContextService(root, sandbox, narrowLimits)
+          .analyze({ repo_id: "fixture", symbols: ["run"] });
+        const expandedPublic = await new SymbolContextService(root, sandbox, expandedLimits)
+          .analyze({ repo_id: "fixture", symbols: ["run"] });
+        expect(narrowPublic.cache.key).toBe(expandedPublic.cache.key);
+        expect(narrowPublic.cache.path).toBe(expandedPublic.cache.path);
+        expect(narrowPublic.cache.path).toBe(narrowResult.cache_path);
+      } finally {
+        releases.narrow.resolve();
+        releases.expanded.resolve();
+        atomicWriteGate.handler = undefined;
+        await Promise.allSettled([narrowPromise, expandedPromise]);
+      }
+    }
   });
 
   test("reports truncation and no matches without guessing", async () => {
@@ -164,4 +321,12 @@ async function largeFixture(): Promise<string> {
     Array.from({ length: 200 }, (_, index) => `export function generated${index}(): number { return ${index}; }`).join("\n")
   );
   return root;
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }

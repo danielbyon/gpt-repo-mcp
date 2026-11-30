@@ -1,0 +1,30 @@
+
+> gpt-repo-mcp@0.2.0 build
+> tsup src/server.ts --format esm --dts --clean --external typescript && tsup src/cli/connect-gpt.ts --format esm --out-dir dist/cli --external typescript && node scripts/build-windows-process-host.mjs && node scripts/build-windows-configuration-admin-host.mjs && node scripts/build-configuration-publisher.mjs
+
+CLI Building entry: src/server.ts
+CLI Using tsconfig: tsconfig.json
+CLI tsup v8.5.1
+CLI Target: es2022
+CLI Cleaning output folder
+ESM Build start
+ESM dist/configuration-admin-windows-MSHXJGHJ.js 22.82 KB
+ESM dist/configuration-admin-posix-DK4FJAPI.js   20.92 KB
+ESM dist/chunk-IK73IKMP.js                       341.00 B
+ESM dist/chunk-DGLJYWWI.js                       8.44 KB
+ESM dist/server.js                               1013.01 KB
+ESM ⚡️ Build success in 74ms
+DTS Build start
+DTS ⚡️ Build success in 1904ms
+DTS dist/server.d.ts 13.43 KB
+CLI Building entry: src/cli/connect-gpt.ts
+CLI Using tsconfig: tsconfig.json
+CLI tsup v8.5.1
+CLI Target: es2022
+ESM Build start
+ESM dist/cli/configuration-admin-posix-IUFJJINV.js   20.88 KB
+ESM dist/cli/configuration-admin-windows-ZM4A6ZY2.js 22.78 KB
+ESM dist/cli/chunk-QKPP3ENG.js                       10.25 KB
+ESM dist/cli/connect-gpt.js                          59.72 KB
+ESM ⚡️ Build success in 19ms
+ld: warning: search path '<OPTIONAL_LINKER_DIR>' is not a directory

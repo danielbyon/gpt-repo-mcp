@@ -1,0 +1,27 @@
+
+> gpt-repo-mcp@0.2.0 test:issue-readiness
+> node --test scripts/tests/issue-readiness-checks.mjs
+
+✔ labeled open issue with no native blockers reports dependency clearance only (1.021708ms)
+✔ unlabeled open issue can clear dependencies without asserting agent readiness (0.120541ms)
+✔ ready-for-agent label does not override native blockers (0.165ms)
+✔ unlabeled issue with native blockers remains blocked (0.135834ms)
+✔ later dependency pages cannot hide an open blocker (0.08375ms)
+✔ same-number blockers in distinct repositories are not conflated (0.432834ms)
+✔ duplicate blocker entries across pages collapse by canonical repo and number (0.263625ms)
+✔ closed dependencies do not count as blockers but their identity must be valid (0.15525ms)
+✔ closed selected issues are never admitted (0.075958ms)
+✔ lookup failure, unexpected issue identity and malformed response fail closed (0.129416ms)
+✔ dependency lookup failures and incomplete pages fail closed (0.087416ms)
+✔ missing, malformed and inconsistent blocker repository identities fail closed (0.233625ms)
+✔ incorrect endpoint, repository and argv shape are rejected by the strict test double (0.166583ms)
+✔ bad issue CLI arguments cannot become GitHub flags (0.042834ms)
+✔ Node CLI invalid-input smoke requires no gh binary on Windows or POSIX (98.879917ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 216.566958

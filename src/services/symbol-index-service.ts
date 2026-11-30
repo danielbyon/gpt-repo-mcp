@@ -13,13 +13,12 @@ import {
   type SymbolImport,
   type SymbolLocation
 } from "../contracts/symbol-context.contract.js";
-import { DEFAULT_LIMITS } from "../policies/limits.js";
 import { RepoReaderError } from "../runtime/errors.js";
 import { atomicWriteJson } from "../runtime/fs-helpers.js";
 import { readFilePrefix } from "./bounded-read.js";
 import { GitService } from "./git-service.js";
 import { PathSandbox } from "./path-sandbox.js";
-import { RepoTreeService } from "./repo-tree-service.js";
+import { DEFAULT_REPO_TREE_LIMITS, RepoTreeService, type RepoTreeLimits } from "./repo-tree-service.js";
 import { extractSymbolSyntax, parseSymbolSource, type ParsedSymbolFile } from "./symbol-syntax-extractor.js";
 
 const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?)$/i;
@@ -33,9 +32,11 @@ const MAX_INDEX_IMPORTS = 10_000;
 const SafeRepoPathSchema = z.string().max(500).refine(isSafeRepoPath, { message: "Expected a safe repo-relative path." });
 const SafeIdSchema = z.string().min(1).max(800).refine((value) => !value.includes("\n") && !value.includes("\r"));
 const SymbolIndexCacheSchema = z.object({
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   cache_key: z.string().min(1).max(200),
   max_files: z.number().int().positive().max(500),
+  max_tree_entries: z.number().int().positive(),
+  max_depth: z.number().int().nonnegative(),
   definitions: z.array(SymbolDefinitionSchema.extend({ id: SafeIdSchema, path: SafeRepoPathSchema })).max(MAX_INDEX_DEFINITIONS),
   references: z.array(SymbolLocationSchema.extend({ symbol_id: SafeIdSchema, path: SafeRepoPathSchema, from_symbol_id: SafeIdSchema.optional() })).max(MAX_INDEX_RELATIONS),
   calls: z.array(SymbolCallSchema.extend({ from_symbol_id: SafeIdSchema, to_symbol_id: SafeIdSchema, path: SafeRepoPathSchema })).max(MAX_INDEX_RELATIONS),
@@ -49,9 +50,11 @@ const SymbolIndexCacheSchema = z.object({
 });
 
 export type SymbolIndex = {
-  schema_version: 1;
+  schema_version: 2;
   cache_key: string;
   max_files: number;
+  max_tree_entries: number;
+  max_depth: number;
   definitions: SymbolDefinition[];
   references: SymbolLocation[];
   calls: SymbolCall[];
@@ -69,11 +72,13 @@ export type SymbolIndexResult = { index: SymbolIndex; cache_path: string; cache_
 export type SymbolIndexServiceOptions = {
   maxCacheBytes?: number;
   maxCacheFiles?: number;
+  treeLimits?: RepoTreeLimits;
 };
 
 export class SymbolIndexService {
   private readonly maxCacheBytes: number;
   private readonly maxCacheFiles: number;
+  private readonly treeLimits: RepoTreeLimits;
 
   constructor(
     private readonly root: string,
@@ -82,6 +87,7 @@ export class SymbolIndexService {
   ) {
     this.maxCacheBytes = Math.max(4_096, options.maxCacheBytes ?? MAX_CACHE_BYTES);
     this.maxCacheFiles = Math.max(1, options.maxCacheFiles ?? MAX_CACHE_FILES);
+    this.treeLimits = options.treeLimits ?? DEFAULT_REPO_TREE_LIMITS;
   }
 
   async load(maxFiles: number): Promise<SymbolIndexResult> {
@@ -110,12 +116,13 @@ export class SymbolIndexService {
 
   private async build(cacheKey: string, maxFiles: number, initialWarnings: string[]): Promise<SymbolIndex> {
     const warnings = [...initialWarnings];
-    const tree = await new RepoTreeService(this.sandbox).tree({
+    const tree = await new RepoTreeService(this.sandbox, this.treeLimits).tree({
       include_files: true,
       include_generated: false,
       include_dependencies: false,
       respect_default_excludes: true,
-      page_size: DEFAULT_LIMITS.max_tree_entries,
+      max_depth: this.treeLimits.max_depth,
+      page_size: this.treeLimits.max_tree_entries,
       exclude_prefixes: [".chatgpt"]
     });
     const candidates = tree.entries
@@ -154,9 +161,11 @@ export class SymbolIndexService {
       warnings.push("SYMBOL_INDEX_LIMIT_REACHED");
     }
     return {
-      schema_version: 1,
+      schema_version: 2,
       cache_key: cacheKey,
       max_files: maxFiles,
+      max_tree_entries: this.treeLimits.max_tree_entries,
+      max_depth: this.treeLimits.max_depth,
       definitions: definitions.slice(0, MAX_INDEX_DEFINITIONS),
       references: references.slice(0, MAX_INDEX_RELATIONS),
       calls: calls.slice(0, MAX_INDEX_RELATIONS),
@@ -193,7 +202,11 @@ export class SymbolIndexService {
       if (!parsed.success || parsed.data.cache_key !== key) {
         return { missWarning: "SYMBOL_CACHE_INVALID_REBUILT" };
       }
-      if (parsed.data.max_files !== maxFiles) {
+      if (
+        parsed.data.max_files !== maxFiles
+        || parsed.data.max_tree_entries !== this.treeLimits.max_tree_entries
+        || parsed.data.max_depth !== this.treeLimits.max_depth
+      ) {
         return { missWarning: "SYMBOL_CACHE_PARAMETERS_CHANGED" };
       }
       const ids = new Set(parsed.data.definitions.map((definition) => definition.id));

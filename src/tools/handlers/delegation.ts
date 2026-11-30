@@ -80,7 +80,9 @@ export const writeIntegrationReviewHandler: ToolHandler = async (input, context)
     repo.root,
     new PathSandbox(repo.root),
     new OperationsPolicy(repo.operations),
-    new WritePolicy(repo.writes)
+    new WritePolicy(repo.writes),
+    undefined,
+    context.registry.limits
   ).write(args);
   audit({ tool: "repo_write_integration_review", repo_id: args.repo_id, paths: result.reviewed_paths, counts: { runs: result.run_ids.length, paths: result.path_count }, warnings: result.warnings });
   return createSuccessEnvelope(result, result.dry_run ? `Dry run checked integration review for ${result.run_ids.length} runs.` : `Wrote integration review for ${result.run_ids.length} runs and ${result.path_count} paths.`, { warnings: result.warnings });

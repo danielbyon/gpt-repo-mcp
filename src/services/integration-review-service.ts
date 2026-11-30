@@ -21,6 +21,7 @@ import { PathSandbox } from "./path-sandbox.js";
 import { hashCanonical } from "./product-contract-service.js";
 import { SemanticReviewService } from "./semantic-review-service.js";
 import { WritePolicy } from "./write-policy.js";
+import { DEFAULT_REPO_TREE_LIMITS, type RepoTreeLimits } from "./repo-tree-service.js";
 
 const INTEGRATION_ROOT = ".chatgpt/integration-reviews";
 const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024;
@@ -34,7 +35,8 @@ export class IntegrationReviewService {
     private readonly sandbox: PathSandbox,
     private readonly operationsPolicy: OperationsPolicy,
     private readonly writePolicy?: WritePolicy,
-    private readonly now: () => Date = () => new Date()
+    private readonly now: () => Date = () => new Date(),
+    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
   ) {
     this.git = new GitService(root);
     this.gate = new DelegationGateService(root);
@@ -116,7 +118,7 @@ export class IntegrationReviewService {
     }
 
     const validation = await this.readValidation(input.validation_id, status.head_sha, await this.git.worktreeFingerprint());
-    const semantic = await new SemanticReviewService(this.root, this.sandbox).review({
+    const semantic = await new SemanticReviewService(this.root, this.sandbox, this.treeLimits).review({
       repo_id: input.repo_id,
       paths: reviewedPaths,
       max_files: 500,

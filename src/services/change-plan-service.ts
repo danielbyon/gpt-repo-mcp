@@ -11,6 +11,7 @@ type ChangePlanOptions = Omit<ChangePlanInput, "repo_id">;
 export type ChangePlanLimits = {
   maxFiles: number;
   maxTreeEntries: number;
+  maxDepth: number;
   maxTreePages: number;
 };
 
@@ -32,6 +33,7 @@ export class ChangePlanService {
     this.limits = {
       maxFiles: limits.maxFiles ?? DEFAULT_LIMITS.max_change_plan_files,
       maxTreeEntries: limits.maxTreeEntries ?? DEFAULT_LIMITS.max_tree_entries,
+      maxDepth: limits.maxDepth ?? DEFAULT_LIMITS.max_depth,
       maxTreePages: limits.maxTreePages ?? DEFAULT_LIMITS.max_change_plan_tree_pages
     };
   }
@@ -42,6 +44,7 @@ export class ChangePlanService {
     const candidates = await this.collectCandidateFiles(options, warnings);
     const contextMap = await new ContextMapService(this.sandbox, {
       maxTreeEntries: this.limits.maxTreeEntries,
+      maxDepth: this.limits.maxDepth,
       maxFiles: this.limits.maxFiles
     }).map({
       goal: options.goal,
@@ -70,7 +73,10 @@ export class ChangePlanService {
   }
 
   private async collectCandidateFiles(options: ChangePlanOptions, warnings: string[]): Promise<string[]> {
-    const treeService = new RepoTreeService(this.sandbox);
+    const treeService = new RepoTreeService(this.sandbox, {
+      max_tree_entries: this.limits.maxTreeEntries,
+      max_depth: this.limits.maxDepth
+    });
     const candidates: string[] = [];
     let cursor: string | undefined;
     let pages = 0;
@@ -78,6 +84,7 @@ export class ChangePlanService {
     while (pages < this.limits.maxTreePages) {
       const tree = await treeService.tree({
         include_files: true,
+        max_depth: this.limits.maxDepth,
         respect_default_excludes: true,
         page_size: this.limits.maxTreeEntries,
         exclude_prefixes: [".chatgpt"],

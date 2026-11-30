@@ -111,4 +111,20 @@ describe("ChangePlanService", () => {
     expect(result.scan_complete).toBe(false);
     expect(result.warnings).toContain("TREE_SCAN_INCOMPLETE");
   });
+
+  test("uses captured tree depth in candidate and context scans", async () => {
+    const fixture = await createRepoFixture();
+    await mkdir(join(fixture.root, "aaa", "nested"), { recursive: true });
+    await writeFile(join(fixture.root, "aaa", "nested", "target.ts"), "export const target = 'deep-limit';\n");
+
+    const result = await new ChangePlanService(new PathSandbox(fixture.root), {
+      maxTreeEntries: 20,
+      maxDepth: 2
+    }).plan({
+      goal: "deep-limit",
+      include_globs: ["aaa/**/*.ts"]
+    });
+
+    expect(result.relevant_files.some((file) => file.path === "aaa/nested/target.ts")).toBe(false);
+  });
 });

@@ -3,7 +3,7 @@ import { DEFAULT_LIMITS } from "../policies/limits.js";
 import { readFilePrefix } from "./bounded-read.js";
 import { IgnoreEngine } from "./ignore-engine.js";
 import { PathSandbox } from "./path-sandbox.js";
-import { RepoTreeService } from "./repo-tree-service.js";
+import { DEFAULT_REPO_TREE_LIMITS, RepoTreeService, type RepoTreeLimits } from "./repo-tree-service.js";
 import type { DecisionLogInput, DecisionSource } from "../contracts/decision.contract.js";
 
 const DEFAULT_SOURCES: DecisionSource[] = ["docs", "readme", "agents", "package"];
@@ -19,7 +19,10 @@ type SourceHit = {
 export class DecisionLogService {
   private readonly ignoreEngine = new IgnoreEngine();
 
-  constructor(private readonly sandbox: PathSandbox) {}
+  constructor(
+    private readonly sandbox: PathSandbox,
+    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
+  ) {}
 
   async decisionLog(options: DecisionLogOptions = {}) {
     const includeSources = new Set(options.include_sources ?? DEFAULT_SOURCES);
@@ -53,10 +56,10 @@ export class DecisionLogService {
   }
 
   private async collectSources(includeSources: Set<DecisionSource>, warnings: string[]): Promise<SourceHit[]> {
-    const tree = await new RepoTreeService(this.sandbox).tree({
+    const tree = await new RepoTreeService(this.sandbox, this.treeLimits).tree({
       include_files: true,
-      max_depth: 4,
-      page_size: DEFAULT_LIMITS.max_tree_entries,
+      max_depth: Math.min(4, this.treeLimits.max_depth),
+      page_size: this.treeLimits.max_tree_entries,
       respect_default_excludes: true
     });
     if (tree.truncated) {

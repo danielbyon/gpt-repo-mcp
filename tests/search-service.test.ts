@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { PathSandbox } from "../src/services/path-sandbox.js";
 import { SearchService } from "../src/services/search-service.js";
@@ -88,4 +90,20 @@ describe("SearchService", () => {
       code: "VALIDATION_ERROR"
     });
   });
+
+  test("uses captured tree depth when searching nested files", async () => {
+    const fixture = await createRepoFixture();
+    await mkdir(join(fixture.root, "aaa", "nested"), { recursive: true });
+    await writeFile(join(fixture.root, "aaa", "nested", "target.ts"), "export const marker = 'limit-signal';\n");
+    const service = new SearchService(new PathSandbox(fixture.root), {
+      max_tree_entries: 20,
+      max_depth: 2
+    });
+
+    const result = await service.search({ query: "limit-signal", include_globs: ["aaa/**/*.ts"] });
+
+    expect(result.results).toEqual([]);
+    expect(result.matched_count).toBe(0);
+  });
+
 });

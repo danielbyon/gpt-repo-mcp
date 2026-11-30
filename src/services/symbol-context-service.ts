@@ -1,5 +1,6 @@
 import type { SymbolCall, SymbolContextInput, SymbolContextResult, SymbolDefinition } from "../contracts/symbol-context.contract.js";
 import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
+import { DEFAULT_REPO_TREE_LIMITS, type RepoTreeLimits } from "./repo-tree-service.js";
 import { SymbolIndexService } from "./symbol-index-service.js";
 
 const DEFAULT_MAX_FILES = 200;
@@ -7,7 +8,11 @@ const DEFAULT_MAX_SYMBOLS = 200;
 const DEFAULT_MAX_RELATIONS = 500;
 
 export class SymbolContextService {
-  constructor(private readonly root: string, private readonly sandbox: PathSandbox) {}
+  constructor(
+    private readonly root: string,
+    private readonly sandbox: PathSandbox,
+    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
+  ) {}
 
   async analyze(input: SymbolContextInput): Promise<SymbolContextResult> {
     const paths = [...new Set((input.paths ?? []).map(validateRepoPath))].sort();
@@ -17,7 +22,7 @@ export class SymbolContextService {
     const maxRelations = input.max_relations ?? DEFAULT_MAX_RELATIONS;
     const direction = input.direction ?? "both";
     const depth = input.depth ?? 1;
-    const loaded = await new SymbolIndexService(this.root, this.sandbox).load(maxFiles);
+    const loaded = await new SymbolIndexService(this.root, this.sandbox, { treeLimits: this.treeLimits }).load(maxFiles);
     const index = loaded.index;
     const seedIds = new Set(index.definitions
       .filter((definition) => names.includes(definition.name) || paths.includes(definition.path))

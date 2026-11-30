@@ -1,14 +1,29 @@
 import { describe, expect, test } from "vitest";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { RootRegistry } from "../src/services/root-registry.js";
 import type { ReadManyResult } from "../src/services/read-many-service.js";
 import { readManyHandler } from "../src/tools/handlers.js";
 import { createRepoFixture } from "./fixtures/repo-fixture.js";
 
-async function createContext() {
+type ReadManyTestLimits = {
+  max_files?: number;
+  max_bytes_per_file?: number;
+  max_total_bytes?: number;
+  max_tree_entries?: number;
+  max_depth?: number;
+};
+
+async function createContext(limits: ReadManyTestLimits = {}) {
   const fixture = await createRepoFixture();
   const registry = await RootRegistry.fromConfig({
     repos: [{ repo_id: "fixture", display_name: "Fixture", root: fixture.root }],
-    limits: { max_files: 3, max_bytes_per_file: 128_000, max_total_bytes: 750_000 }
+    limits: {
+      max_files: 3,
+      max_bytes_per_file: 128_000,
+      max_total_bytes: 750_000,
+      ...limits
+    }
   });
   return { fixture, context: { registry } };
 }
@@ -99,6 +114,44 @@ describe("repo_read_many", () => {
       { path: "src/controllers.ts", reason: "MAX_TOTAL_BYTES_EXCEEDED" }
     ]);
   });
+
+  test("clamps explicit per-file and cumulative byte allowances to active limits", async () => {
+    const { fixture, context } = await createContext({
+      max_bytes_per_file: 500_000,
+      max_total_bytes: 750_000
+    });
+    await writeFile(join(fixture.root, "docs", "first.bin"), Buffer.alloc(400_000, 1));
+    await writeFile(join(fixture.root, "docs", "second.bin"), Buffer.alloc(400_000, 2));
+    await writeFile(join(fixture.root, "docs", "oversized.bin"), Buffer.alloc(500_001, 3));
+
+    const result = await callReadMany({
+      repo_id: "fixture",
+      paths: ["docs/first.bin", "docs/second.bin", "docs/oversized.bin"],
+      max_bytes_per_file: 600_000,
+      max_total_bytes: 1_000_000
+    }, context);
+
+    expect(result.files.map((file) => file.path)).toEqual(["docs/first.bin"]);
+    expect(result.skipped).toEqual([
+      { path: "docs/second.bin", reason: "MAX_TOTAL_BYTES_EXCEEDED" },
+      { path: "docs/oversized.bin", reason: "SIZE_LIMIT_EXCEEDED" }
+    ]);
+  });
+
+  test("uses active depth limits while expanding nested glob paths", async () => {
+    const { fixture, context } = await createContext({ max_depth: 2, max_tree_entries: 20 });
+    await mkdir(join(fixture.root, "aaa", "nested"), { recursive: true });
+    await writeFile(join(fixture.root, "aaa", "nested", "target.txt"), "target");
+
+    const result = await callReadMany({
+      repo_id: "fixture",
+      include_globs: ["aaa/**/*.txt"]
+    }, context);
+
+    expect(result.files).toEqual([]);
+    expect(result.matched_count).toBe(0);
+  });
+
 });
 
 async function callReadMany(

@@ -35,11 +35,11 @@ export class ReadManyService {
       throw new RepoReaderError("VALIDATION_ERROR", "repo_read_many requires paths or include_globs.");
     }
 
-    const reader = new FileReader(this.sandbox);
+    const reader = new FileReader(this.sandbox, this.limits.max_bytes_per_file);
     const paths = await this.expandPaths(options);
     const start = parseCursor(options.cursor);
     const maxFiles = Math.min(options.max_files ?? this.limits.max_files, this.limits.max_files);
-    const maxTotalBytes = options.max_total_bytes ?? this.limits.max_total_bytes;
+    const maxTotalBytes = Math.min(options.max_total_bytes ?? this.limits.max_total_bytes, this.limits.max_total_bytes);
     const window = paths.slice(start, start + maxFiles);
     const files: ReadManyResult["files"] = [];
     const skipped: ReadManyResult["skipped"] = [];
@@ -77,7 +77,10 @@ export class ReadManyService {
   private async expandPaths(options: ReadManyOptions): Promise<string[]> {
     const explicitPaths = options.paths ?? [];
     const tree = options.include_globs?.length
-      ? await new RepoTreeService(this.sandbox).tree({ include_files: true, respect_default_excludes: true })
+      ? await new RepoTreeService(this.sandbox, {
+          max_tree_entries: this.limits.max_tree_entries,
+          max_depth: this.limits.max_depth
+        }).tree({ include_files: true, respect_default_excludes: true })
       : { entries: [] };
     const globPaths = (options.include_globs ?? []).flatMap((glob) =>
       tree.entries

@@ -1,7 +1,7 @@
 import { dirname, join, normalize, parse } from "node:path";
 import { readFile } from "node:fs/promises";
 import { DEFAULT_LIMITS } from "../policies/limits.js";
-import { RepoTreeService } from "./repo-tree-service.js";
+import { DEFAULT_REPO_TREE_LIMITS, RepoTreeService } from "./repo-tree-service.js";
 import { readFilePrefix } from "./bounded-read.js";
 import type { PathSandbox } from "./path-sandbox.js";
 import type {
@@ -17,6 +17,7 @@ type ContextMapOptions = Omit<ContextMapInput, "repo_id">;
 
 export type ContextMapLimits = {
   maxTreeEntries: number;
+  maxDepth: number;
   maxFiles: number;
 };
 
@@ -43,18 +44,23 @@ export class ContextMapService {
   ) {
     this.limits = {
       maxTreeEntries: limits.maxTreeEntries ?? DEFAULT_LIMITS.max_tree_entries,
+      maxDepth: limits.maxDepth ?? DEFAULT_REPO_TREE_LIMITS.max_depth,
       maxFiles: limits.maxFiles ?? DEFAULT_LIMITS.max_change_plan_files
     };
   }
 
   async map(options: ContextMapOptions = {}): Promise<ContextMapResult> {
     const warnings: string[] = [];
-    const tree = await new RepoTreeService(this.sandbox).tree({
+    const tree = await new RepoTreeService(this.sandbox, {
+      max_tree_entries: this.limits.maxTreeEntries,
+      max_depth: this.limits.maxDepth
+    }).tree({
       include_files: true,
       include_generated: true,
       include_dependencies: true,
       respect_default_excludes: true,
       page_size: this.limits.maxTreeEntries,
+      max_depth: this.limits.maxDepth,
       exclude_prefixes: [".chatgpt"]
     });
     if (tree.truncated) {

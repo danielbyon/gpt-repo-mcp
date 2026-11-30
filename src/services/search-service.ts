@@ -5,7 +5,7 @@ import { FileClassifier } from "./file-classifier.js";
 import { isExcludedByGlob, matchesGlob } from "./glob-service.js";
 import { IgnoreEngine } from "./ignore-engine.js";
 import { PathSandbox } from "./path-sandbox.js";
-import { RepoTreeService } from "./repo-tree-service.js";
+import { DEFAULT_REPO_TREE_LIMITS, RepoTreeService, type RepoTreeLimits } from "./repo-tree-service.js";
 
 export type SearchOptions = {
   query: string;
@@ -21,13 +21,16 @@ export class SearchService {
   private readonly ignoreEngine = new IgnoreEngine();
   private readonly classifier = new FileClassifier(this.ignoreEngine);
 
-  constructor(private readonly sandbox: PathSandbox) {}
+  constructor(
+    private readonly sandbox: PathSandbox,
+    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
+  ) {}
 
   async search(options: SearchOptions) {
     const maxResults = Math.min(options.max_results ?? DEFAULT_LIMITS.max_search_results, DEFAULT_LIMITS.max_search_results);
     const contextLines = Math.min(options.context_lines ?? 0, 5);
     const start = parseCursor(options.cursor);
-    const tree = await new RepoTreeService(this.sandbox).tree({
+    const tree = await new RepoTreeService(this.sandbox, this.treeLimits).tree({
       include_files: true,
       respect_default_excludes: true
     });

@@ -152,6 +152,20 @@ describe("TaskInventoryService", () => {
     expect(sandbox.resolvedPaths).not.toContain(".chatgpt/backlog.md");
   });
 
+  test("uses the captured depth limit while scanning task files", async () => {
+    const fixture = await createRepoFixture();
+    await mkdir(join(fixture.root, "aaa", "nested"), { recursive: true });
+    await writeFile(join(fixture.root, "aaa", "nested", "task.ts"), "// TODO: beyond configured depth\n");
+
+    const result = await new TaskInventoryService(new PathSandbox(fixture.root), {
+      maxTreeEntries: 20,
+      maxDepth: 2
+    }).inventory({ include_globs: ["aaa/**/*.ts"] });
+
+    expect(result.tasks).toEqual([]);
+    expect(result.scan_complete).toBe(true);
+  });
+
   test("skips secret candidates, default excludes, and binary files", async () => {
     const fixture = await createRepoFixture();
     await writeFile(join(fixture.root, ".env"), "TODO=do-not-return\n");

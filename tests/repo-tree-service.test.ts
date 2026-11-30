@@ -46,6 +46,23 @@ describe("RepoTreeService", () => {
     expect(result.entries.some((entry) => entry.path === "src/app.ts")).toBe(false);
   });
 
+  test("clamps requested depth and page size to the captured tree limits", async () => {
+    const fixture = await createRepoFixture();
+    await mkdir(join(fixture.root, "src", "nested", "deeper"), { recursive: true });
+    await writeFile(join(fixture.root, "src", "nested", "deeper", "file.ts"), "export {};");
+    const service = new RepoTreeService(new PathSandbox(fixture.root), {
+      max_tree_entries: 2,
+      max_depth: 1
+    });
+
+    const result = await service.tree({ include_files: true, max_depth: 10, page_size: 10 });
+    const nested = await service.tree({ path: "src", include_files: true, max_depth: 10, page_size: 10 });
+
+    expect(result.entries).toHaveLength(2);
+    expect(result.truncated).toBe(true);
+    expect(nested.entries.some((entry) => entry.path === "src/nested/deeper/file.ts")).toBe(false);
+  });
+
   test("paginates deterministic tree entries with cursor", async () => {
     const fixture = await createRepoFixture();
     const sandbox = new PathSandbox(fixture.root);

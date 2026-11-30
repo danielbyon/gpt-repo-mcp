@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_LIMITS } from "../policies/limits.js";
-import { RepoReaderError } from "../runtime/errors.js";
+import { RepoReaderError, toRepoReaderError } from "../runtime/errors.js";
 import { FileClassifier } from "./file-classifier.js";
 import { IgnoreEngine, isPublicEnvTemplatePath } from "./ignore-engine.js";
 import { PathSandbox } from "./path-sandbox.js";
@@ -20,7 +20,10 @@ export class FileReader {
   private readonly classifier = new FileClassifier(this.ignoreEngine);
   private readonly secretScanner = new SecretScanner();
 
-  constructor(private readonly sandbox: PathSandbox) {}
+  constructor(
+    private readonly sandbox: PathSandbox,
+    private readonly maxBytesPerFile: number = DEFAULT_LIMITS.max_bytes_per_file
+  ) {}
 
   async read(options: FetchFileOptions) {
     const resolved = await this.sandbox.resolve(options.path);
@@ -42,7 +45,7 @@ export class FileReader {
       throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret candidate blocked: ${resolved.repoPath}`);
     }
 
-    const maxBytes = Math.min(options.max_bytes ?? DEFAULT_LIMITS.max_bytes_per_file, DEFAULT_LIMITS.max_bytes_per_file);
+    const maxBytes = Math.min(options.max_bytes ?? this.maxBytesPerFile, this.maxBytesPerFile);
     const { buffer: content, truncated } = await readFilePrefix(resolved.absolutePath, maxBytes);
     if (truncated) {
       throw new RepoReaderError("SIZE_LIMIT_EXCEEDED", `File exceeds max_bytes: ${resolved.repoPath}`);
@@ -52,7 +55,15 @@ export class FileReader {
       throw new RepoReaderError("BINARY_FILE_REJECTED", `Binary file blocked: ${resolved.repoPath}`);
     }
 
-    const rawText = content.toString("utf8");
+    let rawText: string;
+    try {
+      rawText = content.toString("utf8");
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw toRepoReaderError(error);
+      }
+      throw error;
+    }
     if (isPublicEnvTemplatePath(resolved.repoPath) && this.secretScanner.hasSecretValue(rawText)) {
       throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret candidate blocked: ${resolved.repoPath}`);
     }

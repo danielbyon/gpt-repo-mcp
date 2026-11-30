@@ -97,4 +97,17 @@ describe("ContextMapService", () => {
     expect(result.truncated).toBe(true);
     expect(result.warnings).toContain("CONTEXT_FILE_LIMIT_REACHED");
   });
+
+  test("uses captured tree depth when building import edges", async () => {
+    const fixture = await createRepoFixture();
+    await mkdir(join(fixture.root, "aaa", "nested"), { recursive: true });
+    await writeFile(join(fixture.root, "aaa", "nested", "deep.ts"), "import '../../../src/app.js';\n");
+
+    const result = await new ContextMapService(new PathSandbox(fixture.root), {
+      maxTreeEntries: 20,
+      maxDepth: 2
+    }).map();
+
+    expect(result.import_edges.some((edge) => edge.from === "aaa/nested/deep.ts")).toBe(false);
+  });
 });
