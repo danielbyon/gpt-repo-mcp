@@ -55,7 +55,11 @@ The original raw manifest remains unchanged. Published copies of the original re
 
 ### Evidence follow-up review
 
-A read-only follow-up inspected evidence candidate `9380d3f0d0b4602a13a281cfef955ab501e27e33`. It confirmed the validation-binding finding was resolved, but kept the bootstrap finding open because the first follow-up registry summary did not expose an auditable record set. It also found the machine-specific linker path in published validation and review logs. The next evidence candidate adds a digest table for all 33 registered roots and the task-worktree path, and replaces the linker path with `<OPTIONAL_LINKER_DIR>`. These documentation changes are pending a final read-only check; the source and test tree remains unchanged from reviewed candidate `b25a9658...`.
+A read-only follow-up inspected evidence candidate `9380d3f0d0b4602a13a281cfef955ab501e27e33`. It confirmed the validation-binding finding was resolved, but kept the bootstrap finding open because the first follow-up registry summary did not expose an auditable record set. It also found a machine-specific linker path in published validation and review logs. Candidate `5d17171fbc586af129dc26d148da295a654b144b` added the complete 33-root digest table, the task-worktree digest, and path redactions.
+
+The final follow-up verified the table against the locally retained structured `repo_list_roots` response: all 33 path digests match, and the task-worktree digest is absent. It verified the validation and redaction manifests and confirmed the local linker and evidence paths are not present in the published copies. The primary paths it identified were `bootstrap-registry-observation.md`, `redaction-map.md`, `validation/manifest.md`, and this cumulative review; it did not retain line-slice ranges for that follow-up.
+
+The validation finding is resolved. The current registry query is source-verifiable; the historical bootstrap response itself was never retained. That historical observation remains explicitly operator-recorded, with the current read-only query as corroborating evidence. No enrollment was attempted. The only remaining provenance limit is the unavailable original bootstrap response payload.
 
 ## Local evidence-packet review
 
@@ -63,4 +67,4 @@ The required local `cubic review` of the evidence-only correction first reported
 
 ## Final-candidate binding
 
-The implementation and test changes reviewed above are in `b25a9658c7d098287066c9e7becc42e3d6416ec0`. Later readiness commits contain evidence documentation only; they do not change `src/` or `tests/`. The final PR head and its CI run are recorded in the PR description so the exact published candidate remains visible without misattributing the original reviews to a newer tree.
+The implementation and test changes reviewed above are in `b25a9658c7d098287066c9e7becc42e3d6416ec0`. Later readiness commits contain evidence documentation only; they do not change `src/` or `tests/`. The evidence-correction review is bound to `5d17171fbc586af129dc26d148da295a654b144b`. The final PR head and its CI run are recorded in the PR description so the exact published candidate remains visible without misattributing the original reviews to a newer tree.
