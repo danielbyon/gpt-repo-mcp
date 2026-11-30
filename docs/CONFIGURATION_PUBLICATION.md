@@ -116,16 +116,29 @@ local macOS arm64 run is supplementary. The package verifier compares the
 packed publisher binary with the built host binary and checks that test-only
 fault-injection helpers are absent from the archive.
 
-The supplemental local run passed on Darwin kernel `27.2.0`, arm64, Node
-`v26.13.1`, using a local POSIX filesystem. Hosted run
+Hosted run
+[46332167097](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46332167097)
+passed all six CI jobs. The Linux and macOS 15 Intel publisher qualification
+jobs passed on Node 20 and 22. Both Windows publisher qualification jobs passed
+on Windows Server 2025 Datacenter, build `10.0.26100`, x64, using the
+GitHub-hosted image `windows-2025-vs2026` version `20261123.321.1` and local
+NTFS. They ran on Node `v20.20.2` and `v22.23.5`. This qualifies the tested
+Windows environment only. Other Windows versions and builds, and remote
+filesystems, have not been qualified.
+
+The earlier hosted run
 [46268263380](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46268263380)
-passed the Ubuntu and macOS 15 Intel jobs on Node 20 and 22. Both Windows jobs
-failed the production unmarked inherited-DACL case on Windows Server 2025
-Datacenter x64, local NTFS, with Node `20.20.2` and `22.23.5`: after publication,
-the three inherited ACE markers were cleared even though the publisher reported
-`published`. Windows qualification remains blocked for this case. See the
-[diagnosis](evidence/issue-8/windows-inheritance-diagnosis.md) and its
-[raw capture](evidence/issue-8/windows-production-unmarked-inherited-run-46268263380.jsonl).
+also passed its Ubuntu and macOS 15 Intel publisher jobs on Node 20 and 22. Its
+Windows failure involved the production unmarked inherited-DACL case on a
+pre-correction candidate, where three inherited ACE markers were cleared after
+publication even though the publisher reported `published`. The
+[historical diagnosis](evidence/issue-8/windows-inheritance-diagnosis.md) and
+[raw capture](evidence/issue-8/windows-production-unmarked-inherited-run-46268263380.jsonl)
+record that earlier result. The current Windows qualification is passing within
+the environment stated above.
+
+The supplementary local run passed on Darwin kernel `27.2.0`, arm64, Node
+`v26.13.1`, using a local POSIX filesystem.
 
 Run the focused checks with:
 
