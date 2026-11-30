@@ -608,6 +608,108 @@ GitHub review was requested.
 | `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Cumulative approved-baseline range; exit `0`, one P1 at `native/windows/config-publisher.cpp:1355`: “Windows publisher reports success despite known inherited-DACL corruption.” Repository context was unavailable. | Accepted as the reproduced publication blocker. The two Windows jobs and raw run `46287919903` confirm it. |
 | `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Latest cumulative rerun; exit `0`, one P1 at `.github/workflows/ci.yml:126`: “Windows publisher qualification is guaranteed to fail.” Repository context was unavailable. The finding notes that the strict test records the known Windows failure and the workflow runs it on both Node versions. | Keep the qualification check red until the publisher satisfies the contract. Do not suppress the failing test or weaken its assertions. |
 
+## 2026-11-29 bounded Windows descriptor correction
+
+Commit `77ca023c115b5d31116a23d22164d47bfac93229` corrects the descriptor
+acquisition and protected-DACL edit path. The publisher reads owner, group, and
+DACL with `GetSecurityInfo` mask `0x7`, then reads the required access-SACL
+fields into a separate descriptor allocation. Component pointers remain tied
+to their respective allocations. Before setting a staging DACL, the publisher
+compares it with the original and skips the write when the state already
+matches. Owner/group and required SACL handling remain independent. Strict
+protected-DACL checks and the existing narrow `SE_DACL_AUTO_INHERITED`
+allowance remain in force. The handle-based replacement operation is
+unchanged.
+
+The production diagnostic trace hooks, checkpoint serialization, redundant
+postpublication reads, and CI trace-artifact upload are removed. The regression
+tests inspect the actual production binary with a small independent native
+descriptor inspector. Historical raw traces and the diagnosis above remain
+preserved; they describe the previous implementation and were not invalidated
+by this correction.
+
+### Windows qualification
+
+CI run [46329017035](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46329017035)
+completed all six jobs successfully. Both Windows jobs passed the full built-CLI
+suite, actual Windows package archive verification, production publisher
+qualification, process supervision, distinct-SID enforcement, trusted dispatch,
+helper package hygiene, and lint.
+
+The production publisher ran on Windows Server 2025 Datacenter build
+`10.0.26100`, x64, with local NTFS. The hosted image was
+`windows-2025-vs2026` version `20261123.321.1`. Both Node `20.20.2` and
+`22.23.5` passed. The publisher tests cover default, protected, mixed
+explicit/inherited, inherited-only, and unmarked inherited DACLs, including
+repeated edits of a publisher-created protected registry. They compare ordered
+ACE bytes and control fields, exercise inherited parent ACE addition and
+removal against untouched siblings, and verify the required access-SACL fields.
+The independent inspector reads owner/group/DACL and access-SACL fields
+separately on the production result.
+
+This qualifies the listed Windows Server 2025 image and local NTFS fixture
+environment only. It does not establish behavior on other Windows versions,
+runner images, or filesystems. In particular, the earlier trace remains valid
+evidence of the old `0x1F7` query behavior; the new production run demonstrates
+the corrected `0x7` acquisition path on the supported fixtures.
+
+### CLI and local validation
+
+The built CLI add/list/check/remove sequence, including repeated edits of the
+publisher-created registry, passed on both Windows Node versions. This resolves
+the separate protected-DACL `config remove` failure recorded above; it was not
+treated as the inherited-marker failure's root cause.
+
+On Darwin `27.2.0` arm64 with Node `v26.13.1`, `npm test` passed 1,662 tests in
+120 files; 69 tests in two files were skipped. The focused built-CLI suite
+passed 34 tests, and the publisher suite passed 13 tests with 18 Windows-only
+tests skipped. Typecheck, lint, public hygiene, package archive verification,
+and `actionlint .github/workflows/ci.yml` passed. The Darwin publisher digest
+remained `c9e2852e00743f81b9bea6d37272b84d6373ee91b7c209773c750b395c3007d4`.
+
+### Cubic review for the correction
+
+| Invocation | Coverage and result | Disposition |
+| --- | --- | --- |
+| `cubic review --base 2e52c44f0b0c12d2045f8e261d9dc9fbbc2a0f32 --output-format json` | Correction delta before this evidence update; exit `0`, `issues: []`. Repository context was unavailable. | No delta findings. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Cumulative range; exit `1`, P2 observations about remote POSIX filesystems and CLI module concentration. | Outside this bounded Windows correction; neither finding concerns changed paths in this delta. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format text` | Cumulative range; exit `1`, repeated the prior inherited-ACE-loss finding based on the preserved pre-correction diagnosis. | The production Windows qualification in run `46329017035` passed the unmarked-inherited fixture on both Node versions. Retain the historical finding and qualify support only for the exact environment above. |
+
+### Final Cubic reruns
+
+| Invocation | Coverage and result | Disposition |
+| --- | --- | --- |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Cumulative approved-baseline range including this evidence update; exit `1`, one P2: “Split the publisher into focused modules.” | This is a module-decomposition suggestion, not a correctness finding. Splitting the existing publisher would expand the approved scope and is deferred. |
+| `cubic review --base 2e52c44f0b0c12d2045f8e261d9dc9fbbc2a0f32 --output-format json` | Correction delta including this evidence update; exit `0`, `issues: []`. | No correction-delta findings. |
+
+The approved plan, bootstrap artifact, `never-enrolled` task-root disposition,
+and its rationale remain recorded above. PR #76 remains draft and Issue #8
+remains open. No live MCP lifecycle or configuration operation was performed.
+
+### Final review observations
+
+| Invocation | Coverage and result | Disposition |
+| --- | --- | --- |
+| `cubic review --base 2e52c44f0b0c12d2045f8e261d9dc9fbbc2a0f32 --output-format json` | Correction delta; exit `1`, P1 asking for a security read after publisher handles close. | The production qualification synchronously waits for the helper to exit, then uses the independent native inspector on fresh handles and strictly compares the published DACL. The unmarked-inherited fixture passed on both qualified Node versions. Adding another production read would exceed the explicit investigation boundary and has no reproducing failure behind it. |
+| `cubic review --base 2e52c44f0b0c12d2045f8e261d9dc9fbbc2a0f32 --output-format text` | Correction delta rerun; exit `0`, no issues found. | No delta finding remained on this rerun. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Cumulative range; exit `1`, P1 stating Windows qualification was known to fail and P1 suggesting the publisher be split into modules. | Run `46329017035` passed all six jobs, including both Windows qualification jobs. Module decomposition would expand the approved scope and is deferred. |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format text` | Cumulative range; exit `1`, P2 stating that PowerShell recovery commands alter paths containing curly quotes. | The renderer doubles both typographic single-quote characters. Microsoft documents that PowerShell treats smart quotes as quote marks and requires them to be escaped in single-quoted strings. The Windows argument-capture test asserts the exact path containing both characters and passed on both Node versions. See [Microsoft's quoting rules](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules?view=powershell-5.1). |
+
+These reviews lacked authenticated repository context, so Cubic assessed the
+local diff and source. The P1/P2 observations are retained with their evidence
+and dispositions. Publisher and argument-capture assertions remain strict.
+
+### Latest review rerun
+
+| Invocation | Coverage and result | Disposition |
+| --- | --- | --- |
+| `cubic review --base cab36d447be0daf9c3e12e6baccc55bd6ee8f2b9 --output-format json` | Cumulative range after recording review evidence; exit `1`, P2 “Followed parent reparse points bypass validation” and P2 “Split the publisher’s security and publication responsibilities.” | Existing parent reparse resolution is intentional: the opened parent handle is canonicalized and checked for local NTFS, and newly created descendants are checked without following reparse points. Splitting the publisher is outside the approved scope. |
+| `cubic review --base 2e52c44f0b0c12d2045f8e261d9dc9fbbc2a0f32 --output-format json` | Correction delta after recording review evidence; exit `1`, P1 “Drops the post-close security verification.” | The production qualification waits for helper exit, then independently inspects the published file on fresh handles and checks strict DACL equality. Both Windows qualification runs passed. Another production read would exceed the explicit investigation boundary and no tested descriptor class reproduces a post-close change. |
+
+The historical inherited-ACE findings remain accurate for the earlier
+candidate. The corrected candidate passed its Windows production fixtures;
+the earlier raw captures remain preserved for comparison.
+
 Cubic ran, so the pinned process does not call for a separate Codex review.
 The current candidate still needs ChatGPT's direct inspection of the source,
 tests, and diagnostic evidence.
