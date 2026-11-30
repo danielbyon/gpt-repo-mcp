@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 import { PathSandbox } from "../src/services/path-sandbox.js";
+import type { RepoTreeLimits } from "../src/services/repo-tree-service.js";
 import { SemanticReviewService } from "../src/services/semantic-review-service.js";
 
 const execFileAsync = promisify(execFile);
@@ -28,6 +29,30 @@ describe("SemanticReviewService", () => {
     expect(contract?.related_paths).toContain("tests/api.test.ts");
     expect(result.ship_readiness.status).toBe("review_required");
     expect(result.summary.blocking).toBeGreaterThan(0);
+  });
+
+  test("reports symbol-context truncation when the admitted tree-entry limit is reached", async () => {
+    const root = await baseFixture();
+    await writeFile(join(root, "src", "api.ts"), "export interface ApiResponse { ok: boolean; next: string }\n");
+
+    const result = await review(root, {}, { max_tree_entries: 1, max_depth: 9 });
+
+    expect(result.reviewed_paths).toEqual(["src/api.ts"]);
+    expect(result.truncated).toBe(true);
+    expect(result.warnings).toContain("SEMANTIC_SYMBOL_CONTEXT_TRUNCATED");
+  });
+
+  test("limits test-gap evidence to symbols within the admitted tree depth", async () => {
+    const root = await baseFixture();
+    await writeFile(join(root, "src", "api.ts"), [
+      "export interface ApiResponse { ok: boolean; next: string }",
+      "export function handle(): string { return 'changed'; }"
+    ].join("\n"));
+
+    const result = await review(root, { categories: ["test_gap"] }, { max_tree_entries: 2_001, max_depth: 1 });
+    const testGap = result.findings.find((finding) => finding.category === "test_gap");
+
+    expect(testGap).toMatchObject({ confidence: "low", affected_symbols: [], related_paths: [] });
   });
 
   test("detects schema changes without migrations and authorization control-flow changes", async () => {
@@ -74,8 +99,12 @@ describe("SemanticReviewService", () => {
   });
 });
 
-async function review(root: string, options: { paths?: string[]; categories?: Array<"test_gap"> } = {}) {
-  return new SemanticReviewService(root, new PathSandbox(root)).review({ repo_id: "fixture", ...options });
+async function review(
+  root: string,
+  options: { paths?: string[]; categories?: Array<"test_gap"> } = {},
+  treeLimits?: RepoTreeLimits
+) {
+  return new SemanticReviewService(root, new PathSandbox(root), treeLimits).review({ repo_id: "fixture", ...options });
 }
 
 async function baseFixture(): Promise<string> {

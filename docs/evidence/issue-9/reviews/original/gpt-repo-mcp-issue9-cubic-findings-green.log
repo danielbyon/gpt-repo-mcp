@@ -1,0 +1,47 @@
+
+> gpt-repo-mcp@0.2.0 pretest
+> node scripts/build-windows-process-host.mjs && node scripts/build-windows-process-host.mjs --test && node scripts/build-windows-configuration-admin-host.mjs && node scripts/build-windows-configuration-admin-host.mjs --test && node scripts/build-configuration-publisher.mjs && node scripts/build-configuration-publisher.mjs --test
+
+ld: warning: search path '/usr/local/lib' is not a directory
+ld: warning: search path '/usr/local/lib' is not a directory
+
+> gpt-repo-mcp@0.2.0 test
+> vitest run tests/read-many.test.ts tests/search-service.test.ts --reporter=dot
+
+
+ RUN  v4.1.12 /Users/daniel/.codex/worktrees/issue-9-effective-read-limits/gpt-repo-mcp
+
+········stderr | tests/read-many.test.ts > repo_read_many > rejects calls without paths or include globs
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","warnings":["VALIDATION_ERROR"]}
+
+stderr | tests/read-many.test.ts > repo_read_many > reads explicit files and reports policy-blocked files as skipped
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts"],"counts":{"returned":1,"skipped":2},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > supports include and exclude globs
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/users.controller.ts"],"counts":{"returned":1,"skipped":0},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > enforces max_files with a resumable cursor
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts","src/controllers.ts"],"counts":{"returned":2,"skipped":0},"truncated":true}
+
+stderr | tests/read-many.test.ts > repo_read_many > enforces max_files with a resumable cursor
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/admin.controller.ts"],"counts":{"returned":1,"skipped":0},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > enforces max_total_bytes and keeps stable skipped reason codes
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["src/app.ts"],"counts":{"returned":1,"skipped":1},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > clamps explicit per-file and cumulative byte allowances to active limits
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":["docs/first.bin"],"counts":{"returned":1,"skipped":2},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > uses active depth limits while expanding nested glob paths
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":[],"counts":{"returned":0,"skipped":0},"truncated":false}
+
+stderr | tests/read-many.test.ts > repo_read_many > reports incomplete glob expansion when the configured tree page is truncated
+{"level":"audit","tool":"repo_read_many","repo_id":"fixture","paths":[],"counts":{"returned":0,"skipped":0},"truncated":true}
+
+········
+
+ Test Files  2 passed (2)
+      Tests  16 passed (16)
+   Start at  04:13:14
+   Duration  764ms (transform 423ms, setup 36ms, import 648ms, tests 99ms, environment 0ms)
+

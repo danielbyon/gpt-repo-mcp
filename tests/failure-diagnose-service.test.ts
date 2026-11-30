@@ -7,6 +7,7 @@ import { describe, expect, test } from "vitest";
 import { FailureDiagnoseService } from "../src/services/failure-diagnose-service.js";
 import { OperationsPolicy } from "../src/services/operations-policy.js";
 import { PathSandbox } from "../src/services/path-sandbox.js";
+import type { RepoTreeLimits } from "../src/services/repo-tree-service.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -32,6 +33,28 @@ describe("FailureDiagnoseService", () => {
     expect(result.correlations.touched_paths).toContain("src/service.ts");
   });
 
+  test("reports symbol-context truncation when the admitted tree-entry limit is reached", async () => {
+    const root = await fixture();
+    const result = await service(root, { max_tree_entries: 1, max_depth: 9 }).diagnose({ repo_id: "fixture" });
+
+    expect(result.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "src/service.ts", code: "TS2322" })
+    ]));
+    expect(result.candidates[0]?.path).toBe("src/service.ts");
+    expect(result.truncated).toBe(true);
+    expect(result.warnings).toContain("FAILURE_SYMBOL_CONTEXT_TRUNCATED");
+  });
+
+  test("limits diagnosis symbol correlation to the admitted tree depth", async () => {
+    const root = await fixture();
+    const result = await service(root, { max_tree_entries: 2_001, max_depth: 1 }).diagnose({ repo_id: "fixture" });
+
+    expect(result.candidates[0]).toMatchObject({ path: "src/service.ts", symbols: [], affected_tests: [] });
+    expect(result.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "src/service.ts", code: "TS2322" })
+    ]));
+  });
+
   test("does not suggest focused validation when repository policy does not allow test paths", async () => {
     const root = await fixture();
     const result = await new FailureDiagnoseService(root, new PathSandbox(root), new OperationsPolicy({ enabled: true, validation_enabled: true }))
@@ -40,12 +63,12 @@ describe("FailureDiagnoseService", () => {
   });
 });
 
-function service(root: string): FailureDiagnoseService {
+function service(root: string, treeLimits?: RepoTreeLimits): FailureDiagnoseService {
   return new FailureDiagnoseService(root, new PathSandbox(root), new OperationsPolicy({
     enabled: true,
     validation_enabled: true,
     validation_test_path_globs: ["tests/**"]
-  }));
+  }), treeLimits);
 }
 
 async function fixture(): Promise<string> {
