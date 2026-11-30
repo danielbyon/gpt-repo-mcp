@@ -49,9 +49,13 @@ The reviewer traced the existing tree and Symbol Index limit paths. No actionabl
 Two evidence findings were reported:
 
 1. **P2, validation binding:** the first packet described a test tree based on `8a5996bd...`, omitted the referenced local test/coverage output files, and could not bind its Windows/macOS status to `b25a9658...`. The affected and focused suites, full suite, and repository checks were rerun at `b25a9658...`. Their readable transcripts and SHA-256 digests are now included under `../validation/`; the final PR candidate's Windows and macOS results are linked from the PR description.
-2. **P3, bootstrap provenance:** the published bootstrap note summarized the registry response without attaching its payload. The note now labels the bootstrap observation as operator-recorded and states that the original response was not retained. A separate read-only registry query on 2026-11-30 again returned 33 roots and did not list the Issue #9 task worktree. No enrollment was attempted. Absolute paths are redacted in the published record.
+2. **P3, bootstrap provenance:** the published bootstrap note summarized the registry response without attaching its payload. The note now labels that historical observation as operator-recorded and states that the original response was not retained. A separate read-only registry query on 2026-11-30 is documented in [the registry snapshot](../bootstrap-registry-observation.md): its canonical structured result has SHA-256 `20d381edb1dcbe5b0e363f2eaaa7a2bc444fe7bcac933aaadc920a38c1683fba`, and the published table lists SHA-256 for all 33 roots alongside the task-worktree path digest, which is absent from the result. This current query corroborates the `never-enrolled` disposition without pretending to restore the missing historical payload. No enrollment was attempted.
 
 The original raw manifest remains unchanged. Published copies of the original review logs redact local filesystem paths and normalize log line endings; the redaction map records their published hashes. The bootstrap record also redacts local paths and labels the missing original response payload.
+
+### Evidence follow-up review
+
+A read-only follow-up inspected evidence candidate `9380d3f0d0b4602a13a281cfef955ab501e27e33`. It confirmed the validation-binding finding was resolved, but kept the bootstrap finding open because the first follow-up registry summary did not expose an auditable record set. It also found the machine-specific linker path in published validation and review logs. The next evidence candidate adds a digest table for all 33 registered roots and the task-worktree path, and replaces the linker path with `<OPTIONAL_LINKER_DIR>`. These documentation changes are pending a final read-only check; the source and test tree remains unchanged from reviewed candidate `b25a9658...`.
 
 ## Local evidence-packet review
 

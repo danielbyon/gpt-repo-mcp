@@ -2,7 +2,7 @@
 
 The original local review records contain personal filesystem paths. The public copies keep the review findings, source anchors, timestamps, and results while replacing local paths and normalizing log line endings. The original manifest remains byte-for-byte unchanged and continues to record the raw original log sizes and digests. Raw unredacted copies remain in the task's local ignored evidence directory; they are not included in the PR.
 
-`<LOCAL_HOME>` replaces a local home-directory prefix. `<TASK_WORKTREE>` replaces the absolute Issue #9 worktree root. `<LOCAL_COVERAGE_CONFIG>` replaces the ignored local coverage-config path shown by Vitest; the measured coverage scope is listed in [validation.md](validation.md). The bootstrap note was rewritten to retain its repository, branch, baseline, and enrollment disposition while omitting absolute paths and labeling observations whose raw response was not retained. Log copies have one trailing newline and no extra blank lines.
+`<LOCAL_HOME>` replaces a local home-directory prefix. `<TASK_WORKTREE>` replaces the absolute Issue #9 worktree root. `<LOCAL_COVERAGE_CONFIG>` replaces the ignored local coverage-config path shown by Vitest; the measured coverage scope is listed in [validation.md](validation.md). `<OPTIONAL_LINKER_DIR>` replaces the machine-specific linker warning path. The registry snapshot replaces every absolute root with its SHA-256 digest and includes the task-worktree digest for comparison. The bootstrap note was rewritten to retain its repository, branch, baseline, and enrollment disposition while omitting absolute paths and labeling observations whose raw response was not retained. Log copies have one trailing newline and no extra blank lines.
 
 ## Bootstrap and supplementary review records
 
@@ -23,9 +23,9 @@ The left column in [the original manifest](reviews/original/original-evidence-ma
 | `reviews/original/gpt-repo-mcp-issue9-cubic-review-bounded.log` | `b2ca165cc63104099f094e14259ba445b8f0cc10d39a2528e206fdfa12c58767` |
 | `reviews/original/gpt-repo-mcp-issue9-cubic-review-pagination.log` | `21ed9040b275a71f751a46d737a4684dc155af40456c9244bad1f5aec107e246` |
 | `reviews/original/gpt-repo-mcp-issue9-cubic-final.log` | `94bb57881c0e12da3e37eeb2a6f660baccd49d2d782ec8907792348c180e0379` |
-| `reviews/original/gpt-repo-mcp-issue9-cubic-findings-final.log` | `30b4531fb600e85f6b9f7f6ad4f272fe3b1c0069d7dc07771b502d001cedb85f` |
+| `reviews/original/gpt-repo-mcp-issue9-cubic-findings-final.log` | `6b3146f1556e5b53c856bfe40a7cc38891befd53f96cd3795eb0254735255a9e` |
 | `reviews/original/gpt-repo-mcp-issue9-cubic-search-fix.log` | `e2be8aa86dad583ed180c83aa4c67aa6a3a7e13cb6f9f801f294dce45829117c` |
-| `reviews/original/gpt-repo-mcp-issue9-cubic-findings-red.log` | `cc2dabe174c01d63a7d636589bbac7305ee583156030b0ddf0c82569263f33b0` |
-| `reviews/original/gpt-repo-mcp-issue9-cubic-findings-green.log` | `70b5ca37ef7583dcc592146f44a08ac2218e6453f81a1de087d5e86440489d80` |
+| `reviews/original/gpt-repo-mcp-issue9-cubic-findings-red.log` | `b32ed96aa716438a33fec1ff6239aeb346b42b06e71ba248fa9bf3e08767cedd` |
+| `reviews/original/gpt-repo-mcp-issue9-cubic-findings-green.log` | `67d631f55daaa52f2cdffc4521b332f0f439d161855179193e325ea4d1ec7b0c` |
 | `reviews/original/gpt-repo-mcp-issue9-cubic-review-final.log` | `6dabb924cf9fede155fc085189f977bd4c393266f987f1eb44ed5ca8c128ebea` |
 | `reviews/original/gpt-repo-mcp-issue9-cubic-review-rerun.log` | `0c79229dd05d83eeb71ce44faf5e775e46fce5cf0764e6d9a45dee8196cb662b` |

@@ -2,8 +2,8 @@
 > gpt-repo-mcp@0.2.0 pretest
 > node scripts/build-windows-process-host.mjs && node scripts/build-windows-process-host.mjs --test && node scripts/build-windows-configuration-admin-host.mjs && node scripts/build-windows-configuration-admin-host.mjs --test && node scripts/build-configuration-publisher.mjs && node scripts/build-configuration-publisher.mjs --test
 
-ld: warning: search path '/usr/local/lib' is not a directory
-ld: warning: search path '/usr/local/lib' is not a directory
+ld: warning: search path '<OPTIONAL_LINKER_DIR>' is not a directory
+ld: warning: search path '<OPTIONAL_LINKER_DIR>' is not a directory
 
 > gpt-repo-mcp@0.2.0 test
 > vitest run tests/semantic-review-service.test.ts tests/failure-diagnose-service.test.ts tests/symbol-context-service.test.ts --reporter=verbose

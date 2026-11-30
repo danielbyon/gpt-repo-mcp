@@ -38,7 +38,7 @@ Coverage was collected for `bounded-read.ts`, `file-reader.ts`, `read-many-servi
 
 ## Repository checks
 
-`npm run typecheck`, `npm run lint`, `npm run check:public`, `npm run test:issue-readiness`, `npm run build`, `actionlint .github/workflows/ci.yml`, and `git diff --cached --check` passed. The issue-readiness script reported 15/15 checks passing. The build exited successfully and emitted the existing linker warning that `/usr/local/lib` is absent on this machine.
+`npm run typecheck`, `npm run lint`, `npm run check:public`, `npm run test:issue-readiness`, `npm run build`, `actionlint .github/workflows/ci.yml`, and `git diff --cached --check` passed. The issue-readiness script reported 15/15 checks passing. The build exited successfully and emitted the existing warning that an optional linker search directory is absent on this machine; the path is redacted in the published transcript.
 
 The focused, affected-suite, full-suite, and repository-check transcripts are in [validation](validation/). Published transcripts redact local filesystem paths; their SHA-256 digests and redaction details are in [the validation manifest](validation/manifest.md) and [the evidence redaction map](redaction-map.md).
 

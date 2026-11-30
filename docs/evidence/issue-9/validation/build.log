@@ -27,4 +27,4 @@ ESM dist/cli/configuration-admin-windows-ZM4A6ZY2.js 22.78 KB
 ESM dist/cli/chunk-QKPP3ENG.js                       10.25 KB
 ESM dist/cli/connect-gpt.js                          59.72 KB
 ESM ⚡️ Build success in 19ms
-ld: warning: search path '/usr/local/lib' is not a directory
+ld: warning: search path '<OPTIONAL_LINKER_DIR>' is not a directory
