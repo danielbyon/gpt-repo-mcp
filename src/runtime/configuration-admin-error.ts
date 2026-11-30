@@ -3,7 +3,8 @@ export class ConfigurationAdminIpcError extends Error {
   constructor(
     readonly code: string,
     readonly phase: "pre-dispatch" | "indeterminate",
-    message: string
+    message: string,
+    readonly serverPid?: number
   ) {
     super(message);
     this.name = "ConfigurationAdminIpcError";

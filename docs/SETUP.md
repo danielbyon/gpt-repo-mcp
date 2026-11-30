@@ -78,7 +78,15 @@ Run `cp config.example.json config.local.json`. This creates a valid empty local
 
 ## Reload Configuration
 
-After the server starts, edit the selected config and run:
+`add` and `remove` save the config once, then ask a reachable matching server to
+reload it. Use `--instance <PID>` when several servers share the same config:
+
+```bash
+npm run add -- /path/to/repo --mode read --instance <PID>
+npm run remove -- <repo_id> --instance <PID>
+```
+
+Use `config:reload` when you edit the file by hand or need to retry activation:
 
 ```bash
 npm run config:reload
@@ -88,11 +96,30 @@ The command uses the existing source order: `--config`, `GPT_REPO_CONFIG`,
 `REPO_READER_CONFIG`, then `./config.local.json`. It reloads only a live server
 whose recorded config source matches the selected path. If more than one server
 matches, choose one with `npm run config:reload -- --instance <PID>`. The PID
-narrows the choice but does not skip the source check.
+narrowing still requires an exact source match.
 
 Each connection and probe has a two-second absolute deadline. A reload
 acknowledgment has a 30-second absolute deadline. If the acknowledgment is lost
 after dispatch, the CLI reports that the reload outcome is indeterminate.
+
+An add or remove saves the file before contacting the server. If no matching
+endpoint is reachable, the command exits successfully and prints the exact
+config path plus a manual reload or restart instruction. A save with multiple
+matching endpoints exits with an error and lists their PIDs; choose one with
+`--instance`. An explicit PID that is unavailable or uses another source also
+returns an error and does not fall back to another instance.
+
+If the server rejects an activation attempt, the saved file remains available
+for correction and retry. The rejection reports that this attempt activated no
+configuration; it does not describe the server's current live state. If the
+acknowledgment is indeterminate, check the selected process first:
+
+```bash
+npm run config:status -- --instance <PID>
+```
+
+When a removal is saved but activation is not confirmed, the previous server
+revision may still expose the removed repository until reload or restart.
 
 `npm run mcp` starts the server with `GPT_REPO_CONFIG=./config.local.json`, which
 matches the CLI's implicit default. A server started without either config
@@ -135,6 +162,13 @@ npm run add -- /path/to/your/repo
 
 The CLI adds the first approved local repository root to the empty `config.local.json`. It prompts for a permission mode when stdin is interactive: `read`, `write`, or `ship`. Non-interactive runs default to read mode.
 
+The config publisher rejects a final-component symbolic link on POSIX and a
+reparse point on Windows. Point the selected config path directly at its file.
+Parent directories still resolve normally, and the CLI creates missing config
+parent directories. See [Migration](MIGRATION.md#configuration-paths) for the
+upgrade steps and the [publication guide](CONFIGURATION_PUBLICATION.md) for the
+platform boundary.
+
 Use explicit mode flags when you want predictable setup:
 
 ```bash
@@ -156,6 +190,53 @@ Permission mode summary:
 | `read` | Read-only repository tools; writes and local operations stay disabled. |
 | `write` | Read tools plus broad repo-local writes guarded by hard denied paths, secret checks, path sandboxing, and size limits. |
 | `ship` | Same write policy as `write`, plus local validation, stage, commit, recover, and cleanup operations. |
+
+## Register a Task Worktree
+
+Register a worktree only after creating it explicitly. Give it a distinct `repo_id`
+and use its canonical absolute root so it remains separate from the primary checkout:
+
+```bash
+git worktree add -b feature/review /worktrees/repo-review
+TASK_ROOT="$(cd "$(git -C /worktrees/repo-review rev-parse --show-toplevel)" && pwd -P)"
+REGISTRY="/absolute/path/to/intended-server-config.json"
+```
+
+`TASK_ROOT` is the physical, canonical root; `gpt-repo add` checks and stores
+that absolute path.
+
+Give this task worktree a `repo_id` that is distinct from every other
+registration, even when another registration points into the same repository.
+
+Use the absolute registry path confirmed for the intended server. Check it before
+editing. Confirm that the status response shows the intended server PID and
+that its `Source` matches the exact registry path. If several instances use that
+source, select the intended PID. The example path and PID are illustrative.
+Rehearse the procedure with a disposable registry and isolated server. The
+owner retains control of any live MCP instance.
+
+```bash
+npm run config:status -- --instance 24190 --config "$REGISTRY"
+npm run check:config -- --config "$REGISTRY"
+npm run add -- "$TASK_ROOT" --id repo-review --mode read --config "$REGISTRY" --instance 24190
+```
+
+Use `--instance` when a server PID must be selected. Choose the least permission
+authorized for the work, normally `read`; use `write` or `ship` only when that
+broader access has been explicitly approved. `check:config` validates the saved
+document offline and does not activate it.
+
+A saved registration and a confirmed activation are separate results. Treat the
+worktree as active only after the intended server acknowledges the accepted
+generation and fingerprint, then verify the exact `repo_id` and canonical root
+through `repo_list_roots` on the intended connection. If no matching endpoint is
+reachable, the file may be saved while activation remains unconfirmed. Use the
+printed reload command to retry that saved edit; it retains the selected PID
+when one was specified. After an uncertain acknowledgement, check
+`config:status` first. If the endpoint is stopped, its owner can restart it
+with this registry path. Do not repeat `add` or `remove` to recover. Only the
+MCP server owner may start, stop, or restart that server or change its live
+connection.
 
 ## List Repositories
 
@@ -296,9 +377,9 @@ Use GPT Repo MCP. Which repositories can you access?
 | `npm run mcp` | Start only the local MCP server. |
 | `npm run tunnel` | Start only the ngrok tunnel. |
 | `npm run list` | List approved repositories. |
-| `npm run add -- <path>` | Add an approved repository root. |
+| `npm run add -- <path> [--instance <PID>]` | Add a repository and activate it in a matching server. |
 | `npm run add -- <path> --mode <mode>` | Add a repository root with explicit `read`, `write`, or `ship` mode. |
-| `npm run remove -- <repo_id>` | Remove an approved repository root. |
+| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate it in a matching server. |
 | `npm run check:config` | Validate local config. |
 | `npm test -- tests/tool-contracts.test.ts tests/mcp-contract.test.ts` | Run focused MCP contract checks. |
 

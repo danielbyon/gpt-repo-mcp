@@ -8,6 +8,12 @@ import { DEFAULT_OPERATIONS_POLICY, SHIP_VALIDATION_TEST_PATH_GLOBS } from "../p
 import { DEFAULT_WRITE_POLICY } from "../policies/write-defaults.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
 import { ConfigurationAdminIpcError } from "../runtime/configuration-admin-error.js";
+import { ConfigurationAdminTargetError } from "../runtime/configuration-admin-client.js";
+import {
+  publishConfiguration,
+  validateConfigurationPath,
+  type ConfigurationPublicationOutcome
+} from "../runtime/configuration-publisher.js";
 import { createConfigurationSourceIdentity, type ConfigurationSourceIdentity } from "../config/config-source-identity.js";
 import {
   loadConfig,
@@ -39,6 +45,7 @@ type CliIo = {
     allowNoSource: boolean;
     instancePid?: number;
   }) => Promise<ConfigurationAdminStatusResponse>;
+  configurationPublisher?: typeof publishConfiguration;
 };
 
 type AddOptions = {
@@ -47,6 +54,7 @@ type AddOptions = {
   repoIdOverride?: string;
   displayNameOverride?: string;
   path?: string;
+  instancePid?: number;
 };
 
 type PermissionMode = "read" | "write" | "ship";
@@ -55,8 +63,8 @@ const usage = [
   "Usage:",
   "  gpt-repo doctor [--config <path>]",
   "  gpt-repo list [--config <path>]",
-  "  gpt-repo add <path> [--mode read|write|ship] [--id <repo_id>] [--name <display_name>] [--allow-non-git] [--config <path>]",
-  "  gpt-repo remove <repo_id> [--config <path>]",
+  "  gpt-repo add <path> [--mode read|write|ship] [--id <repo_id>] [--name <display_name>] [--allow-non-git] [--instance <PID>] [--config <path>]",
+  "  gpt-repo remove <repo_id> [--instance <PID>] [--config <path>]",
   "  gpt-repo config reload [--instance <PID>] [--config <path>]",
   "  gpt-repo config status [--instance <PID>] [--config <path>]",
   "  gpt-repo check [--config <path>]",
@@ -90,11 +98,11 @@ export async function runConnectGptCli(argv: string[], io: CliIo = defaultIo()):
     }
 
     if (command.name === "add") {
-      return await handleAdd(command.args, configPath, io);
+      return await handleAdd(command.args, configPath, configSelection.selected_value, io);
     }
 
     if (command.name === "remove") {
-      return await handleRemove(command.args, configPath, io);
+      return await handleRemove(command.args, configPath, configSelection.selected_value, io);
     }
 
     if (command.name === "check") {
@@ -110,11 +118,11 @@ export async function runConnectGptCli(argv: string[], io: CliIo = defaultIo()):
     }
 
     if (args[1] === "add") {
-      return await handleAdd(args.slice(2), configPath, io);
+      return await handleAdd(args.slice(2), configPath, configSelection.selected_value, io);
     }
 
     if (args[1] === "remove") {
-      return await handleRemove(args.slice(2), configPath, io);
+      return await handleRemove(args.slice(2), configPath, configSelection.selected_value, io);
     }
 
     if (args[1] === "check") {
@@ -248,11 +256,17 @@ async function handleList(configPath: string, io: CliIo): Promise<number> {
   return 0;
 }
 
-async function handleAdd(args: string[], configPath: string, io: CliIo): Promise<number> {
+async function handleAdd(
+  args: string[],
+  configPath: string,
+  selectedPath: string,
+  io: CliIo
+): Promise<number> {
   const options = parseAddArgs(args);
   if (!options.path) {
     throw new CliError("Missing path for `gpt-repo add <path>`.");
   }
+  await requireSupportedConfigPath(configPath);
   const mode = await resolvePermissionMode(options, io);
 
   const candidatePath = resolve(io.cwd, options.path);
@@ -292,21 +306,26 @@ async function handleAdd(args: string[], configPath: string, io: CliIo): Promise
     ...createModeConfig(mode),
     ...(options.allowNonGit ? { allow_non_git: true } : {})
   });
-  await writeConfigAtomic(configPath, config);
+  const publication = await writeConfigAtomic(configPath, config, io.configurationPublisher);
+  const publicationStatus = reportPublicationFailure(publication, configPath, io);
+  if (publicationStatus !== undefined) return publicationStatus;
 
   io.stdout(`Added repo_id=${inferredId}`);
   io.stdout(`display_name=${displayName}`);
   io.stdout(`mode=${mode}`);
   io.stdout(`root=${candidateRoot}`);
-  io.stdout("next: npm run connect");
-  return 0;
+  return await activateSavedConfiguration(configPath, selectedPath, options.instancePid, io);
 }
 
-async function handleRemove(args: string[], configPath: string, io: CliIo): Promise<number> {
-  const repoIdArg = args[0];
-  if (!repoIdArg || args.length !== 1) {
-    throw new CliError("Usage: gpt-repo remove <repo_id>");
-  }
+async function handleRemove(
+  args: string[],
+  configPath: string,
+  selectedPath: string,
+  io: CliIo
+): Promise<number> {
+  const options = parseRemoveArgs(args);
+  const repoIdArg = options.repoId;
+  await requireSupportedConfigPath(configPath);
 
   const normalizedRepoId = normalizeRepoId(repoIdArg);
   if (!normalizedRepoId) {
@@ -335,9 +354,154 @@ async function handleRemove(args: string[], configPath: string, io: CliIo): Prom
   }
 
   const [removed] = config.repos.splice(index, 1);
-  await writeConfigAtomic(configPath, config);
+  const publication = await writeConfigAtomic(configPath, config, io.configurationPublisher);
+  const publicationStatus = reportPublicationFailure(publication, configPath, io);
+  if (publicationStatus !== undefined) return publicationStatus;
   io.stdout(`Removed repo_id=${removed.repo_id} display_name=${removed.display_name} root=${removed.root}`);
+  return await activateSavedConfiguration(configPath, selectedPath, options.instancePid, io);
+}
+
+async function requireSupportedConfigPath(configPath: string): Promise<void> {
+  const validation = await validateConfigurationPath(configPath);
+  if (validation.outcome !== "ready") {
+    throw new CliError(`Configuration path cannot be safely edited: ${validation.reason}`);
+  }
+}
+
+function reportPublicationFailure(
+  publication: ConfigurationPublicationOutcome,
+  configPath: string,
+  io: CliIo
+): number | undefined {
+  if (publication.outcome === "published") return undefined;
+  if (publication.outcome === "published-cleanup-warning") {
+    io.stderr(`Warning: configuration was saved to ${configPath}, but staging cleanup failed: ${publication.reason}`);
+    return undefined;
+  }
+  if (publication.outcome === "not-published") {
+    io.stderr(`Configuration was not saved; the original file was verified unchanged. ${publication.reason}`);
+    return 1;
+  }
+  io.stderr(`Configuration persistence outcome is indeterminate for ${configPath}; activation was not attempted. ${publication.reason}`);
+  return 1;
+}
+
+async function activateSavedConfiguration(
+  configPath: string,
+  selectedPath: string,
+  instancePid: number | undefined,
+  io: CliIo
+): Promise<number> {
+  const sourceIdentity = createConfigurationSourceIdentity(selectedPath, io.cwd);
+  if (sourceIdentity.status !== "available") {
+    if (instancePid !== undefined) {
+      const reason = sourceIdentity.status === "unavailable" ? sourceIdentity.reason : "no selected configuration source";
+      io.stderr(`Configuration was saved, but activation was not attempted because explicit server PID ${instancePid} cannot be matched to this source (${reason}).`);
+    } else {
+      const reason = sourceIdentity.status === "unavailable"
+        ? `unavailable (${sourceIdentity.reason})`
+        : "not selected";
+      io.stderr(`Configuration was saved to ${configPath}, but activation was not attempted because its source identity is ${reason}.`);
+    }
+    return 1;
+  }
+
+  const reload = io.configurationAdminReload ?? reloadConfigurationAdmin;
+  let response: ConfigurationAdminReloadResponse;
+  try {
+    response = await reload({
+      selectedSourceIdentity: sourceIdentity,
+      ...(instancePid === undefined ? {} : { instancePid })
+    });
+  } catch (error) {
+    if (error instanceof ConfigurationAdminTargetError && error.code === "AMBIGUOUS_INSTANCE") {
+      const matchingPids = error.matchingPids;
+      if (matchingPids && matchingPids.length > 0) {
+        io.stderr(`Configuration was saved to ${configPath}, but activation was not attempted because multiple reachable servers match (PIDs: ${matchingPids.join(", ")}).`);
+        io.stderr("Replace <PID> with one of the listed PIDs before running this reload command:");
+        io.stderr(renderRecoveryCommand("reload", configPath, "<PID>"));
+      } else {
+        io.stderr(`Configuration was saved, but activation was not attempted. ${error.message}`);
+      }
+      return 1;
+    }
+    if (error instanceof ConfigurationAdminTargetError && error.code === "ADMIN_SOURCE_UNAVAILABLE") {
+      io.stderr(`Configuration was saved, but activation was not attempted because the source identity is unavailable. ${error.message}`);
+      return 1;
+    }
+    if (instancePid === undefined && (
+      error instanceof ConfigurationAdminTargetError
+        && error.code === "NO_MATCHING_INSTANCE"
+    )) {
+      reportManualActivation(configPath, io);
+      return 0;
+    }
+    if (error instanceof ConfigurationAdminIpcError && error.phase === "indeterminate") {
+      const pid = error.serverPid ?? instancePid;
+      const target = pid === undefined ? "the selected server" : `server PID ${pid}`;
+      io.stderr(`Configuration activation outcome is indeterminate for ${target}; do not repeat add or remove.`);
+      io.stderr("Check status before taking further action:");
+      io.stderr(renderRecoveryCommand("status", configPath, pid));
+      io.stderr(error.message);
+      return 1;
+    }
+    if (error instanceof ConfigurationAdminIpcError && error.phase === "pre-dispatch") {
+      const target = instancePid === undefined ? "" : ` for server PID ${instancePid}`;
+      io.stderr(`Configuration was saved, but activation was not dispatched${target}. ${error.message}`);
+      return 1;
+    }
+    if (error instanceof ConfigurationAdminTargetError) {
+      const target = instancePid === undefined ? "" : ` for server PID ${instancePid}`;
+      io.stderr(`Configuration was saved, but activation was not attempted${target}. ${error.message}`);
+      return 1;
+    }
+    io.stderr(`Configuration was saved, but activation failed${instancePid === undefined ? "" : ` for server PID ${instancePid}`}. ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+
+  if (response.outcome === "rejected") {
+    io.stderr(`Server PID ${response.server_pid} rejected this activation attempt [${response.rejection_code}]: ${response.rejection_message}`);
+    io.stderr(`This attempt published no active configuration. The saved file remains at ${configPath}.`);
+    io.stderr("After correcting the saved file, reload it with:");
+    io.stderr(renderRecoveryCommand("reload", configPath, response.server_pid));
+    return 1;
+  }
+
+  io.stdout(
+    `Configuration accepted by server PID ${response.server_pid}: ` +
+    `generation=${response.effective_generation}, fingerprint=${response.accepted_source_sha256}` +
+    `${response.pending_restart ? ", restart settings pending" : ""}.`
+  );
   return 0;
+}
+
+function reportManualActivation(configPath: string, io: CliIo): void {
+  io.stdout(`Configuration saved to ${configPath}; activation is unconfirmed because no matching endpoint is reachable.`);
+  io.stdout("Reload the saved configuration when the intended server is available:");
+  io.stdout(renderRecoveryCommand("reload", configPath));
+  io.stdout("If the intended server is stopped, restart it with this configuration path.");
+}
+
+/**
+ * Renders recovery commands for POSIX-compatible shells on macOS/Linux and PowerShell on Windows.
+ * The Windows form is not intended for Command Prompt, and neither form targets fish.
+ */
+function renderRecoveryCommand(
+  operation: "reload" | "status",
+  configPath: string,
+  instancePid?: number | string
+): string {
+  const pidOption = instancePid === undefined
+    ? ""
+    : ` --instance ${quoteRecoveryArgument(String(instancePid))}`;
+  return `gpt-repo config ${operation}${pidOption} --config ${quoteRecoveryArgument(configPath)}`;
+}
+
+function quoteRecoveryArgument(value: string): string {
+  if (process.platform === "win32") {
+    return `'${value.replace(/['\u2018\u2019]/g, (quote) => quote + quote)}'`;
+  }
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 async function handleCheck(configPath: string, io: CliIo): Promise<number> {
@@ -492,6 +656,12 @@ function parseAddArgs(args: string[]): AddOptions {
       index += 1;
       continue;
     }
+    if (arg === "--instance") {
+      if (options.instancePid !== undefined) throw new CliError("Usage: gpt-repo add <path> [--instance <PID>]");
+      options.instancePid = parseInstancePid(args[index + 1]);
+      index += 1;
+      continue;
+    }
     if (arg.startsWith("--")) {
       throw new CliError(`Unknown option: ${arg}`);
     }
@@ -502,6 +672,36 @@ function parseAddArgs(args: string[]): AddOptions {
   }
 
   return options;
+}
+
+function parseRemoveArgs(args: string[]): { repoId: string; instancePid?: number } {
+  let repoId: string | undefined;
+  let instancePid: number | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--instance") {
+      if (instancePid !== undefined) throw new CliError("Usage: gpt-repo remove <repo_id> [--instance <PID>]");
+      instancePid = parseInstancePid(args[index + 1]);
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--")) throw new CliError(`Unknown option: ${arg}`);
+    if (repoId !== undefined) throw new CliError("Usage: gpt-repo remove <repo_id> [--instance <PID>]");
+    repoId = arg;
+  }
+  if (!repoId) throw new CliError("Usage: gpt-repo remove <repo_id> [--instance <PID>]");
+  return { repoId, ...(instancePid === undefined ? {} : { instancePid }) };
+}
+
+function parseInstancePid(rawPid: string | undefined): number {
+  if (!rawPid || !/^[1-9][0-9]*$/.test(rawPid)) {
+    throw new CliError("--instance requires a positive server PID.");
+  }
+  const instancePid = Number(rawPid);
+  if (!Number.isSafeInteger(instancePid)) {
+    throw new CliError("--instance requires a positive server PID.");
+  }
+  return instancePid;
 }
 
 function parsePermissionMode(value: string): PermissionMode {

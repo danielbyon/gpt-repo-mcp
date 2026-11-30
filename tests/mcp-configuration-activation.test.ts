@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
@@ -525,6 +526,162 @@ test("production CLI recovers a lost reload response and reports restart-only st
         }
       }
     }
+  }
+}, 30_000);
+
+test("a running MCP server without administrative IPC keeps its loaded generation after CLI registration", async () => {
+  const fixture = await createFixture();
+  const ipcDirectory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "gpt-admin-disabled-"));
+  await chmod(ipcDirectory, 0o700);
+  const httpApp = createMcpHttpApp({ revisionStore: fixture.store, maxSessions: 4, sessionIdleTtlMs: 60_000 });
+  const server = createServer(httpApp.app);
+  let client: Client | undefined;
+
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    client = new Client({ name: "configuration-admin-disabled-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+    const initialRoots = await callRawTool(client, "repo_list_roots", {});
+    expect(JSON.stringify(initialRoots)).toContain("old-root");
+
+    const result = await runBuiltCli([
+      "add", fixture.addedRoot, "--id", "added", "--allow-non-git", "--mode", "read", "--config", fixture.configPath
+    ], createCliEnvironment(ipcDirectory, undefined));
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("activation is unconfirmed because no matching endpoint is reachable");
+    expect(JSON.parse(await readFile(fixture.configPath, "utf8")).repos.map((repo: { repo_id: string }) => repo.repo_id))
+      .toEqual(["fixture", "added"]);
+    expect(fixture.store.capture().generation).toBe(1);
+    const activeRoots = await callRawTool(client, "repo_list_roots", {});
+    expect(JSON.stringify(activeRoots)).toContain("old-root");
+    expect(JSON.stringify(activeRoots)).not.toContain("added-root");
+  } finally {
+    await client?.close().catch(() => undefined);
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await httpApp.dispose();
+    await rm(ipcDirectory, { recursive: true, force: true });
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("built CLI registers an ordinary linked worktree and activates it for repo_list_roots", async () => {
+  const fixture = await createFixture();
+  const ipcDirectory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "gpt-worktree-admin-"));
+  await chmod(ipcDirectory, 0o700);
+  const linkedRoot = join(fixture.directory, "linked worktree");
+  let localAppData: string | undefined;
+  let client: Client | undefined;
+  let adminHost: Awaited<ReturnType<typeof startConfigurationAdminHost>> | undefined;
+  let httpApp: ReturnType<typeof createMcpHttpApp> | undefined;
+  let server: ReturnType<typeof createServer> | undefined;
+
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: fixture.oldRoot });
+    execFileSync("git", ["config", "user.name", "Worktree Fixture"], { cwd: fixture.oldRoot });
+    execFileSync("git", ["config", "user.email", "worktree-fixture@example.invalid"], { cwd: fixture.oldRoot });
+    execFileSync("git", ["add", "-A"], { cwd: fixture.oldRoot });
+    execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "test fixture"], { cwd: fixture.oldRoot });
+    execFileSync("git", ["worktree", "add", "--quiet", "--detach", linkedRoot, "HEAD"], { cwd: fixture.oldRoot });
+
+    if (process.platform === "win32") {
+      const profile = process.env.USERPROFILE;
+      if (!profile) throw new Error("Windows worktree qualification requires USERPROFILE.");
+      localAppData = await mkdtemp(join(profile, "gpt-worktree-local-app-data-"));
+      vi.stubEnv("LOCALAPPDATA", localAppData);
+      vi.stubEnv("GPT_REPO_ADMIN_TEST_HELPER", "1");
+    } else {
+      vi.stubEnv("GPT_REPO_TEST_BUILT_SERVER", "1");
+      vi.stubEnv("GPT_REPO_ADMIN_TEST_DIRECTORY", ipcDirectory);
+    }
+
+    const sourceIdentity = createConfigurationSourceIdentity(fixture.configPath, process.cwd());
+    if (sourceIdentity.status !== "available") throw new Error("The linked worktree test source must be available.");
+    const instanceId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    httpApp = createMcpHttpApp({ revisionStore: fixture.store, maxSessions: 4, sessionIdleTtlMs: 60_000 });
+    let helperPid: number | undefined;
+    const controller = createConfigurationAdminController({
+      serverPid: process.pid,
+      helperPid: () => helperPid,
+      instanceId,
+      sourceIdentity,
+      revisionStore: fixture.store
+    });
+    let appliedCompetingEdit = false;
+    adminHost = await startConfigurationAdminHost({
+      serverPid: process.pid,
+      instanceId,
+      onHelperPid: (pid) => { helperPid = pid; },
+      handle: async (value) => {
+        const request = parseAdminRequest(value);
+        if (request.operation === "reload" && !appliedCompetingEdit) {
+          appliedCompetingEdit = true;
+          const competingDocument = JSON.parse(await readFile(fixture.configPath, "utf8")) as {
+            repos: Array<{ repo_id: string; display_name: string }>;
+          };
+          const linked = competingDocument.repos.find(({ repo_id }) => repo_id === "linked-worktree");
+          if (!linked) throw new Error("The CLI registration was not persisted before the reload request.");
+          linked.display_name = "edited after CLI persistence";
+          await writeFile(fixture.configPath, `${JSON.stringify(competingDocument, null, 2)}\n`);
+        }
+        return await controller.handle(request);
+      }
+    });
+
+    const httpServer = createServer(httpApp.app);
+    server = httpServer;
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const address = httpServer.address() as AddressInfo;
+    client = new Client({ name: "linked-worktree-registration-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+
+    const addResult = await runBuiltCli([
+      "add", linkedRoot, "--mode", "read", "--config", fixture.configPath
+    ], createCliEnvironment(ipcDirectory, localAppData));
+    expect(addResult.code).toBe(0);
+    expect(addResult.stdout).toContain("Configuration accepted by server PID");
+    expect(addResult.stdout).toContain("generation=2");
+    const acceptedBytes = await readFile(fixture.configPath);
+    const acceptedFingerprint = createHash("sha256").update(acceptedBytes).digest("hex");
+    expect(addResult.stdout).toContain(`fingerprint=${acceptedFingerprint}`);
+    expect(fixture.store.getState().acceptedCandidate.sourceSha256).toBe(acceptedFingerprint);
+
+    const checkResult = await runBuiltCli(["check", "--config", fixture.configPath], createCliEnvironment(ipcDirectory, localAppData));
+    expect(checkResult.code).toBe(0);
+    expect(checkResult.stdout).toContain("PASS 2 repo(s) validated.");
+
+    const written = JSON.parse(await readFile(fixture.configPath, "utf8")) as {
+      repos: Array<{ repo_id: string; root: string; writes?: { enabled?: boolean }; operations?: { enabled?: boolean } }>;
+    };
+    const linked = written.repos.find(({ repo_id }) => repo_id === "linked-worktree");
+    expect(linked).toMatchObject({
+      repo_id: "linked-worktree",
+      display_name: "edited after CLI persistence",
+      root: await realpath(linkedRoot),
+      writes: { enabled: false },
+      operations: { enabled: false }
+    });
+    const rootsResult = await callRawTool(client, "repo_list_roots", {});
+    const roots = rootsResult.structuredContent as { repos: Array<{ repo_id: string; root: string }> };
+    expect(roots.repos).toContainEqual(expect.objectContaining({
+      repo_id: "linked-worktree",
+      root: await realpath(linkedRoot)
+    }));
+  } finally {
+    await client?.close().catch(() => undefined);
+    await adminHost?.close().catch(() => undefined);
+    server?.closeAllConnections();
+    if (server) {
+      const activeServer = server;
+      await new Promise<void>((resolve) => activeServer.close(() => resolve()));
+    }
+    await httpApp?.dispose();
+    vi.unstubAllEnvs();
+    await rm(ipcDirectory, { recursive: true, force: true });
+    if (localAppData) await rm(localAppData, { recursive: true, force: true });
+    await rm(fixture.directory, { recursive: true, force: true });
   }
 }, 30_000);
 

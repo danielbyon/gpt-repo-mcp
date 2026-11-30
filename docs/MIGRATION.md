@@ -17,6 +17,24 @@ configuration fields are now rejected.
 The normal `npm run connect`, `npm run connect:secure`, repository ids,
 read/write/ship modes, and `gpt-repo`/`connect-gpt` binaries remain supported.
 
+## Configuration paths
+
+The config editor now rejects a final-component symbolic link on POSIX and a
+final-component reparse point on Windows. Earlier versions could read through
+such a path and then replace the link itself, which left the target unchanged.
+Update `--config`, `GPT_REPO_CONFIG`, or `REPO_READER_CONFIG` to name the config
+file directly before using `add` or `remove`. Parent-directory links still
+resolve normally, and missing parent directories are created.
+
+## Add and remove activation
+
+`add` and `remove` now request a reload after the config is saved. When no
+matching server is reachable, the save still succeeds and the CLI prints a
+manual reload or restart command. If several servers use the same source,
+specify `--instance <PID>` to select one. See [Setup](SETUP.md#reload-configuration)
+for the recovery steps and [Configuration publication](CONFIGURATION_PUBLICATION.md)
+for persistence outcomes.
+
 ## Tool-name changes
 
 | 0.1.x tool | 0.2.0 replacement |
