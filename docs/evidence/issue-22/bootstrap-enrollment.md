@@ -6,7 +6,7 @@
 - Issue: [#22 — Effective search and Git diff limits](https://github.com/danielbyon/gpt-repo-mcp/issues/22)
 - Approved baseline: `6931331ad178e436c347e059ca5e5ffa647619d1`
 - Branch: `codex/issue-22-search-diff-limits`
-- Task root: `/Users/daniel/.codex/worktrees/issue-22-search-diff-limits/gpt-repo-mcp`
+- Task root: the isolated Issue #22 worktree.
 - Bootstrap and implementation owner: Codex
 - Acceptance contract: Issue #22's six acceptance criteria. No separate PAC/TAC was supplied.
 - Scope: effective `max_search_results` and `max_diff_bytes` propagation, their review behavior, tests, and focused documentation. Issue #24, Issue #27, search completeness, historical artifact migration, and unrelated architecture work are excluded.
