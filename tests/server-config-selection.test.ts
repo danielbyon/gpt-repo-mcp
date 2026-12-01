@@ -1,14 +1,14 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, test } from "vitest";
 import { selectServerConfigPath } from "../src/config/store.js";
 import { RootRegistry } from "../src/services/root-registry.js";
+import { requestFixtureConfigurationShutdown, startFixtureConfigurationServer } from "./fixtures/configuration-server-process.js";
 
 const repoRoot = process.cwd();
 const useBuiltServer = process.env.GPT_REPO_TEST_BUILT_SERVER === "1";
@@ -103,13 +103,8 @@ function startServer(cwd: string, overrides: NodeJS.ProcessEnv) {
     ...overrides
   };
   const entry = useBuiltServer ? "dist/server.js" : "src/server.ts";
-  const script = `process.chdir(${JSON.stringify(cwd)}); await import(${JSON.stringify(pathToFileURL(join(repoRoot, entry)).href)});`;
   const args = useBuiltServer ? [] : ["--import", tsxLoaderPath];
-  const child = spawn(process.execPath, [...args, "--input-type=module", "--eval", script], {
-    cwd: repoRoot,
-    env,
-    stdio: ["ignore", "ignore", "pipe"]
-  });
+  const child = startFixtureConfigurationServer(join(repoRoot, entry), cwd, env, args);
   let stderr = "";
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4_000); });
@@ -122,13 +117,11 @@ async function listRootsFromStartup(cwd: string, overrides: NodeJS.ProcessEnv): 
   const discovery = join(cwd, "local-app-data", "GPTRepoMCP", "admin");
   const pid = server.child.pid;
   let connected = false;
-  let discoveryObserved = false;
 
   try {
     const port = await waitForServer(server);
     if (process.platform === "win32") {
       await waitForDiscovery(discovery, pid, true);
-      discoveryObserved = true;
     }
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`));
     await client.connect(transport);
@@ -138,12 +131,10 @@ async function listRootsFromStartup(cwd: string, overrides: NodeJS.ProcessEnv): 
     return result.structuredContent;
   } finally {
     if (connected) await client.close();
-    await stopServer(server.child);
-    // On Windows, a helper can still be publishing if startup failed before its record was observed.
-    if (process.platform !== "win32" || discoveryObserved) {
-      if (discoveryObserved) await waitForDiscovery(discovery, pid, false);
-      await rm(cwd, { recursive: true, force: true });
-    }
+    await stopServer(server.child, 0);
+    verifyAdministrativeCleanup(server.stderr());
+    if (process.platform === "win32") await waitForDiscovery(discovery, pid, false);
+    await rm(cwd, { recursive: true, force: true });
   }
 }
 
@@ -171,6 +162,12 @@ async function waitForServer(server: ReturnType<typeof startServer>): Promise<nu
   throw new Error(`The isolated server did not become ready: ${server.stderr()}`);
 }
 
+function verifyAdministrativeCleanup(stderr: string): void {
+  if (stderr.includes("administrative IPC cleanup was incomplete")) {
+    throw new Error(`The isolated server reported incomplete administrative cleanup. ${stderr}`);
+  }
+}
+
 async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<{ code: number | null } | undefined> {
   if (child.exitCode !== null || child.signalCode !== null) return { code: child.exitCode };
   return new Promise((resolve) => {
@@ -186,12 +183,20 @@ async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<{ co
   });
 }
 
-async function stopServer(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.kill("SIGTERM");
-  if (await waitForExit(child, 2_000)) return;
-  child.kill("SIGKILL");
-  if (!await waitForExit(child, 2_000)) throw new Error("The isolated server did not exit.");
+async function stopServer(child: ChildProcess, expectedCode?: number): Promise<void> {
+  const [sent, exit] = await Promise.allSettled([
+    requestFixtureConfigurationShutdown(child),
+    waitForExit(child, 5_000)
+  ]);
+  if (exit.status === "rejected" || !exit.value) {
+    child.kill("SIGKILL");
+    await waitForExit(child, 2_000);
+    throw new Error("The isolated server did not shut down cleanly.");
+  }
+  if (sent.status === "rejected") throw sent.reason;
+  if (expectedCode !== undefined && exit.value.code !== expectedCode) {
+    throw new Error(`The isolated server exited with ${exit.value.code ?? child.signalCode} during shutdown.`);
+  }
 }
 
 async function waitForDiscovery(directory: string, pid: number | undefined, expected: boolean): Promise<void> {

@@ -1,7 +1,6 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { devNull } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -10,6 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, expect, test } from "vitest";
 import { denyConfigRead } from "./fixtures/configuration-file-access.js";
+import { requestFixtureConfigurationShutdown, startFixtureConfigurationServer } from "./fixtures/configuration-server-process.js";
 
 const checkout = fileURLToPath(new URL("../", import.meta.url));
 const builtServer = join(checkout, "dist", "server.js");
@@ -436,9 +436,10 @@ async function createFixture() {
   const config = join(directory, "registry.json");
   const appData = join(directory, "local-app-data");
   const adminDirectory = windows ? join(appData, "GPTRepoMCP", "admin") : join(directory, "ipc");
+  const gitConfig = join(directory, "gitconfig");
   const children: RunningServer[] = [];
   try {
-    await mkdir(appData);
+    await Promise.all([mkdir(appData), writeFile(gitConfig, "")]);
   } catch (error) {
     await rm(directory, { recursive: true, force: true });
     throw error;
@@ -450,16 +451,12 @@ async function createFixture() {
     )),
     GIT_ALLOW_PROTOCOL: "file",
     GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: gitConfig,
     GIT_OPTIONAL_LOCKS: "0",
     GIT_TERMINAL_PROMPT: "0",
     GPT_REPO_TEST_BUILT_SERVER: "1",
     GPT_REPO_ADMIN_TEST_DIRECTORY: adminDirectory,
-    LOCALAPPDATA: appData,
-    NPM_CONFIG_CACHE: join(directory, "npm-cache"),
-    NPM_CONFIG_GLOBALCONFIG: devNull,
-    NPM_CONFIG_OFFLINE: "true",
-    NPM_CONFIG_USERCONFIG: devNull
+    LOCALAPPDATA: appData
   };
   const cli = (args: string[], options: {
     cwd?: string; config?: string; env?: NodeJS.ProcessEnv; umask?: boolean;
@@ -480,12 +477,11 @@ async function createFixture() {
     async start(options: { cwd?: string; config?: string; blockedEnv?: NodeJS.ProcessEnv } = {}) {
       const cwd = options.cwd ?? directory;
       const selectedConfig = options.config ?? config;
-      const child = spawn(process.execPath, [builtServer], {
-        cwd, env: { ...env, ...options.blockedEnv, GPT_REPO_CONFIG: selectedConfig, GPT_REPO_HOST: "127.0.0.1", PORT: "0" },
-        stdio: ["ignore", "ignore", "pipe"], windowsHide: true
+      const child = startFixtureConfigurationServer(builtServer, cwd, {
+        ...env, ...options.blockedEnv, GPT_REPO_CONFIG: selectedConfig, GPT_REPO_HOST: "127.0.0.1", PORT: "0"
       });
       let output = "";
-      child.stderr.setEncoding("utf8").on("data", (chunk: string) => { output = (output + chunk).slice(-8_000); });
+      child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { output = (output + chunk).slice(-8_000); });
       child.once("error", (error) => { output += error.message; });
       const server: RunningServer = {
         child, clients: [], closed: new Promise<void>((resolve) => child.once("close", () => resolve())), stderr: () => output
@@ -581,22 +577,22 @@ function stopServer(server: RunningServer, adminDirectory: string) {
 async function shutDownServer(server: RunningServer, adminDirectory: string) {
   const clientsClosed = await Promise.allSettled(server.clients.map((client) => client.close()));
   const { child, closed } = server;
-  if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  const request = requestFixtureConfigurationShutdown(child);
   let forced = false;
   const force = setTimeout(() => {
     forced = true;
     child.kill("SIGKILL");
   }, 5_000);
   try {
-    await closed;
+    const [sent] = await Promise.allSettled([request, closed]);
+    if (sent.status === "rejected") throw sent.reason;
   } finally {
     clearTimeout(force);
   }
-  if (forced || server.stderr().includes("administrative IPC cleanup was incomplete")) {
+  if (forced || child.exitCode !== 0 || server.stderr().includes("administrative IPC cleanup was incomplete")) {
     throw new Error(`Server PID ${child.pid} did not shut down cleanly. ${server.stderr()}`);
   }
   if (child.pid !== undefined) {
-    // A Windows helper observes the Node parent's pipe closing and removes its own record.
     await waitFor(`server PID ${child.pid} discovery cleanup`, async () => {
       const entries = await readdir(adminDirectory).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return [];
