@@ -660,6 +660,274 @@ test("uses admitted search and diff budgets across activation in one MCP session
   }
 }, 30_000);
 
+test("uses admitted task inventory byte and file limits across configuration activation", async () => {
+  const fixture = await createFixture({ limits: { max_tree_entries: 5_000 } });
+  const admission = deferred<EffectiveHotRevision>();
+  const release = deferred<void>();
+  let held = false;
+  const httpApp = createMcpHttpApp({
+    revisionStore: fixture.store,
+    maxSessions: 8,
+    sessionIdleTtlMs: 60_000,
+    afterAdmission: async (revision, request) => {
+      const body = request.body as { method?: string; params?: { name?: string } };
+      if (body.method !== "tools/call" || body.params?.name !== "repo_task_inventory" || held) return;
+      held = true;
+      admission.resolve(revision);
+      await release.promise;
+    }
+  });
+  const server = createServer(httpApp.app);
+  let client: Client | undefined;
+
+  try {
+    const filesDirectory = join(fixture.oldRoot, "tasks");
+    await mkdir(filesDirectory);
+    const fileCount = 5_002;
+    for (let start = 0; start < fileCount; start += 100) {
+      await Promise.all(Array.from({ length: Math.min(100, fileCount - start) }, (_, offset) => {
+        const index = start + offset;
+        const file = join(filesDirectory, `task-${String(index).padStart(4, "0")}.md`);
+        if (index === 0) {
+          return writeFile(file, Buffer.concat([
+            Buffer.from("// TODO: visible before byte cap\n"),
+            Buffer.alloc(128_100, 0x78),
+            Buffer.from("\n// TODO: visible after byte cap\n")
+          ]));
+        }
+        return writeFile(file, "");
+      }));
+    }
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    client = new Client({ name: "task-inventory-limit-activation-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+
+    const initialRevision = fixture.store.capture();
+    const oldInventoryPromise = callRawTool(client, "repo_task_inventory", {
+      repo_id: "fixture", include_globs: ["tasks/*.md"], max_results: 10
+    });
+    expect(await admission.promise).toBe(initialRevision);
+
+    await fixture.writeCandidate([repository("fixture", fixture.oldRoot, true)], undefined, {
+      max_tree_entries: 5_000,
+      max_task_inventory_files: 5_001,
+      max_task_inventory_file_bytes: 140_000
+    });
+    await httpApp.reloadConfiguration();
+
+    const newInventoryResponse = await callRawTool(client, "repo_task_inventory", {
+      repo_id: "fixture", include_globs: ["tasks/*.md"], max_results: 10
+    });
+    release.resolve();
+    const oldInventoryResponse = await oldInventoryPromise;
+    const oldInventory = oldInventoryResponse.structuredContent as {
+      tasks: Array<{ path: string; text: string }>;
+      scanned_file_count: number;
+      scan_complete: boolean;
+      warnings: string[];
+    };
+    const newInventory = newInventoryResponse.structuredContent as {
+      tasks: Array<{ path: string; text: string }>;
+      scanned_file_count: number;
+      scan_complete: boolean;
+      warnings: string[];
+    };
+
+    expect(oldInventory.scanned_file_count).toBe(5_000);
+    expect(oldInventory.scan_complete).toBe(false);
+    expect(oldInventory.tasks.map(({ text }) => text)).toEqual(["// TODO: visible before byte cap"]);
+    expect(oldInventory.warnings).toContain("SCAN_FILE_LIMIT_REACHED");
+    expect(oldInventory.warnings).toContain("FILE_TRUNCATED:tasks/task-0000.md");
+    expect(newInventory.scanned_file_count).toBe(5_001);
+    expect(newInventory.scan_complete).toBe(false);
+    expect(newInventory.tasks.map(({ text }) => text)).toEqual([
+      "// TODO: visible before byte cap",
+      "// TODO: visible after byte cap"
+    ]);
+    expect(newInventory.warnings).toContain("SCAN_FILE_LIMIT_REACHED");
+    expect(newInventory.warnings).not.toContain("FILE_TRUNCATED:tasks/task-0000.md");
+  } finally {
+    release.resolve();
+    await client?.close().catch(() => undefined);
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await httpApp.dispose();
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("uses the captured task inventory tree page budget across activation", async () => {
+  const fixture = await createFixture({ limits: { max_tree_entries: 1 } });
+  const admission = deferred<EffectiveHotRevision>();
+  const release = deferred<void>();
+  let held = false;
+  const httpApp = createMcpHttpApp({
+    revisionStore: fixture.store,
+    maxSessions: 8,
+    sessionIdleTtlMs: 60_000,
+    afterAdmission: async (revision, request) => {
+      const body = request.body as { method?: string; params?: { name?: string } };
+      if (body.method !== "tools/call" || body.params?.name !== "repo_task_inventory" || held) return;
+      held = true;
+      admission.resolve(revision);
+      await release.promise;
+    }
+  });
+  const server = createServer(httpApp.app);
+  let client: Client | undefined;
+
+  try {
+    await rm(join(fixture.oldRoot, "marker.txt"), { force: true });
+    await rm(join(fixture.oldRoot, ".chatgpt"), { recursive: true, force: true });
+    await Promise.all(Array.from({ length: 22 }, (_, index) => writeFile(
+      join(fixture.oldRoot, `page-${String(index).padStart(2, "0")}.md`),
+      index === 20 ? "// TODO: twenty-first tree page\n" : ""
+    )));
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    client = new Client({ name: "task-inventory-page-activation-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+
+    const initialRevision = fixture.store.capture();
+    const oldInventoryPromise = callRawTool(client, "repo_task_inventory", {
+      repo_id: "fixture", include_globs: ["page-*.md"], max_results: 10
+    });
+    expect(await admission.promise).toBe(initialRevision);
+
+    await fixture.writeCandidate([repository("fixture", fixture.oldRoot, true)], undefined, {
+      max_tree_entries: 1,
+      max_task_inventory_tree_pages: 21
+    });
+    await httpApp.reloadConfiguration();
+    const newInventoryResponse = await callRawTool(client, "repo_task_inventory", {
+      repo_id: "fixture", include_globs: ["page-*.md"], max_results: 10
+    });
+    release.resolve();
+    const oldInventoryResponse = await oldInventoryPromise;
+    const oldInventory = oldInventoryResponse.structuredContent as {
+      tasks: Array<{ path: string }>;
+      scanned_file_count: number;
+      scan_complete: boolean;
+      truncated: boolean;
+      warnings: string[];
+    };
+    const newInventory = newInventoryResponse.structuredContent as {
+      tasks: Array<{ path: string }>;
+      scanned_file_count: number;
+      scan_complete: boolean;
+      truncated: boolean;
+      warnings: string[];
+    };
+
+    expect(oldInventory.scanned_file_count).toBe(20);
+    expect(oldInventory.tasks).toEqual([]);
+    expect(oldInventory.scan_complete).toBe(false);
+    expect(oldInventory.truncated).toBe(false);
+    expect(oldInventory.warnings).toContain("SCAN_TREE_PAGE_LIMIT_REACHED");
+    expect(oldInventory.warnings).not.toContain("SCAN_FILE_LIMIT_REACHED");
+    expect(newInventory.scanned_file_count).toBe(21);
+    expect(newInventory.tasks).toEqual([expect.objectContaining({ path: "page-20.md" })]);
+    expect(newInventory.scan_complete).toBe(false);
+    expect(newInventory.truncated).toBe(false);
+    expect(newInventory.warnings).toContain("SCAN_TREE_PAGE_LIMIT_REACHED");
+    expect(newInventory.warnings).not.toContain("SCAN_FILE_LIMIT_REACHED");
+  } finally {
+    release.resolve();
+    await client?.close().catch(() => undefined);
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await httpApp.dispose();
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("uses the admitted project brief document limit for direct and nested package reads", async () => {
+  const fixture = await createFixture();
+  const admission = deferred<EffectiveHotRevision>();
+  const release = deferred<void>();
+  let held = false;
+  const httpApp = createMcpHttpApp({
+    revisionStore: fixture.store,
+    maxSessions: 8,
+    sessionIdleTtlMs: 60_000,
+    afterAdmission: async (revision, request) => {
+      const body = request.body as { method?: string; params?: { name?: string } };
+      if (body.method !== "tools/call" || body.params?.name !== "repo_project_brief" || held) return;
+      held = true;
+      admission.resolve(revision);
+      await release.promise;
+    }
+  });
+  const server = createServer(httpApp.app);
+  let client: Client | undefined;
+
+  try {
+    const root = fixture.oldRoot;
+    await writeFile(join(root, "README.md"), `# Fixture\n${"x".repeat(32_100)}\nlate brief content\n`);
+    await writeFile(join(root, "package.json"), JSON.stringify({
+      name: "fixture",
+      padding: "x".repeat(32_100),
+      dependencies: { "@modelcontextprotocol/sdk": "1.0.0" }
+    }));
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    client = new Client({ name: "project-brief-limit-activation-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+
+    const initialRevision = fixture.store.capture();
+    const oldBriefPromise = callRawTool(client, "repo_project_brief", { repo_id: "fixture" });
+    expect(await admission.promise).toBe(initialRevision);
+
+    await fixture.writeCandidate([repository("fixture", root, true)], undefined, {
+      max_project_brief_doc_bytes: 40_000
+    });
+    await httpApp.reloadConfiguration();
+    const newBriefResponse = await callRawTool(client, "repo_project_brief", { repo_id: "fixture" });
+    release.resolve();
+    const oldBriefResponse = await oldBriefPromise;
+    const oldBrief = oldBriefResponse.structuredContent as {
+      entrypoint_signals: Array<{ path: string; kind: string }>;
+      framework_signals: string[];
+      truncated: boolean;
+      warnings: string[];
+    };
+    const newBrief = newBriefResponse.structuredContent as {
+      entrypoint_signals: Array<{ path: string; kind: string }>;
+      framework_signals: string[];
+      truncated: boolean;
+      warnings: string[];
+    };
+
+    expect(oldBrief.warnings).toContain("FILE_TRUNCATED:README.md");
+    expect(oldBrief.warnings).toContain("FILE_TRUNCATED:package.json");
+    expect(oldBrief.warnings).toContain("PACKAGE_JSON_PARSE_ERROR");
+    expect(oldBrief.framework_signals).not.toContain("mcp-server");
+    expect(oldBrief.entrypoint_signals).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "package.json" })
+    ]));
+    expect(oldBrief.truncated).toBe(false);
+    expect(newBrief.warnings).not.toContain("FILE_TRUNCATED:README.md");
+    expect(newBrief.warnings).not.toContain("FILE_TRUNCATED:package.json");
+    expect(newBrief.warnings).not.toContain("PACKAGE_JSON_PARSE_ERROR");
+    expect(newBrief.framework_signals).toContain("mcp-server");
+    expect(newBrief.entrypoint_signals).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "package.json", kind: "package" })
+    ]));
+    expect(newBrief.truncated).toBe(false);
+  } finally {
+    release.resolve();
+    await client?.close().catch(() => undefined);
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await httpApp.dispose();
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("keeps tree, file, and batch limits bound to the admitted configuration revision", async () => {
   const oldLimits = {
     max_files: 2,
@@ -1137,6 +1405,10 @@ type TestRuntimeLimits = Partial<{
   max_depth: number;
   max_search_results: number;
   max_diff_bytes: number;
+  max_task_inventory_files: number;
+  max_task_inventory_tree_pages: number;
+  max_task_inventory_file_bytes: number;
+  max_project_brief_doc_bytes: number;
 }>;
 
 function codeIntelligenceSettings(overrides: Partial<ReturnType<typeof baseCodeIntelligenceSettings>> = {}) {

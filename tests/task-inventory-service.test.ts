@@ -101,6 +101,26 @@ describe("TaskInventoryService", () => {
     expect(result.warnings).not.toContain("SCAN_TREE_PAGE_LIMIT_REACHED");
   });
 
+  test("stops after the configured tree page budget", async () => {
+    const fixture = await createRepoFixture();
+    await writeFile(join(fixture.root, "!page-00.md"), "// TODO: first page\n");
+    await writeFile(join(fixture.root, "!page-01.md"), "// TODO: second page\n");
+    await writeFile(join(fixture.root, "!page-02.md"), "// TODO: beyond page budget\n");
+
+    const result = await new TaskInventoryService(new PathSandbox(fixture.root), {
+      maxFiles: 10,
+      maxTreeEntries: 1,
+      maxTreePages: 2
+    }).inventory();
+
+    expect(result.tasks.map(({ path }) => path)).toEqual(["!page-00.md", "!page-01.md"]);
+    expect(result.scanned_file_count).toBe(2);
+    expect(result.scan_complete).toBe(false);
+    expect(result.truncated).toBe(false);
+    expect(result.warnings).toContain("SCAN_TREE_PAGE_LIMIT_REACHED");
+    expect(result.warnings).not.toContain("SCAN_FILE_LIMIT_REACHED");
+  });
+
   test("reports file limit instead of tree page limit when file cap stops scan first", async () => {
     const fixture = await createRepoFixture();
     await mkdir(join(fixture.root, "many"), { recursive: true });

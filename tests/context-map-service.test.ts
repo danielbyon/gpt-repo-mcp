@@ -98,6 +98,22 @@ describe("ContextMapService", () => {
     expect(result.warnings).toContain("CONTEXT_FILE_LIMIT_REACHED");
   });
 
+  test("reads package metadata in full when no package byte cap is supplied", async () => {
+    const fixture = await createRepoFixture();
+    await writeFile(join(fixture.root, "package.json"), JSON.stringify({
+      name: "fixture",
+      padding: "x".repeat(32_100),
+      dependencies: { "@modelcontextprotocol/sdk": "1.0.0" }
+    }));
+
+    const result = await new ContextMapService(new PathSandbox(fixture.root)).map();
+
+    expect(result.framework_signals).toContain("mcp-server");
+    expect(result.entrypoints).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "package.json", kind: "package" })
+    ]));
+  });
+
   test("uses captured tree depth when building import edges", async () => {
     const fixture = await createRepoFixture();
     await mkdir(join(fixture.root, "aaa", "nested"), { recursive: true });

@@ -118,6 +118,20 @@ describe("ProjectBriefService", () => {
     expect(result.warnings).toContain("FILE_TRUNCATED:README.md");
   });
 
+  test("builds document summaries from the configured byte prefix", async () => {
+    const fixture = await createRepoFixture();
+    await writeFile(join(fixture.root, "README.md"), "# Demo\nOpening details before the cap; late_summary_marker follows.\n");
+
+    const capped = await projectBrief(fixture.root, { include: ["readme"] }, undefined, 32);
+    const expanded = await projectBrief(fixture.root, { include: ["readme"] }, undefined, 128);
+
+    expect(capped.key_docs[0]?.summary).not.toContain("late_summary_marker");
+    expect(expanded.key_docs[0]?.summary).toContain("late_summary_marker");
+    expect(capped.warnings).toContain("FILE_TRUNCATED:README.md");
+    expect(expanded.warnings).not.toContain("FILE_TRUNCATED:README.md");
+    expect(capped.truncated).toBe(false);
+  });
+
   test("returns a planning-ready configured product brief before technical signals", async () => {
     const fixture = await createRepoFixture();
     await writeFile(join(fixture.root, "README.md"), "# Demo App\nA useful project.\n");
@@ -287,11 +301,12 @@ describe("ProjectBriefService", () => {
 async function projectBrief(
   root: string,
   options: { include?: Array<"package" | "readme" | "architecture" | "scripts" | "recent_git" | "todos"> } = {},
-  treeLimits?: { max_tree_entries: number; max_depth: number }
+  treeLimits?: { max_tree_entries: number; max_depth: number },
+  maxProjectBriefDocBytes?: number
 ) {
   return new ProjectBriefService({
     repo_id: "fixture",
     display_name: "Fixture",
     root
-  }, new PathSandbox(root), treeLimits).brief(options);
+  }, new PathSandbox(root), treeLimits, maxProjectBriefDocBytes).brief(options);
 }

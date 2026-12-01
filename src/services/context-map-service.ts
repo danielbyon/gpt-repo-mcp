@@ -19,6 +19,11 @@ export type ContextMapLimits = {
   maxTreeEntries: number;
   maxDepth: number;
   maxFiles: number;
+  /**
+   * Project briefs set this to their captured byte cap; standalone maps leave it
+   * unset and read the full package.json.
+   */
+  maxPackageBytes?: number;
 };
 
 const SOURCE_EXTENSIONS = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
@@ -45,7 +50,8 @@ export class ContextMapService {
     this.limits = {
       maxTreeEntries: limits.maxTreeEntries ?? DEFAULT_LIMITS.max_tree_entries,
       maxDepth: limits.maxDepth ?? DEFAULT_REPO_TREE_LIMITS.max_depth,
-      maxFiles: limits.maxFiles ?? DEFAULT_LIMITS.max_change_plan_files
+      maxFiles: limits.maxFiles ?? DEFAULT_LIMITS.max_change_plan_files,
+      ...(limits.maxPackageBytes === undefined ? {} : { maxPackageBytes: limits.maxPackageBytes })
     };
   }
 
@@ -140,7 +146,12 @@ export class ContextMapService {
     }
     try {
       const resolved = await this.sandbox.resolve("package.json");
-      return JSON.parse(await readFile(resolved.absolutePath, "utf8")) as PackageJson;
+      if (this.limits.maxPackageBytes === undefined) {
+        return JSON.parse(await readFile(resolved.absolutePath, "utf8")) as PackageJson;
+      }
+      const result = await readFilePrefix(resolved.absolutePath, this.limits.maxPackageBytes);
+      if (result.truncated) warnings.push("FILE_TRUNCATED:package.json");
+      return JSON.parse(result.buffer.toString("utf8")) as PackageJson;
     } catch {
       warnings.push("PACKAGE_JSON_PARSE_ERROR");
       return undefined;
