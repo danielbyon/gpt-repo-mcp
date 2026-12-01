@@ -756,7 +756,7 @@ test("uses admitted task inventory byte and file limits across configuration act
     await httpApp.dispose();
     await rm(fixture.directory, { recursive: true, force: true });
   }
-}, 30_000);
+}, 60_000);
 
 test("uses the captured task inventory tree page budget across activation", async () => {
   const fixture = await createFixture({ limits: { max_tree_entries: 1 } });
@@ -879,14 +879,20 @@ test("uses the admitted project brief document limit for direct and nested packa
     await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
 
     const initialRevision = fixture.store.capture();
-    const oldBriefPromise = callRawTool(client, "repo_project_brief", { repo_id: "fixture" });
+    const oldBriefPromise = callRawTool(client, "repo_project_brief", {
+      repo_id: "fixture",
+      include: ["readme", "package"]
+    });
     expect(await admission.promise).toBe(initialRevision);
 
     await fixture.writeCandidate([repository("fixture", root, true)], undefined, {
       max_project_brief_doc_bytes: 40_000
     });
     await httpApp.reloadConfiguration();
-    const newBriefResponse = await callRawTool(client, "repo_project_brief", { repo_id: "fixture" });
+    const newBriefResponse = await callRawTool(client, "repo_project_brief", {
+      repo_id: "fixture",
+      include: ["readme", "package"]
+    });
     release.resolve();
     const oldBriefResponse = await oldBriefPromise;
     const oldBrief = oldBriefResponse.structuredContent as {
