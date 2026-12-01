@@ -91,7 +91,10 @@ export const treeHandler: ToolHandler = async (input, context) => safeTool<TreeO
 
 export const searchHandler: ToolHandler = async (input, context) => safeTool<SearchOptions & RepoInput>("repo_search", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new SearchService(new PathSandbox(repo.root), context.registry.limits).search(args);
+  const result = await new SearchService(new PathSandbox(repo.root), context.registry.limits).search(
+    args,
+    context.registry.limits.max_search_results
+  );
   audit({ tool: "repo_search", repo_id: args.repo_id, counts: { results: result.returned_count }, truncated: result.truncated });
   return createSuccessEnvelope(result, `Returned ${result.returned_count} search results.`);
 });
@@ -139,7 +142,7 @@ export const shipReviewHandler: ToolHandler = async (input, context) => safeTool
     gitReview: new GitReviewService(repo.root, new OperationsPolicy(repo.operations)),
     semanticReview: new SemanticReviewService(repo.root, sandbox, context.registry.limits),
     failureDiagnose: new FailureDiagnoseService(repo.root, sandbox, new OperationsPolicy(repo.operations), context.registry.limits)
-  }).review(toolArgs);
+  }).review(toolArgs, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_ship_review", repo_id: toolArgs.repo_id, paths: result.semantic_review.reviewed_paths, counts: { changed: result.git_review.changed_paths.length, findings: result.semantic_review.findings.length, diagnostics: result.failure_diagnosis?.diagnostics.length ?? 0 }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Ship review is ${result.ship_readiness.status} with ${result.ship_readiness.reasons.length} readiness reasons.`);
 });
@@ -153,7 +156,7 @@ export const gitStatusHandler: ToolHandler = async (input, context) => safeTool<
 
 export const gitDiffHandler: ToolHandler = async (input, context) => safeTool<GitDiffInput>("repo_git_diff", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new GitService(repo.root).diff(args);
+  const result = await new GitService(repo.root).diff(args, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_git_diff", repo_id: args.repo_id, paths: args.paths, counts: { files: result.files.length }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Returned diff for ${result.files.length} files.`);
 });
@@ -163,7 +166,7 @@ export const gitReviewHandler: ToolHandler = async (input, context) => safeTool<
   const result = await new GitReviewService(repo.root, new OperationsPolicy(repo.operations)).review({
     ...args,
     detail: args.detail ?? "compact"
-  });
+  }, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_git_review", repo_id: args.repo_id, counts: { changed: result.changed_paths.length, recommended: result.recommendation.recommended_stage_paths.length }, truncated: result.diff_summary.truncated, warnings: result.recommendation.warnings });
   return createSuccessEnvelope(result, result.clean ? "Repository is clean." : `Reviewed ${result.changed_paths.length} changed paths.`);
 });

@@ -79,6 +79,28 @@ describe("PatchsetService", () => {
     });
   });
 
+  test("applies the admitted byte budget to the nested patchset review", async () => {
+    const fixture = await createRepoFixture();
+    await initGitRepo(fixture.root);
+    const service = createService(fixture.root);
+    const prepared = await service.prepare({
+      repo_id: "fixture",
+      intent: "Review a large worktree diff",
+      files: [
+        { path: "docs/new.md", operation: "create", content: "New\n", expected_missing: true }
+      ]
+    });
+    await writeFile(join(fixture.root, "docs", "guide.md"), `${"x".repeat(20_000)}\n`);
+
+    const result = await service.review({ repo_id: "fixture", patchset_id: prepared.patchset_id }, 128);
+
+    if (!result.git_review) throw new Error("Expected a Git review result.");
+    expect(result.git_review.diff_summary.truncated).toBe(true);
+    expect(result.git_review.recommendation.ready_to_stage).toBe(false);
+    expect(result.git_review.recommendation.warnings).toContain("DIFF_SUMMARY_TRUNCATED");
+    expect(result.git_review.next_tool_payloads.repo_write_stage_commit).toBeUndefined();
+  });
+
   test("apply rejects stale patchset before writing any files", async () => {
     const fixture = await createRepoFixture();
     const service = createService(fixture.root);

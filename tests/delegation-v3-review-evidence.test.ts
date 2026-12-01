@@ -13,6 +13,8 @@ import { PathSandbox } from "../src/services/path-sandbox.js";
 import { WritePolicy } from "../src/services/write-policy.js";
 import { createRepoFixture } from "./fixtures/repo-fixture.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 const execFileAsync = promisify(execFile);
 const NOW = new Date("2026-07-19T12:00:00.000Z");
 
@@ -125,7 +127,7 @@ describe("RNV-03A review evidence", () => {
       followups: []
     });
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.technical_readiness).toMatchObject({
       status: "passed",
@@ -195,7 +197,7 @@ describe("RNV-03A review evidence", () => {
       followups: []
     });
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.technical_readiness.status).toBe("passed");
     expect(review.product_review).toEqual({
@@ -230,7 +232,7 @@ describe("RNV-03A review evidence", () => {
       followups: []
     });
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.technical_readiness).toMatchObject({
       status: "failed",
@@ -263,7 +265,7 @@ describe("RNV-03A review evidence", () => {
       followups: []
     });
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.technical_readiness.status).toBe("passed");
     expect(review.product_acceptance_evidence).toMatchObject({
@@ -308,7 +310,7 @@ describe("RNV-03A review evidence", () => {
       followups: []
     });
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.technical_readiness.status).toBe("failed");
     expect(review.technical_readiness.checks.result_status).toBe("failed");
@@ -349,7 +351,7 @@ describe("RNV-03A review evidence", () => {
       followups: []
     });
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.technical_readiness).toMatchObject({
       status: "incomplete",
@@ -386,7 +388,7 @@ describe("RNV-03A review evidence", () => {
       followups: []
     });
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     if (review.product_evidence.status !== "available") throw new Error("Expected available product evidence.");
     expect(review.product_evidence.product_acceptance_criteria[0]?.agent_evidence).toContain("[REDACTED_SECRET]");
@@ -416,7 +418,7 @@ describe("RNV-03A review evidence", () => {
     });
     await writeFile(join(fixture.root, task.prompt_path), "# tampered review prompt\n");
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.integrity.manifest_bound).toBe(false);
     expect(review.technical_readiness).toMatchObject({
@@ -458,7 +460,7 @@ describe("RNV-03A review evidence", () => {
       followups: []
     }, null, 2)}\n`);
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.technical_readiness.status).toBe("passed");
     expect(review.technical_acceptance_evidence).toMatchObject({ complete: true, all_passed: true });

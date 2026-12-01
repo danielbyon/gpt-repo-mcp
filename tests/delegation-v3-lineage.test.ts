@@ -18,6 +18,8 @@ import { createRepoFixture } from "./fixtures/repo-fixture.js";
 import { productTaskInput } from "./fixtures/delegation-v3-fixtures.js";
 import { writeV3Result } from "./fixtures/delegation-v3-run-fixture.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 const execFileAsync = promisify(execFile);
 const ROOT_RUN_ID = "2026-07-19T103000Z-lineage-root";
 const CHILD_ONE_ID = "2026-07-19T103100Z-lineage-child-one";
@@ -87,7 +89,7 @@ describe("Delegation v3 lineage", () => {
       changed_files: ["src/app.ts"],
       blockers: ["The first implementation needs a bounded correction inside the existing authorization."]
     });
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id }, DEFAULT_DIFF_BUDGET);
     const payload = childPayload(review.next_tool_payloads?.repo_write_codex_task);
 
     expect(review.review_loop).toMatchObject({
@@ -163,7 +165,7 @@ describe("Delegation v3 lineage", () => {
       }]
     });
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id }, DEFAULT_DIFF_BUDGET);
     const payload = childPayload(review.next_tool_payloads?.repo_write_codex_task);
 
     expect(review.review_loop).toMatchObject({
@@ -221,7 +223,7 @@ describe("Delegation v3 lineage", () => {
       status: "blocked",
       blockers: ["The inherited implementation requires correction without scope expansion."]
     });
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id }, DEFAULT_DIFF_BUDGET);
     const payload = childPayload(review.next_tool_payloads?.repo_write_codex_task);
     if (!payload.product_alignment) throw new Error("Expected product child payload.");
 
@@ -265,7 +267,7 @@ describe("Delegation v3 lineage", () => {
     });
     await writeFile(join(fixture.root, root.prompt_path), "# tampered parent prompt\n");
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id }, DEFAULT_DIFF_BUDGET);
     expect(review.integrity.manifest_bound).toBe(false);
     expect(review.review_loop).toMatchObject({
       status: "blocked",
@@ -304,7 +306,7 @@ describe("Delegation v3 lineage", () => {
     });
     await writeFile(join(fixture.root, "docs", "guide.md"), "# Unauthorized parent change\n");
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id }, DEFAULT_DIFF_BUDGET);
     expect(review.review_loop).toMatchObject({
       status: "blocked",
       next_parent_run_id: null,
@@ -342,7 +344,7 @@ describe("Delegation v3 lineage", () => {
         required_outcome: "Add bounded tests for the inherited outcome."
       }]
     });
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id }, DEFAULT_DIFF_BUDGET);
     const payload = childPayload(review.next_tool_payloads?.repo_write_codex_task);
 
     const results = await Promise.allSettled([
@@ -355,7 +357,7 @@ describe("Delegation v3 lineage", () => {
     if (!rejected || rejected.status !== "rejected") throw new Error("Expected one rejected concurrent child write.");
     expect(rejected.reason).toMatchObject({ code: "RUNNER_POLICY_BLOCKED" });
 
-    const rereview = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id });
+    const rereview = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id }, DEFAULT_DIFF_BUDGET);
     expect(rereview.review_loop).toMatchObject({
       status: "eligible",
       children_created: 1,
@@ -376,7 +378,7 @@ describe("Delegation v3 lineage", () => {
       }]
     });
 
-    const rootReview = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id });
+    const rootReview = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: root.run_id }, DEFAULT_DIFF_BUDGET);
     const firstPayload = childPayload(rootReview.next_tool_payloads?.repo_write_codex_task);
     const first = await service.write({ ...firstPayload, run_id: CHILD_ONE_ID });
     await writeV3Result(fixture.root, first.run_id, {
@@ -384,13 +386,13 @@ describe("Delegation v3 lineage", () => {
       blockers: ["The amended implementation needs one final correction inside its inherited authorization."]
     });
 
-    const firstReview = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: first.run_id });
+    const firstReview = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: first.run_id }, DEFAULT_DIFF_BUDGET);
     const secondPayload = childPayload(firstReview.next_tool_payloads?.repo_write_codex_task);
     expect(secondPayload.lineage?.kind).toBe("corrective");
     const second = await service.write({ ...secondPayload, run_id: CHILD_TWO_ID });
     await writeV3Result(fixture.root, second.run_id);
 
-    const secondReview = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: second.run_id });
+    const secondReview = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: second.run_id }, DEFAULT_DIFF_BUDGET);
     expect(secondReview.review_loop).toMatchObject({
       status: "limit_reached",
       root_run_id: root.run_id,

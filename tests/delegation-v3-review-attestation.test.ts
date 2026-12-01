@@ -16,6 +16,8 @@ import { WritePolicy } from "../src/services/write-policy.js";
 import { createRepoFixture } from "./fixtures/repo-fixture.js";
 import { writeQueuedV3Run, writeV3Result } from "./fixtures/delegation-v3-run-fixture.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 const execFileAsync = promisify(execFile);
 const PRODUCT_RUN = "2026-07-19T130000Z-review-attestation-product";
 const TECHNICAL_RUN = "2026-07-19T130100Z-review-attestation-technical";
@@ -25,7 +27,7 @@ describe("RNV-03B review attestation", () => {
   test("writes a product PASS bound to the exact review state and reads it back as valid", async () => {
     const fixture = await attestationFixture();
     const manifest = await productRun(fixture.root, PRODUCT_RUN);
-    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     expect(before.review_state.status).toBe("available");
     expect(before.review_attestation.status).toBe("missing");
     if (before.review_state.status !== "available") throw new Error("Expected available review state.");
@@ -41,7 +43,7 @@ describe("RNV-03B review attestation", () => {
         verdict: "passed" as const,
         evidence: "The bounded product evidence and changed path support this criterion."
       }))
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result).toMatchObject({
       dry_run: false,
@@ -73,7 +75,7 @@ describe("RNV-03B review attestation", () => {
       latest_product_checkpoint_at: REVIEWED_AT.toISOString()
     });
 
-    const after = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const after = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     expect(after.review_state).toEqual(before.review_state);
     expect(after.review_attestation).toMatchObject({
       status: "valid",
@@ -92,10 +94,64 @@ describe("RNV-03B review attestation", () => {
     expectNoHappyPathPayloads(after);
   });
 
+  test("binds the evidence produced by an admitted diff budget instead of the configured value", async () => {
+    const fixture = await attestationFixture();
+    const manifest = await productRun(fixture.root, PRODUCT_RUN);
+    await writeFile(join(fixture.root, "src", "app.ts"), `export const attested = '${"x".repeat(300_000)}';\n`);
+
+    const admittedReview = await reviewService(fixture.root).review(
+      { repo_id: "fixture", run_id: PRODUCT_RUN },
+      450_000
+    );
+    const widerReview = await reviewService(fixture.root).review(
+      { repo_id: "fixture", run_id: PRODUCT_RUN },
+      500_000
+    );
+    expect(admittedReview.git_review?.diff_summary.truncated).toBe(false);
+    expect(widerReview.git_review?.diff_summary.truncated).toBe(false);
+    expect(widerReview.review_state).toEqual(admittedReview.review_state);
+    expect(admittedReview.product_evidence).toMatchObject({ status: "available", truncated: false });
+
+    if (admittedReview.review_state.status !== "available") throw new Error("Expected available review state.");
+    const payload = {
+      repo_id: "fixture",
+      run_id: PRODUCT_RUN,
+      expected_review_state_sha256: admittedReview.review_state.state_sha256,
+      product_verdict: "passed" as const,
+      rationale: "The complete product evidence supports the intended outcome.",
+      evidence: productPacIds(manifest).map((id) => ({
+        criterion_id: id,
+        verdict: "passed" as const,
+        evidence: "The bounded product evidence supports this criterion."
+      }))
+    };
+    await writeService(fixture.root).write(payload, 500_000);
+
+    const unchangedEvidence = await reviewService(fixture.root).review(
+      { repo_id: "fixture", run_id: PRODUCT_RUN },
+      450_000
+    );
+    expect(unchangedEvidence.review_state).toEqual(admittedReview.review_state);
+    expect(unchangedEvidence.review_attestation.status).toBe("valid");
+
+    const truncatedReview = await reviewService(fixture.root).review(
+      { repo_id: "fixture", run_id: PRODUCT_RUN },
+      128_000
+    );
+    expect(truncatedReview.git_review?.diff_summary.truncated).toBe(true);
+    expect(truncatedReview.product_evidence).toMatchObject({ status: "available", truncated: true });
+    expect(truncatedReview.technical_readiness).toEqual(admittedReview.technical_readiness);
+    if (truncatedReview.review_state.status !== "available") throw new Error("Expected available review state.");
+    expect(truncatedReview.review_state.state_sha256).not.toBe(admittedReview.review_state.state_sha256);
+    expect(truncatedReview.review_attestation.status).toBe("stale");
+    await expect(writeService(fixture.root).write(payload, 128_000))
+      .rejects.toMatchObject({ code: "CODEX_REVIEW_STATE_MISMATCH" });
+  }, 30_000);
+
   test("persists product FAIL and exposes a bounded corrective child on the next review", async () => {
     const fixture = await attestationFixture();
     const manifest = await productRun(fixture.root, PRODUCT_RUN);
-    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     if (before.review_state.status !== "available") throw new Error("Expected available review state.");
 
     await writeService(fixture.root).write({
@@ -111,9 +167,9 @@ describe("RNV-03B review attestation", () => {
           ? "The product outcome is not yet clear enough for the operator."
           : "The remaining criterion is supported."
       }))
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
-    const after = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const after = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     expect(after.review_attestation).toMatchObject({ status: "valid", verdict: "failed" });
     expect(after.warnings).toContain("DELEGATION_V3_PRODUCT_REVIEW_FAILED");
     expect(after.review_loop).toMatchObject({ status: "eligible", next_child_kind: "corrective" });
@@ -131,7 +187,7 @@ describe("RNV-03B review attestation", () => {
   test("accepts not_applicable only for a technically ready technical-only run", async () => {
     const fixture = await attestationFixture();
     await technicalRun(fixture.root, TECHNICAL_RUN, "passed");
-    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: TECHNICAL_RUN });
+    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: TECHNICAL_RUN }, DEFAULT_DIFF_BUDGET);
     if (before.review_state.status !== "available") throw new Error("Expected available review state.");
 
     const result = await writeService(fixture.root).write({
@@ -141,10 +197,10 @@ describe("RNV-03B review attestation", () => {
       product_verdict: "not_applicable",
       rationale: "The manifest is technical-only and requires no product verdict.",
       evidence: []
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result).toMatchObject({ review_requirement: "technical_only", product_verdict: "not_applicable" });
-    const after = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: TECHNICAL_RUN });
+    const after = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: TECHNICAL_RUN }, DEFAULT_DIFF_BUDGET);
     expect(after.review_attestation).toMatchObject({ status: "valid", verdict: "not_applicable" });
     expectNoHappyPathPayloads(after);
   });
@@ -152,7 +208,7 @@ describe("RNV-03B review attestation", () => {
   test("rejects attestation when technical readiness is not passed", async () => {
     const fixture = await attestationFixture();
     await technicalRun(fixture.root, TECHNICAL_RUN, "failed");
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: TECHNICAL_RUN });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: TECHNICAL_RUN }, DEFAULT_DIFF_BUDGET);
     if (review.review_state.status !== "available") throw new Error("Expected available review state.");
     expect(review.technical_readiness.status).toBe("failed");
 
@@ -163,13 +219,13 @@ describe("RNV-03B review attestation", () => {
       product_verdict: "not_applicable",
       rationale: "Caller cannot override technical failure.",
       evidence: []
-    })).rejects.toMatchObject({ code: "CODEX_REVIEW_NOT_ELIGIBLE" });
+    }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({ code: "CODEX_REVIEW_NOT_ELIGIBLE" });
   });
 
   test("rejects stale review-state tokens and marks an existing attestation stale after worktree drift", async () => {
     const fixture = await attestationFixture();
     const manifest = await productRun(fixture.root, PRODUCT_RUN);
-    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     if (before.review_state.status !== "available") throw new Error("Expected available review state.");
     const payload = {
       repo_id: "fixture",
@@ -183,19 +239,19 @@ describe("RNV-03B review attestation", () => {
         evidence: "Criterion is satisfied in the reviewed state."
       }))
     };
-    await writeService(fixture.root).write(payload);
+    await writeService(fixture.root).write(payload, DEFAULT_DIFF_BUDGET);
     await writeFile(join(fixture.root, "src", "app.ts"), "export const attested = 'changed-after-review';\n");
 
-    const drifted = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const drifted = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     expect(drifted.review_attestation).toMatchObject({ status: "stale", verdict: "passed" });
     expect(drifted.warnings).toContain("DELEGATION_V3_REVIEW_ATTESTATION_STALE");
-    await expect(writeService(fixture.root).write(payload)).rejects.toMatchObject({ code: "CODEX_REVIEW_STATE_MISMATCH" });
+    await expect(writeService(fixture.root).write(payload, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({ code: "CODEX_REVIEW_STATE_MISMATCH" });
   });
 
   test("detects a tampered review artifact", async () => {
     const fixture = await attestationFixture();
     const manifest = await productRun(fixture.root, PRODUCT_RUN);
-    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     if (before.review_state.status !== "available") throw new Error("Expected available review state.");
     const written = await writeService(fixture.root).write({
       repo_id: "fixture",
@@ -208,13 +264,13 @@ describe("RNV-03B review attestation", () => {
         verdict: "passed" as const,
         evidence: "Original reviewed evidence."
       }))
-    });
+    }, DEFAULT_DIFF_BUDGET);
     const path = join(fixture.root, written.review_path);
     const artifact = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
     artifact.rationale = "Tampered rationale.";
     await writeFile(path, `${JSON.stringify(artifact, null, 2)}\n`);
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     expect(review.review_attestation).toMatchObject({
       status: "tampered",
       reasons: ["REVIEW_ATTESTATION_HASH_MISMATCH"]
@@ -225,7 +281,7 @@ describe("RNV-03B review attestation", () => {
   test("redacts sensitive evidence and dry-run writes no artifact", async () => {
     const fixture = await attestationFixture();
     const manifest = await productRun(fixture.root, PRODUCT_RUN);
-    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN });
+    const before = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: PRODUCT_RUN }, DEFAULT_DIFF_BUDGET);
     if (before.review_state.status !== "available") throw new Error("Expected available review state.");
     const sensitiveValue = `${String.fromCharCode(115, 107, 45)}${"b".repeat(48)}`;
     const result = await writeService(fixture.root).write({
@@ -240,7 +296,7 @@ describe("RNV-03B review attestation", () => {
         evidence: `Evidence accidentally contained ${sensitiveValue}.`
       })),
       dry_run: true
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result.dry_run).toBe(true);
     expect(result.written_paths).toEqual([]);

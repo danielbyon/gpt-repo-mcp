@@ -5,11 +5,13 @@ import type { SemanticReviewResult } from "../src/contracts/semantic-review.cont
 import { ShipReviewResultSchema } from "../src/contracts/ship-review.contract.js";
 import { ShipReviewService, type ShipReviewDependencies } from "../src/services/ship-review-service.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 describe("ShipReviewService", () => {
   test("returns ready and exposes reviewed stage/commit payloads after full passing validation", async () => {
     const dependencies = fixtureDependencies();
     const input = { repo_id: "fixture", paths: ["src/app.ts"], max_files: 20 };
-    const result = await new ShipReviewService(dependencies).review(input);
+    const result = await new ShipReviewService(dependencies).review(input, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness).toEqual({
       status: "ready",
@@ -28,14 +30,14 @@ describe("ShipReviewService", () => {
       detail: "compact",
       paths: ["src/app.ts"],
       max_files: 20
-    });
-    expect(dependencies.semanticReview.review).toHaveBeenCalledWith(input);
+    }, DEFAULT_DIFF_BUDGET);
+    expect(dependencies.semanticReview.review).toHaveBeenCalledWith(input, DEFAULT_DIFF_BUDGET);
     expect(dependencies.failureDiagnose.diagnose).not.toHaveBeenCalled();
   });
 
   test("compact ship review removes duplicated gate and granular payloads while full retains them", async () => {
-    const compact = await new ShipReviewService(fixtureDependencies()).review({ repo_id: "fixture" });
-    const full = await new ShipReviewService(fixtureDependencies()).review({ repo_id: "fixture", detail: "full" });
+    const compact = await new ShipReviewService(fixtureDependencies()).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
+    const full = await new ShipReviewService(fixtureDependencies()).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(compact.detail).toBe("compact");
     expect(compact.delegation_gate).toBeUndefined();
@@ -55,7 +57,7 @@ describe("ShipReviewService", () => {
 
   test("diagnoses failed validation and blocks ship with a validation payload", async () => {
     const dependencies = fixtureDependencies({ validation: "failed", semanticStatus: "review_required" });
-    const result = await new ShipReviewService(dependencies).review({ repo_id: "fixture", paths: ["src/app.ts"] });
+    const result = await new ShipReviewService(dependencies).review({ repo_id: "fixture", paths: ["src/app.ts"] }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness.status).toBe("review_required");
     expect(result.ship_readiness.reasons).toEqual(["SEMANTIC_REVIEW_REQUIRED", "VALIDATION_FAILED"]);
@@ -66,12 +68,12 @@ describe("ShipReviewService", () => {
     expect(dependencies.failureDiagnose.diagnose).toHaveBeenCalledWith({
       repo_id: "fixture",
       scope_paths: ["src/app.ts"]
-    });
+    }, DEFAULT_DIFF_BUDGET);
   });
 
   test("treats focused validation as insufficient without running failure diagnosis", async () => {
     const dependencies = fixtureDependencies({ focused: true });
-    const result = await new ShipReviewService(dependencies).review({ repo_id: "fixture" });
+    const result = await new ShipReviewService(dependencies).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness.reasons).toEqual(["VALIDATION_FOCUSED"]);
     expect(result.next_tool_payloads.repo_validate).toEqual({ repo_id: "fixture", profile: "all" });
@@ -84,7 +86,7 @@ describe("ShipReviewService", () => {
     delete mixedStateReview.next_tool_payloads.repo_write_stage_commit;
     dependencies.gitReview.review = vi.fn().mockResolvedValue(mixedStateReview);
 
-    const result = await new ShipReviewService(dependencies).review({ repo_id: "fixture" });
+    const result = await new ShipReviewService(dependencies).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness).toMatchObject({
       status: "review_required",
@@ -94,13 +96,35 @@ describe("ShipReviewService", () => {
     expect(result.next_tool_payloads.repo_write_commit).toBeUndefined();
   });
 
+  test("blocks ship readiness when byte truncation leaves no canonical payload", async () => {
+    const dependencies = fixtureDependencies();
+    const incomplete = gitReview("passed", false);
+    incomplete.recommendation.ready_to_stage = false;
+    incomplete.recommendation.warnings.push("GIT_DIFF_BYTE_LIMIT_REACHED");
+    incomplete.recommendation.warnings.push(
+      "Diff content truncated by max_bytes (128); Git completed successfully."
+    );
+    delete incomplete.next_tool_payloads.repo_write_stage_commit;
+    delete incomplete.next_tool_payloads.repo_write_commit;
+    dependencies.gitReview.review = vi.fn().mockResolvedValue(incomplete);
+
+    const result = await new ShipReviewService(dependencies).review({ repo_id: "fixture" }, 128);
+
+    expect(result.ship_readiness).toMatchObject({
+      status: "review_required",
+      reasons: ["GIT_CANONICAL_SHIP_PAYLOAD_UNAVAILABLE"]
+    });
+    expect(result.next_tool_payloads.repo_write_stage_commit).toBeUndefined();
+    expect(result.warnings).toContain("Diff content truncated by max_bytes (128); Git completed successfully.");
+  });
+
   test("blocks an explicit run identity that is not represented by the applicable gate set", async () => {
     const dependencies = fixtureDependencies();
     const result = await new ShipReviewService(dependencies).review({
       repo_id: "fixture",
       run_id: "2026-07-19T150000Z-missing-gate-run",
       paths: ["src/app.ts"]
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness).toMatchObject({
       status: "review_required",

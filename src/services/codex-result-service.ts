@@ -69,7 +69,8 @@ export class CodexResultService {
     private readonly root?: string
   ) {}
 
-  async review(rawInput: CodexReviewInput): Promise<CodexReviewResult> {
+  /** Recomputes review evidence with this invocation's admitted diff budget. */
+  async review(rawInput: CodexReviewInput, maxDiffBytes: number): Promise<CodexReviewResult> {
     const input = CodexReviewInputSchema.parse(rawInput);
     const paths = codexRunPaths(input.run_id);
     const warnings: string[] = [];
@@ -189,7 +190,7 @@ export class CodexResultService {
       detail: "compact",
       ...(modernBinding ? { paths: codexResult.changed_files } : {}),
       ...(input.max_files ? { max_files: input.max_files } : {})
-    }, input.run_id);
+    }, maxDiffBytes, input.run_id);
     if (manifest?.schema_version === 2 || manifest?.schema_version === 3) {
       integrity.head_matches_baseline = gitReview.head_sha === manifest.baseline.head_sha;
       if (!integrity.head_matches_baseline) warnings.push("CODEX_BASELINE_HEAD_MISMATCH");

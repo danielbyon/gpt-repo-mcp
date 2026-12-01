@@ -19,12 +19,15 @@ const VALIDATION_ROOT = ".chatgpt/validation";
 
 type StatusFile = GitReviewResult["changed_paths"][number];
 
+export const GIT_DIFF_BYTE_LIMIT_REACHED = "GIT_DIFF_BYTE_LIMIT_REACHED";
 const STAGED_RECOVERY_WARNING = "STAGED_RECOVERY_REQUIRES_UNSTAGE_FIRST";
-const STAGED_RECOVERY_GUIDANCE = [
+const STAGED_RECOVERY_CORE_GUIDANCE = [
   "Staged paths cannot be restored directly with repo_git_restore_paths because restore is worktree-only.",
-  "For bad staged changes, use repo_write_recover with the review-provided unstage_paths and restore_paths, or use repo_write_unstage first when granular control is needed.",
-  "If the staged diff is good, call repo_write_commit with the review-provided repo_write_commit_dry_run payload; it sets dry_run=true."
+  "For bad staged changes, use repo_write_recover with the review-provided unstage_paths and restore_paths, or use repo_write_unstage first when granular control is needed."
 ];
+const STAGED_RECOVERY_COMMIT_GUIDANCE = "If the staged diff is good, call repo_write_commit with the review-provided repo_write_commit_dry_run payload; it sets dry_run=true.";
+const STAGED_RECOVERY_GUIDANCE = [...STAGED_RECOVERY_CORE_GUIDANCE, STAGED_RECOVERY_COMMIT_GUIDANCE];
+const INCOMPLETE_DIFF_COMMIT_MESSAGE = "Unavailable until the complete diff is reviewed.";
 
 export class GitReviewService {
   private readonly ignoreEngine = new IgnoreEngine();
@@ -35,7 +38,8 @@ export class GitReviewService {
     private readonly delegationGate: DelegationGateService = new DelegationGateService(root)
   ) {}
 
-  async review(input: GitReviewInput, requestedRunId?: string): Promise<GitReviewResult> {
+  /** Uses the admitted diff budget to decide whether forward stage and commit guidance is safe. */
+  async review(input: GitReviewInput, maxDiffBytes: number, requestedRunId?: string): Promise<GitReviewResult> {
     const git = new GitService(this.root);
     const detail = input.detail ?? "compact";
     const scopePaths = input.paths ? [...new Set(input.paths.map((path) => validateRepoPath(path)))].sort() : undefined;
@@ -54,14 +58,17 @@ export class GitReviewService {
     const maxFiles = input.max_files ?? diffCandidatePaths.length;
     const selectedDiffPaths = diffCandidatePaths.slice(0, maxFiles);
     const [unstagedDiff, stagedDiff, worktreeFingerprint, reviewStateFingerprint] = await Promise.all([
-      git.diff({ paths: selectedDiffPaths }),
-      git.diff({ staged: true, paths: selectedDiffPaths }),
+      git.diff({ paths: selectedDiffPaths }, maxDiffBytes),
+      git.diff({ staged: true, paths: selectedDiffPaths }, maxDiffBytes),
       git.worktreeFingerprint(),
       git.reviewStateFingerprint()
     ]);
     const diff = mergeDiffs(stagedDiff, unstagedDiff);
+    const byteTruncated = [stagedDiff, unstagedDiff]
+      .some((part) => part.truncation_reason?.includes("max_bytes"));
     const diffSummaryTruncated = diff.truncated || selectedDiffPaths.length < diffCandidatePaths.length;
     const warnings = [...diff.warnings];
+    if (byteTruncated) warnings.push(GIT_DIFF_BYTE_LIMIT_REACHED);
     if (scopeSet) {
       warnings.push("REVIEW_SCOPE_APPLIED");
       const omittedChangedPaths = changedPathsAll.filter((path) => !scopeSet.has(path.path));
@@ -148,7 +155,7 @@ export class GitReviewService {
       head_sha: status.head_sha,
       review_state_fingerprint: reviewStateFingerprint
     });
-    const happyPathAllowed = delegationGate.status !== "blocked";
+    const happyPathAllowed = delegationGate.status !== "blocked" && !byteTruncated;
     if (delegationGate.status === "blocked") {
       warnings.push("DELEGATION_REVIEW_GATE_BLOCKED", ...delegationGate.blocking_reasons);
     } else if (delegationGate.status === "advisory") {
@@ -302,12 +309,14 @@ export class GitReviewService {
       },
       recommendation: {
         ready_to_stage: stagePaths.length > 0 && happyPathAllowed,
-        recommended_stage_paths: stagePaths,
+        recommended_stage_paths: byteTruncated ? [] : stagePaths,
         excluded_paths: excludedPaths,
-        suggested_commit_message: suggestedCommitMessage,
+        suggested_commit_message: byteTruncated ? INCOMPLETE_DIFF_COMMIT_MESSAGE : suggestedCommitMessage,
         risk_level: riskLevel(warnings, excludedPaths),
         warnings,
-        ...(stagedRecoveryPaths.length > 0 ? { recovery_guidance: STAGED_RECOVERY_GUIDANCE } : {})
+        ...(stagedRecoveryPaths.length > 0
+          ? { recovery_guidance: happyPathAllowed ? STAGED_RECOVERY_GUIDANCE : STAGED_RECOVERY_CORE_GUIDANCE }
+          : {})
       },
       delegation_gate: delegationGate,
       ship_readiness: shipReadiness,

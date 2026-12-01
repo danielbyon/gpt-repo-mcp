@@ -17,6 +17,8 @@ import { WritePolicy } from "../src/services/write-policy.js";
 import { parseCodexRunManifest } from "../src/services/codex-run-manifest.js";
 import { writeV3Result } from "./fixtures/delegation-v3-run-fixture.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 const execFileAsync = promisify(execFile);
 const NOW = new Date("2026-07-19T15:00:00.000Z");
 const RUN_A = "2026-07-19T150000Z-gate-a";
@@ -28,7 +30,7 @@ describe("RNV-03C shared delegation gate", () => {
     await writeTechnicalRun(fixture.root, RUN_A);
     await changeAndResult(fixture.root, RUN_A, "export const gateOpen = true;\n");
 
-    const review = await gitReview(fixture.root).review({ repo_id: "fixture", detail: "full" });
+    const review = await gitReview(fixture.root).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
     expect(review.delegation_gate).toMatchObject({
       status: "blocked",
       applicable_runs: [expect.objectContaining({ run_id: RUN_A, status: "open" })]
@@ -65,7 +67,7 @@ describe("RNV-03C shared delegation gate", () => {
     await changeAndResult(fixture.root, RUN_A, "export const gatePassed = true;\n");
     await attestTechnical(fixture.root, RUN_A);
 
-    const review = await gitReview(fixture.root).review({ repo_id: "fixture", detail: "full" });
+    const review = await gitReview(fixture.root).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
     expect(review.delegation_gate).toMatchObject({
       status: "passed",
       applicable_runs: [expect.objectContaining({
@@ -183,7 +185,7 @@ describe("RNV-03C shared delegation gate", () => {
     const fixture = await gateFixture("enforce");
     const manifest = await writeProductRun(fixture.root, RUN_A);
     await changeAndResult(fixture.root, RUN_A, "export const productWrong = true;\n");
-    const review = await codexReview(fixture.root).review({ repo_id: "fixture", run_id: RUN_A });
+    const review = await codexReview(fixture.root).review({ repo_id: "fixture", run_id: RUN_A }, DEFAULT_DIFF_BUDGET);
     if (review.review_state.status !== "available") throw new Error("Expected available review state.");
     if (!("product_alignment" in manifest.task)) throw new Error("Expected product task.");
     await attestationService(fixture.root).write({
@@ -197,7 +199,7 @@ describe("RNV-03C shared delegation gate", () => {
         verdict: "failed" as const,
         evidence: "The intended operator outcome is not sufficiently improved."
       }))
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     const decision = await new DelegationGateService(fixture.root).evaluate({
       repo_id: "fixture",
@@ -314,7 +316,7 @@ describe("RNV-03C shared delegation gate", () => {
     await writeTechnicalRun(fixture.root, RUN_A);
     await changeAndResult(fixture.root, RUN_A, "export const advisoryGate = true;\n");
 
-    const review = await gitReview(fixture.root).review({ repo_id: "fixture", detail: "full" });
+    const review = await gitReview(fixture.root).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
     expect(review.delegation_gate.status).toBe("advisory");
     expect(review.recommendation.warnings).toContain("DELEGATION_REVIEW_GATE_ADVISORY");
     expect(review.next_tool_payloads.repo_write_stage_actual?.paths).toEqual(["src/app.ts"]);
@@ -446,7 +448,7 @@ async function changeAndResult(root: string, runId: string, content: string) {
 }
 
 async function attestTechnical(root: string, runId: string) {
-  const review = await codexReview(root).review({ repo_id: "fixture", run_id: runId });
+  const review = await codexReview(root).review({ repo_id: "fixture", run_id: runId }, DEFAULT_DIFF_BUDGET);
   if (review.review_state.status !== "available") throw new Error("Expected available review state.");
   return attestationService(root).write({
     repo_id: "fixture",
@@ -455,7 +457,7 @@ async function attestTechnical(root: string, runId: string) {
     product_verdict: "not_applicable",
     rationale: "The technical-only task is ready for shared-gate ship review.",
     evidence: []
-  });
+  }, DEFAULT_DIFF_BUDGET);
 }
 
 function taskService(root: string) {

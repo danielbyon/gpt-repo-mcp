@@ -17,15 +17,16 @@ export class SemanticReviewService {
     private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
   ) {}
 
-  async review(input: SemanticReviewInput): Promise<SemanticReviewResult> {
+  /** Requires follow-up when Git byte limits leave semantic review without complete patches. */
+  async review(input: SemanticReviewInput, maxDiffBytes: number): Promise<SemanticReviewResult> {
     const scopedPaths = input.paths ? [...new Set(input.paths.map(validateRepoPath))].sort() : undefined;
     const categories = new Set(input.categories ?? ALL_CATEGORIES);
     const maxFindings = input.max_findings ?? DEFAULT_MAX_FINDINGS;
     const git = new GitService(this.root);
     const [status, unstaged, staged, validationEvidence] = await Promise.all([
       git.status(),
-      git.diff(scopedPaths ? { paths: scopedPaths } : {}),
-      git.diff(scopedPaths ? { staged: true, paths: scopedPaths } : { staged: true }),
+      git.diff(scopedPaths ? { paths: scopedPaths } : {}, maxDiffBytes),
+      git.diff(scopedPaths ? { staged: true, paths: scopedPaths } : { staged: true }, maxDiffBytes),
       new FailureEvidenceLoader(this.root, this.sandbox).load({ repo_id: input.repo_id })
     ]);
     const files = mergeDiffFiles(staged.files, unstaged.files).filter((file) => !scopedPaths || scopedPaths.includes(file.path));
@@ -62,7 +63,9 @@ export class SemanticReviewService {
     if (allFindingCount > findings.length) warnings.push("SEMANTIC_FINDING_LIMIT_REACHED");
     if (status.files.some((file) => file.index === "?" && (!scopedPaths || scopedPaths.includes(file.path)))) warnings.push("SEMANTIC_UNTRACKED_CONTENT_NOT_REVIEWED");
     if (findings.some((finding) => finding.confidence !== "high")) warnings.push("SEMANTIC_HEURISTIC_FINDINGS_PRESENT");
-    const reviewRequired = blockingIds.length > 0 || validationStatus === "failed";
+    const byteTruncated = [unstaged, staged]
+      .some((diff) => diff.truncation_reason?.includes("max_bytes"));
+    const reviewRequired = blockingIds.length > 0 || validationStatus === "failed" || byteTruncated;
 
     return {
       ok: true,

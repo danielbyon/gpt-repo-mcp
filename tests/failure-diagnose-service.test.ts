@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -9,12 +9,14 @@ import { OperationsPolicy } from "../src/services/operations-policy.js";
 import { PathSandbox } from "../src/services/path-sandbox.js";
 import type { RepoTreeLimits } from "../src/services/repo-tree-service.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 const execFileAsync = promisify(execFile);
 
 describe("FailureDiagnoseService", () => {
   test("normalizes validation evidence and correlates changes, symbols, work state, and allowed tests", async () => {
     const root = await fixture();
-    const result = await service(root).diagnose({ repo_id: "fixture" });
+    const result = await service(root).diagnose({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.validation).toMatchObject({ found: true, validation_id: "validation-fixture", status: "failed" });
     expect(result.diagnostics).toEqual(expect.arrayContaining([
@@ -35,7 +37,7 @@ describe("FailureDiagnoseService", () => {
 
   test("reports symbol-context truncation when the admitted tree-entry limit is reached", async () => {
     const root = await fixture();
-    const result = await service(root, { max_tree_entries: 1, max_depth: 9 }).diagnose({ repo_id: "fixture" });
+    const result = await service(root, { max_tree_entries: 1, max_depth: 9 }).diagnose({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: "src/service.ts", code: "TS2322" })
@@ -45,9 +47,38 @@ describe("FailureDiagnoseService", () => {
     expect(result.warnings).toContain("FAILURE_SYMBOL_CONTEXT_TRUNCATED");
   });
 
+  test("keeps diagnostics and correlations when Git diff bytes are truncated", async () => {
+    const root = await fixture();
+    await writeFile(join(root, "src", "service.ts"), `export function compute(): number {\n  return '${"x".repeat(20_000)}';\n}\n`);
+
+    const result = await service(root).diagnose({ repo_id: "fixture" }, 128);
+
+    expect(result.truncated).toBe(true);
+    expect(result.warnings).toContain("Diff content truncated by max_bytes (128); Git completed successfully.");
+    expect(result.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "typescript", code: "TS2322", path: "src/service.ts", line: 2 })
+    ]));
+    expect(result.candidates[0]).toMatchObject({ path: "src/service.ts", confidence: "high" });
+    expect(result.correlations.changed_paths).toContain("src/service.ts");
+  });
+
+  test("reports incomplete Git correlations when change evidence cannot be read", async () => {
+    const root = await fixture();
+    await rm(join(root, ".git"), { recursive: true, force: true });
+
+    const result = await service(root).diagnose({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
+
+    expect(result.truncated).toBe(true);
+    expect(result.warnings).toContain("FAILURE_GIT_DIFF_UNAVAILABLE");
+    expect(result.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "typescript", code: "TS2322", path: "src/service.ts", line: 2 })
+    ]));
+    expect(result.candidates.map(({ path }) => path)).toContain("src/service.ts");
+  });
+
   test("limits diagnosis symbol correlation to the admitted tree depth", async () => {
     const root = await fixture();
-    const result = await service(root, { max_tree_entries: 2_001, max_depth: 1 }).diagnose({ repo_id: "fixture" });
+    const result = await service(root, { max_tree_entries: 2_001, max_depth: 1 }).diagnose({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.candidates[0]).toMatchObject({ path: "src/service.ts", symbols: [], affected_tests: [] });
     expect(result.diagnostics).toEqual(expect.arrayContaining([
@@ -58,7 +89,7 @@ describe("FailureDiagnoseService", () => {
   test("does not suggest focused validation when repository policy does not allow test paths", async () => {
     const root = await fixture();
     const result = await new FailureDiagnoseService(root, new PathSandbox(root), new OperationsPolicy({ enabled: true, validation_enabled: true }))
-      .diagnose({ repo_id: "fixture" });
+      .diagnose({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(result.next_tool_payloads.repo_validate).toBeUndefined();
   });
 });

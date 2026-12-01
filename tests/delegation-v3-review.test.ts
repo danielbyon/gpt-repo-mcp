@@ -13,6 +13,8 @@ import { PathSandbox } from "../src/services/path-sandbox.js";
 import { WritePolicy } from "../src/services/write-policy.js";
 import { createRepoFixture } from "./fixtures/repo-fixture.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 const execFileAsync = promisify(execFile);
 const FIXED_NOW = new Date("2026-07-18T23:30:00.000Z");
 
@@ -133,7 +135,7 @@ describe("Delegation v3 review compatibility", () => {
       followups: []
     }, null, 2)}\n`);
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.result_found).toBe(true);
     expect(review.result_source).toBe("RESULT.json");
@@ -203,7 +205,7 @@ describe("Delegation v3 review compatibility", () => {
       followups: []
     }, null, 2)}\n`);
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
     expect(review.scope_evidence).toMatchObject({
       pre_existing_paths: expect.arrayContaining(["src/app.ts"]),
       attributed_paths: ["src/app.ts"],
@@ -220,7 +222,7 @@ describe("Delegation v3 review compatibility", () => {
     const legacyResultPath = codexRunPaths(task.run_id).resultPath;
     await writeFile(join(fixture.root, legacyResultPath), "# Legacy-looking result\nstatus: completed\n");
 
-    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id });
+    const review = await reviewService(fixture.root).review({ repo_id: "fixture", run_id: task.run_id }, DEFAULT_DIFF_BUDGET);
 
     expect(review.result_found).toBe(false);
     expect(review.result_source).toBeUndefined();

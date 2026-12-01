@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
 import { join } from "node:path";
-import { DEFAULT_LIMITS } from "../policies/limits.js";
 import { delegationControlArtifactGitExcludes, isDelegationControlArtifact } from "../policies/delegation-control-artifacts.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
 import { RepoReaderError } from "../runtime/errors.js";
@@ -39,6 +38,7 @@ export class GitService {
     return { branch: branch.trim(), head_sha: headSha.trim(), clean: files.length === 0, files, counts };
   }
 
+  /** Bounds one Git diff command by the admitted byte limit; max_bytes may make it smaller. */
   async diff(options: {
     base?: string;
     compare?: string;
@@ -48,7 +48,7 @@ export class GitService {
     max_bytes?: number;
     context_lines?: number;
     max_files?: number;
-  }) {
+  }, maxDiffBytes: number) {
     const requestedPaths = options.paths?.map(validateRepoPath);
     const candidatePaths = requestedPaths ?? await this.diffPathNames(options);
     const totalFileCount = candidatePaths.length;
@@ -69,7 +69,7 @@ export class GitService {
     } else {
       args.push("--", ".", ...delegationControlArtifactGitExcludes());
     }
-    const maxBytes = Math.min(options.max_bytes ?? DEFAULT_LIMITS.max_diff_bytes, DEFAULT_LIMITS.max_diff_bytes);
+    const maxBytes = Math.min(options.max_bytes ?? maxDiffBytes, maxDiffBytes);
     const result = await runGitBounded({
       root: this.root,
       args,

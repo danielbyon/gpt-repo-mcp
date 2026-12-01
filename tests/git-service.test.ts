@@ -8,6 +8,7 @@ import { RepoReaderError } from "../src/runtime/errors.js";
 import { GitService } from "../src/services/git-service.js";
 
 const execFileAsync = promisify(execFile);
+const DEFAULT_DIFF_BUDGET = 256_000;
 
 describe("GitService", () => {
   test("parses porcelain status including rename paths", async () => {
@@ -36,7 +37,7 @@ describe("GitService", () => {
     await writeFile(join(root, "src", "other.ts"), "export const other = 2;\n");
     await git(root, ["add", "-A"]);
 
-    const result = await new GitService(root).diff({ staged: true });
+    const result = await new GitService(root).diff({ staged: true }, DEFAULT_DIFF_BUDGET);
 
     expect(result.files).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -55,7 +56,7 @@ describe("GitService", () => {
   test("validates path filters through repo-relative policy", async () => {
     const root = await createGitFixture();
 
-    await expect(new GitService(root).diff({ paths: ["../outside.ts"] })).rejects.toMatchObject({
+    await expect(new GitService(root).diff({ paths: ["../outside.ts"] }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({
       code: "PATH_TRAVERSAL_REJECTED"
     } satisfies Partial<RepoReaderError>);
   });
@@ -64,7 +65,7 @@ describe("GitService", () => {
     const root = await createGitFixture();
     await writeFile(join(root, "src", "app.ts"), Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n"));
 
-    const result = await new GitService(root).diff({ max_bytes: 120 });
+    const result = await new GitService(root).diff({ max_bytes: 120 }, DEFAULT_DIFF_BUDGET);
 
     expect(result.truncated).toBe(true);
     expect(result.warnings).toEqual([
@@ -83,11 +84,30 @@ describe("GitService", () => {
 
     const service = new GitService(root);
     const status = await service.status();
-    const diff = await service.diff({});
+    const diff = await service.diff({}, DEFAULT_DIFF_BUDGET);
 
     expect(status.files.map((file) => file.path)).not.toContain(path);
     expect(diff.files.map((file) => file.path)).not.toContain(path);
     expect(JSON.stringify({ status, diff })).not.toContain("private-canary");
+  });
+
+  test("uses the admitted byte budget above the historical ceiling and honors caller narrowing", async () => {
+    const root = await createGitFixture();
+    const service = new GitService(root);
+    const maxDiffBytes = 400_000;
+    await writeFile(join(root, "src", "app.ts"), `${"a".repeat(300_000)}\n`);
+
+    const complete = await service.diff({ max_bytes: 450_000 }, maxDiffBytes);
+    expect(complete.truncated).toBe(false);
+
+    await writeFile(join(root, "src", "app.ts"), `${"b".repeat(500_000)}\n`);
+    const overBudget = await service.diff({ max_bytes: 700_000 }, maxDiffBytes);
+    expect(overBudget.truncated).toBe(true);
+    expect(overBudget.warnings).toContain("Diff content truncated by max_bytes (400000); Git completed successfully.");
+
+    const narrowed = await service.diff({ max_bytes: 100_000 }, maxDiffBytes);
+    expect(narrowed.truncated).toBe(true);
+    expect(narrowed.warnings).toContain("Diff content truncated by max_bytes (100000); Git completed successfully.");
   });
 });
 

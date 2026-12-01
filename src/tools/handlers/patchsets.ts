@@ -25,7 +25,8 @@ export const applyPatchsetHandler: ToolHandler = async (input, context) => safeT
 
 export const reviewPatchsetHandler: ToolHandler = async (input, context) => safeTool<PatchsetReviewInput>("repo_review_patchset", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new PatchsetService(repo.root, new PathSandbox(repo.root), new WritePolicy(repo.writes), new OperationsPolicy(repo.operations)).review(args);
+  const result = await new PatchsetService(repo.root, new PathSandbox(repo.root), new WritePolicy(repo.writes), new OperationsPolicy(repo.operations))
+    .review(args, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_review_patchset", repo_id: args.repo_id, paths: result.manifest.files.map((file) => file.path), warnings: result.warnings });
   return createSuccessEnvelope(result, `Reviewed patchset ${result.patchset_id}.`, { warnings: result.warnings });
 });

@@ -14,14 +14,16 @@ import { safeTool, type ToolHandler } from "../handler-support.js";
 
 export const failureDiagnoseHandler: ToolHandler = async (input, context) => safeTool<FailureDiagnoseInput>("repo_failure_diagnose", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new FailureDiagnoseService(repo.root, new PathSandbox(repo.root), new OperationsPolicy(repo.operations), context.registry.limits).diagnose(args);
+  const result = await new FailureDiagnoseService(repo.root, new PathSandbox(repo.root), new OperationsPolicy(repo.operations), context.registry.limits)
+    .diagnose(args, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_failure_diagnose", repo_id: args.repo_id, paths: args.scope_paths, counts: { diagnostics: result.diagnostics.length, candidates: result.candidates.length }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Normalized ${result.diagnostics.length} diagnostics into ${result.candidates.length} evidence-ranked candidates.`);
 });
 
 export const semanticReviewHandler: ToolHandler = async (input, context) => safeTool<SemanticReviewInput>("repo_semantic_review", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new SemanticReviewService(repo.root, new PathSandbox(repo.root), context.registry.limits).review(args);
+  const result = await new SemanticReviewService(repo.root, new PathSandbox(repo.root), context.registry.limits)
+    .review(args, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_semantic_review", repo_id: args.repo_id, paths: result.reviewed_paths, counts: { findings: result.findings.length, blocking: result.summary.blocking }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Returned ${result.findings.length} semantic findings; ${result.summary.blocking} are high-confidence ship blockers.`);
 });
@@ -29,6 +31,7 @@ export const semanticReviewHandler: ToolHandler = async (input, context) => safe
 export const taskInventoryHandler: ToolHandler = async (input, context) => safeTool<TaskInventoryInput>("repo_task_inventory", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
   const result = await new TaskInventoryService(new PathSandbox(repo.root), {
+    maxSearchResults: context.registry.limits.max_search_results,
     maxTreeEntries: context.registry.limits.max_tree_entries,
     maxDepth: context.registry.limits.max_depth
   }).inventory(args);

@@ -57,7 +57,8 @@ export const writeAgentReplyHandler: ToolHandler = async (input, context) => saf
 
 export const codexReviewHandler: ToolHandler = async (input, context) => safeTool<CodexReviewInput>("repo_codex_review", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new CodexResultService(new PathSandbox(repo.root), new GitReviewService(repo.root, new OperationsPolicy(repo.operations)), repo.root).review(args);
+  const result = await new CodexResultService(new PathSandbox(repo.root), new GitReviewService(repo.root, new OperationsPolicy(repo.operations)), repo.root)
+    .review(args, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_codex_review", repo_id: args.repo_id, paths: [result.result_json_path, ...(result.legacy_result_path ? [result.legacy_result_path] : [])], counts: result.git_review ? { changed: result.git_review.changed_paths.length } : undefined, warnings: result.warnings });
   return createSuccessEnvelope(result, result.result_found ? `Reviewed Codex result ${result.run_id}.` : `Codex result missing for ${result.run_id}.`, { warnings: result.warnings });
 });
@@ -69,7 +70,7 @@ export const writeCodexReviewHandler: ToolHandler = async (input, context) => sa
     new PathSandbox(repo.root),
     new GitReviewService(repo.root, new OperationsPolicy(repo.operations)),
     new WritePolicy(repo.writes)
-  ).write(args);
+  ).write(args, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_write_codex_review", repo_id: args.repo_id, paths: result.written_paths.length > 0 ? result.written_paths : [result.review_path], counts: { evidence: args.evidence?.length ?? 0 }, warnings: result.warnings });
   return createSuccessEnvelope(result, result.dry_run ? `Dry run checked review attestation for ${result.run_id}.` : `Wrote state-bound review attestation for ${result.run_id}.`, { warnings: result.warnings });
 });
@@ -83,7 +84,7 @@ export const writeIntegrationReviewHandler: ToolHandler = async (input, context)
     new WritePolicy(repo.writes),
     undefined,
     context.registry.limits
-  ).write(args);
+  ).write(args, context.registry.limits.max_diff_bytes);
   audit({ tool: "repo_write_integration_review", repo_id: args.repo_id, paths: result.reviewed_paths, counts: { runs: result.run_ids.length, paths: result.path_count }, warnings: result.warnings });
   return createSuccessEnvelope(result, result.dry_run ? `Dry run checked integration review for ${result.run_ids.length} runs.` : `Wrote integration review for ${result.run_ids.length} runs and ${result.path_count} paths.`, { warnings: result.warnings });
 });

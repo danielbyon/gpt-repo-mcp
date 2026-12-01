@@ -529,6 +529,137 @@ test("production CLI recovers a lost reload response and reports restart-only st
   }
 }, 30_000);
 
+test("uses admitted search and diff budgets across activation in one MCP session", async () => {
+  const oldLimits: TestRuntimeLimits = { max_search_results: 120, max_diff_bytes: 240_000 };
+  const newLimits: TestRuntimeLimits = { max_search_results: 150, max_diff_bytes: 450_000 };
+  const fixture = await createFixture({ limits: oldLimits });
+  const heldKeys = new Set(["repo_search", "repo_task_inventory", "repo_git_diff"]);
+  const admissions = new Map([...heldKeys].map((key) => [key, deferred<EffectiveHotRevision>()] as const));
+  const releases = new Map([...heldKeys].map((key) => [key, deferred<void>()] as const));
+  const held = new Set<string>();
+  const httpApp = createMcpHttpApp({
+    revisionStore: fixture.store,
+    maxSessions: 8,
+    sessionIdleTtlMs: 60_000,
+    afterAdmission: async (revision, request) => {
+      const body = request.body as { method?: string; params?: { name?: string } };
+      if (body.method !== "tools/call") return;
+      const name = body.params?.name;
+      if (!name || !heldKeys.has(name) || held.has(name)) return;
+      held.add(name);
+      admissions.get(name)?.resolve(revision);
+      await releases.get(name)?.promise;
+    }
+  });
+  const server = createServer(httpApp.app);
+  let client: Client | undefined;
+
+  try {
+    const root = fixture.oldRoot;
+    const searchLines = Array.from({ length: 170 }, (_, index) => `activation_marker ${index}`);
+    const taskLines = Array.from({ length: 170 }, (_, index) => `- [ ] activation task ${index}`);
+    await Promise.all([
+      writeFile(join(root, "search.txt"), searchLines.join("\n")),
+      writeFile(join(root, "tasks.md"), taskLines.join("\n")),
+      writeFile(join(root, "diff-complete.txt"), "baseline\n"),
+      writeFile(join(root, "diff-over-cap.txt"), "baseline\n")
+    ]);
+    execFileSync("git", ["init"], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["add", "."], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "baseline"], { cwd: root, stdio: "ignore" });
+    await Promise.all([
+      writeFile(join(root, "diff-complete.txt"), `${"a".repeat(400_000)}\n`),
+      writeFile(join(root, "diff-over-cap.txt"), `${"b".repeat(600_000)}\n`)
+    ]);
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    client = new Client({ name: "effective-search-diff-activation-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+
+    const initialRevision = fixture.store.capture();
+    const oldSearchPromise = callRawTool(client, "repo_search", {
+      repo_id: "fixture", query: "activation_marker", max_results: 170
+    });
+    const oldInventoryPromise = callRawTool(client, "repo_task_inventory", {
+      repo_id: "fixture", max_results: 170
+    });
+    const oldDiffPromise = callRawTool(client, "repo_git_diff", {
+      repo_id: "fixture", paths: ["diff-complete.txt"], max_bytes: 500_000
+    });
+    const admitted = await Promise.all([...admissions.values()].map(({ promise }) => promise));
+    expect(admitted.every((revision) => revision === initialRevision)).toBe(true);
+
+    await fixture.writeCandidate([repository("fixture", root, true)], undefined, newLimits);
+    const activatedRevision = await fixture.store.reloadFromFile();
+    expect(activatedRevision.effectiveHotRevision.generation).toBe(initialRevision.generation + 1);
+    for (const release of releases.values()) release.resolve();
+
+    const [oldSearchResponse, oldInventoryResponse, oldDiffResponse] = await Promise.all([
+      oldSearchPromise, oldInventoryPromise, oldDiffPromise
+    ]);
+    const oldSearch = oldSearchResponse.structuredContent as { matched_count: number; returned_count: number; truncated: boolean };
+    const oldInventory = oldInventoryResponse.structuredContent as { matched_count: number; returned_count: number; truncated: boolean };
+    const oldDiff = oldDiffResponse.structuredContent as { truncated: boolean; warnings: string[] };
+    expect(oldSearch).toMatchObject({ matched_count: 170, returned_count: 120, truncated: true });
+    expect(oldInventory).toMatchObject({ matched_count: 170, returned_count: 120, truncated: true });
+    expect(oldDiff.truncated).toBe(true);
+    expect(oldDiff.warnings).toContain("Diff content truncated by max_bytes (240000); Git completed successfully.");
+
+    const newSearchResponse = await callRawTool(client, "repo_search", {
+      repo_id: "fixture", query: "activation_marker", max_results: 170
+    });
+    const newSearch = newSearchResponse.structuredContent as { matched_count: number; returned_count: number; truncated: boolean };
+    expect(newSearch).toMatchObject({ matched_count: 170, returned_count: 150, truncated: true });
+
+    const narrowSearchResponse = await callRawTool(client, "repo_search", {
+      repo_id: "fixture", query: "activation_marker", max_results: 85
+    });
+    expect((narrowSearchResponse.structuredContent as { returned_count: number }).returned_count).toBe(85);
+
+    const newInventoryResponse = await callRawTool(client, "repo_task_inventory", {
+      repo_id: "fixture", max_results: 170
+    });
+    const newInventory = newInventoryResponse.structuredContent as { matched_count: number; returned_count: number; truncated: boolean };
+    expect(newInventory).toMatchObject({ matched_count: 170, returned_count: 150, truncated: true });
+
+    const narrowInventoryResponse = await callRawTool(client, "repo_task_inventory", {
+      repo_id: "fixture", max_results: 85
+    });
+    expect((narrowInventoryResponse.structuredContent as { returned_count: number }).returned_count).toBe(85);
+
+    const completeDiffResponse = await callRawTool(client, "repo_git_diff", {
+      repo_id: "fixture", paths: ["diff-complete.txt"], max_bytes: 500_000
+    });
+    const completeDiff = completeDiffResponse.structuredContent as { truncated: boolean; truncation_reason?: string };
+    expect(completeDiff.truncated).toBe(false);
+    expect(completeDiff.truncation_reason).toBeUndefined();
+
+    const cappedDiffResponse = await callRawTool(client, "repo_git_diff", {
+      repo_id: "fixture", paths: ["diff-over-cap.txt"], max_bytes: 700_000
+    });
+    const cappedDiff = cappedDiffResponse.structuredContent as { truncated: boolean; warnings: string[] };
+    expect(cappedDiff.truncated).toBe(true);
+    expect(cappedDiff.warnings).toContain("Diff content truncated by max_bytes (450000); Git completed successfully.");
+
+    const narrowDiffResponse = await callRawTool(client, "repo_git_diff", {
+      repo_id: "fixture", paths: ["diff-complete.txt"], max_bytes: 100_000
+    });
+    const narrowDiff = narrowDiffResponse.structuredContent as { truncated: boolean; warnings: string[] };
+    expect(narrowDiff.truncated).toBe(true);
+    expect(narrowDiff.warnings).toContain("Diff content truncated by max_bytes (100000); Git completed successfully.");
+  } finally {
+    for (const release of releases.values()) release.resolve();
+    await client?.close().catch(() => undefined);
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await httpApp.dispose();
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("keeps tree, file, and batch limits bound to the admitted configuration revision", async () => {
   const oldLimits = {
     max_files: 2,
@@ -1004,6 +1135,8 @@ type TestRuntimeLimits = Partial<{
   max_total_bytes: number;
   max_tree_entries: number;
   max_depth: number;
+  max_search_results: number;
+  max_diff_bytes: number;
 }>;
 
 function codeIntelligenceSettings(overrides: Partial<ReturnType<typeof baseCodeIntelligenceSettings>> = {}) {
