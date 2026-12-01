@@ -33,7 +33,10 @@ export const taskInventoryHandler: ToolHandler = async (input, context) => safeT
   const result = await new TaskInventoryService(new PathSandbox(repo.root), {
     maxSearchResults: context.registry.limits.max_search_results,
     maxTreeEntries: context.registry.limits.max_tree_entries,
-    maxDepth: context.registry.limits.max_depth
+    maxDepth: context.registry.limits.max_depth,
+    maxFiles: context.registry.limits.max_task_inventory_files,
+    maxTreePages: context.registry.limits.max_task_inventory_tree_pages,
+    maxFileBytes: context.registry.limits.max_task_inventory_file_bytes
   }).inventory(args);
   audit({ tool: "repo_task_inventory", repo_id: args.repo_id, counts: { tasks: result.returned_count }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Returned ${result.returned_count} task inventory items.`);

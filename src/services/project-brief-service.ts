@@ -67,7 +67,8 @@ export class ProjectBriefService {
   constructor(
     private readonly repo: RepoConfig,
     private readonly sandbox: PathSandbox,
-    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
+    private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS,
+    private readonly maxProjectBriefDocBytes: number = DEFAULT_LIMITS.max_project_brief_doc_bytes
   ) {}
 
   async brief(options: ProjectBriefOptions = {}) {
@@ -107,7 +108,8 @@ export class ProjectBriefService {
     const likelyEntrypoints = detectEntrypoints(filePaths, packageJson);
     const contextMap = await new ContextMapService(this.sandbox, {
       maxTreeEntries: this.treeLimits.max_tree_entries,
-      maxDepth: this.treeLimits.max_depth
+      maxDepth: this.treeLimits.max_depth,
+      maxPackageBytes: this.maxProjectBriefDocBytes
     }).map({
       focus_paths: likelyEntrypoints.filter((path) => path !== "package.json"),
       max_files: 40
@@ -200,7 +202,7 @@ export class ProjectBriefService {
   private async readTextIfPresent(path: string, warnings: string[]): Promise<string | undefined> {
     try {
       const resolved = await this.sandbox.resolve(path);
-      const result = await readFilePrefix(resolved.absolutePath, DEFAULT_LIMITS.max_project_brief_doc_bytes);
+      const result = await readFilePrefix(resolved.absolutePath, this.maxProjectBriefDocBytes);
       if (result.truncated) warnings.push(`FILE_TRUNCATED:${path}`);
       return result.buffer.toString("utf8");
     } catch {

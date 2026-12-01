@@ -188,7 +188,12 @@ export const writeRecoverHandler: ToolHandler = async (input, context) => safeTo
 
 export const projectBriefHandler: ToolHandler = async (input, context) => safeTool<ProjectBriefInput>("repo_project_brief", input, async (args) => {
   const repo = context.registry.get(args.repo_id);
-  const result = await new ProjectBriefService(repo, new PathSandbox(repo.root), context.registry.limits).brief(args);
+  const result = await new ProjectBriefService(
+    repo,
+    new PathSandbox(repo.root),
+    context.registry.limits,
+    context.registry.limits.max_project_brief_doc_bytes
+  ).brief(args);
   audit({ tool: "repo_project_brief", repo_id: args.repo_id, counts: { docs: result.key_docs.length, scripts: result.scripts.length, product_grounded: result.product_brief.status === "configured" ? 1 : 0 }, truncated: result.truncated, warnings: result.warnings });
   return createSuccessEnvelope(result, `Returned ${result.product_brief.status} product brief and technical project signals for ${repo.display_name}.`);
 });
