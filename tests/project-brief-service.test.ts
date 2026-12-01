@@ -1,10 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { ProjectBriefResultSchema } from "../src/contracts/project.contract.js";
 import type { ProductContract } from "../src/contracts/product-contract.contract.js";
+import { ContextMapService } from "../src/services/context-map-service.js";
 import { ProjectBriefService } from "../src/services/project-brief-service.js";
 import { PathSandbox } from "../src/services/path-sandbox.js";
+import { RepoTreeService } from "../src/services/repo-tree-service.js";
 import { createRepoFixture } from "./fixtures/repo-fixture.js";
 
 class CountingSandbox extends PathSandbox {
@@ -130,6 +132,133 @@ describe("ProjectBriefService", () => {
     expect(capped.warnings).toContain("FILE_TRUNCATED:README.md");
     expect(expanded.warnings).not.toContain("FILE_TRUNCATED:README.md");
     expect(capped.truncated).toBe(false);
+  });
+
+  test("keeps the five-document limit with an expanded document byte budget", async () => {
+    const fixture = await createRepoFixture();
+    const documentPaths = Array.from({ length: 6 }, (_, index) => `section-${index}/README.md`);
+    await Promise.all(documentPaths.map(async (path, index) => {
+      const directory = join(fixture.root, `section-${index}`);
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, "README.md"), `# Section ${path}\n${"x".repeat(33_000)}\n`);
+    }));
+
+    const result = await projectBrief(fixture.root, { include: ["readme"] }, undefined, 64_000);
+
+    expect(result.key_docs.map(({ path }) => path)).toEqual(documentPaths.slice(0, 5));
+    expect(result.key_docs).toHaveLength(5);
+    expect(result.warnings).not.toContain("FILE_TRUNCATED:section-0/README.md");
+    expect(result.truncated).toBe(false);
+  });
+
+  test("keeps summaries capped at 240 characters with an expanded document byte budget", async () => {
+    const fixture = await createRepoFixture();
+    await writeFile(join(fixture.root, "README.md"), `# Summary\n${"s".repeat(33_000)}\n`);
+
+    const result = await projectBrief(fixture.root, { include: ["readme"] }, undefined, 64_000);
+
+    expect(result.key_docs[0]?.summary).toHaveLength(240);
+    expect(result.warnings).not.toContain("FILE_TRUNCATED:README.md");
+  });
+
+  test("keeps the twenty-script limit when package metadata exceeds the default byte budget", async () => {
+    const fixture = await createRepoFixture();
+    const scripts = Object.fromEntries(Array.from({ length: 25 }, (_, index) => [
+      `script-${String(index).padStart(2, "0")}`,
+      `run-${index}`
+    ]));
+    await writeFile(join(fixture.root, "package.json"), JSON.stringify({
+      scripts,
+      padding: "x".repeat(33_000)
+    }));
+
+    const result = await projectBrief(fixture.root, { include: ["scripts"] }, undefined, 64_000);
+
+    expect(result.scripts.map(({ name }) => name)).toEqual(
+      Array.from({ length: 20 }, (_, index) => `script-${String(index).padStart(2, "0")}`)
+    );
+    expect(result.truncated).toBe(true);
+    expect(result.warnings).not.toContain("FILE_TRUNCATED:package.json");
+  });
+
+  test("keeps the twelve-entrypoint limit when package metadata exceeds the default byte budget", async () => {
+    const fixture = await createRepoFixture();
+    const preferredEntryPaths = [
+      "src/index.ts", "src/index.js", "src/server.ts", "src/server.js", "src/main.ts", "src/main.js",
+      "src/app.ts", "src/app.js", "index.ts", "index.js", "server.ts", "server.js"
+    ];
+    await Promise.all(preferredEntryPaths.map((path) => writeFile(join(fixture.root, path), "export {};\n")));
+    await writeFile(join(fixture.root, "package.json"), JSON.stringify({ padding: "x".repeat(33_000) }));
+
+    const result = await projectBrief(fixture.root, { include: ["package"] }, undefined, 64_000);
+
+    expect(result.likely_entrypoints).toHaveLength(12);
+    expect(result.likely_entrypoints).toContain("package.json");
+    expect(result.likely_entrypoints).toContain("src/server.js");
+    expect(result.likely_entrypoints).not.toContain("src/server.ts");
+    expect(result.warnings).not.toContain("FILE_TRUNCATED:package.json");
+  });
+
+  test("caps primary traversal depth while nested context-map traversal uses captured depth", async () => {
+    const fixture = await createRepoFixture();
+    const deepDirectory = join(fixture.root, "src", "one", "two", "three", "four");
+    const deepPythonPath = "src/one/two/three/four/deep.py";
+    const nestedSourcePath = "src/one/two/three/four/context-marker.ts";
+    await mkdir(deepDirectory, { recursive: true });
+    await writeFile(join(fixture.root, deepPythonPath), "print('deep')\n");
+    await writeFile(join(fixture.root, nestedSourcePath), "export const nested = true;\n");
+    await writeFile(join(fixture.root, "README.md"), `# Depth\n${"d".repeat(33_000)}\n`);
+    const treeLimits = { max_tree_entries: 100, max_depth: 12 };
+    const sandbox = new CountingSandbox(fixture.root);
+    const controlTree = await new RepoTreeService(new PathSandbox(fixture.root), treeLimits).tree({
+      include_files: true,
+      max_depth: treeLimits.max_depth,
+      page_size: treeLimits.max_tree_entries
+    });
+
+    const result = await new ProjectBriefService({
+      repo_id: "fixture",
+      display_name: "Fixture",
+      root: fixture.root
+    }, sandbox, treeLimits, 64_000).brief({ include: ["readme"] });
+
+    expect(controlTree.entries.some(({ path }) => path === deepPythonPath)).toBe(true);
+    expect(result.languages).not.toContain("Python");
+    expect(sandbox.resolvedPaths).toContain(nestedSourcePath);
+    expect(result.warnings).not.toContain("FILE_TRUNCATED:README.md");
+    expect(result.warnings).not.toContain("TREE_TRUNCATED");
+  });
+
+  test("keeps the nested context-map source-file limit with an expanded document byte budget", async () => {
+    const fixture = await createRepoFixture();
+    await Promise.all(Array.from({ length: 37 }, (_, index) =>
+      writeFile(join(fixture.root, "src", `budget-${String(index).padStart(2, "0")}.ts`), "export {};\n")
+    ));
+    await writeFile(join(fixture.root, "README.md"), `# Source budget\n${"b".repeat(33_000)}\n`);
+    const mapSpy = vi.spyOn(ContextMapService.prototype, "map");
+
+    try {
+      const result = await new ProjectBriefService({
+        repo_id: "fixture",
+        display_name: "Fixture",
+        root: fixture.root
+      }, new CountingSandbox(fixture.root), { max_tree_entries: 100, max_depth: 8 }, 64_000)
+        .brief({ include: ["readme"] });
+
+      expect(mapSpy).toHaveBeenCalledTimes(1);
+      const mapCall = mapSpy.mock.results[0];
+      if (mapCall?.type !== "return") throw new Error("Expected the nested context map to return a result.");
+      const contextMap = await mapCall.value;
+
+      expect(contextMap.scanned_file_count).toBe(40);
+      expect(contextMap.truncated).toBe(true);
+      expect(contextMap.warnings).toContain("CONTEXT_FILE_LIMIT_REACHED");
+      expect(result.warnings).toContain("CONTEXT_FILE_LIMIT_REACHED");
+      expect(result.warnings).not.toContain("FILE_TRUNCATED:README.md");
+      expect(result.warnings).not.toContain("TREE_TRUNCATED");
+    } finally {
+      mapSpy.mockRestore();
+    }
   });
 
   test("returns a planning-ready configured product brief before technical signals", async () => {
