@@ -244,25 +244,70 @@ test("built server resolves relative registry roots from its CWD and CLI add res
   expectOutput(await f.cli(["check"], cliOptions), "PASS 2 repo(s) validated.");
 }, timeout);
 
-test("built server keeps its active registry when private IPC startup is blocked", async () => {
-  const f = fixture = await createFixture();
-  const original = await createRoot(f.directory, "original", "still active\n");
-  const added = await createRoot(f.directory, "added", "saved only\n");
-  const blocker = join(f.directory, "ipc-blocker");
-  await writeFile(blocker, "regular file\n");
-  const blockedEnv = windows ? { LOCALAPPDATA: blocker } : { GPT_REPO_ADMIN_TEST_DIRECTORY: join(blocker, "admin") };
-  await save(f.config, [registration("original", original)]);
-  const { session } = await f.start({ blockedEnv });
+test.each(["empty", "obstructed"] as const)(
+  "built server retains its active registry with %s discovery and no administrative IPC",
+  async (discovery) => {
+    const f = fixture = await createFixture();
+    const original = await createRoot(f.directory, "original", "still active\n");
+    const added = await createRoot(f.directory, "added", "saved only\n");
+    const blocker = join(f.directory, "ipc-blocker");
+    const blockerContents = "regular file\n";
+    await writeFile(blocker, blockerContents);
+    const blockedEnv = windows ? { LOCALAPPDATA: blocker } : { GPT_REPO_ADMIN_TEST_DIRECTORY: join(blocker, "admin") };
+    const cliOptions = discovery === "obstructed" ? { env: blockedEnv } : {};
+    await save(f.config, [registration("original", original)]);
+    const { session } = await f.start({ blockedEnv });
+    const discoveryFailure = windows ? "The local administrative helper failed." : "ENOTDIR";
+    const blockedActivation = windows ? "activation was not dispatched." : "activation failed.";
 
-  const result = await f.cli(add(added, "added"), { env: blockedEnv });
-  expectFailure(result, "Configuration was saved", "activation");
-  expect(await savedIds(f.config)).toEqual(["original", "added"]);
-  expectOutput(await f.cli(["check"]), "PASS 2 repo(s) validated.");
-  await expectRoots(session, [["original", original]]);
-  await expectRead(session, "original", "still active\n");
-  await expectError(session, "repo_fetch_file", { repo_id: "added", path: marker }, "UNKNOWN_REPO");
-  expect(await readFile(blocker, "utf8")).toBe("regular file\n");
-}, timeout);
+    async function expectRetainedRegistry() {
+      await expectRoots(session, [["original", original]]);
+      await expectRead(session, "original", "still active\n");
+      await expectError(session, "repo_fetch_file", { repo_id: "added", path: marker }, "UNKNOWN_REPO");
+    }
+
+    function expectSavedEdit(result: CommandResult, edit: string) {
+      expect(result.stdout).toContain(edit);
+      expect(result.stdout).not.toContain("Configuration accepted by server PID");
+      if (discovery === "empty") {
+        expectOutput(result, `Configuration saved to ${f.config}; activation is unconfirmed because no matching endpoint is reachable.`,
+          "Reload the saved configuration when the intended server is available:");
+        const recoveryLines = result.stdout.split(/\r?\n/).filter((line) => line.startsWith("gpt-repo "));
+        expect(recoveryLines).toHaveLength(1);
+        expect(recoveryLines[0]).toMatch(/^gpt-repo config reload --config /);
+        expect(recoveryLines[0]).toContain("registry.json");
+        expect(result.stderr).toBe("");
+      } else {
+        expectFailure(result, `Configuration was saved, but ${blockedActivation}`, discoveryFailure);
+        expect(result.stdout).not.toContain("no matching endpoint is reachable");
+        expect(result.stdout + result.stderr).not.toContain("gpt-repo config reload --config");
+      }
+    }
+
+    await expectRetainedRegistry();
+    expectSavedEdit(await f.cli(add(added, "added"), cliOptions), "Added repo_id=added");
+    expect(await savedIds(f.config)).toEqual(["original", "added"]);
+    expectOutput(await f.cli(["check"]), "PASS 2 repo(s) validated.");
+    await expectRetainedRegistry();
+
+    expectSavedEdit(await f.cli(["remove", "original"], cliOptions), "Removed repo_id=original");
+    expect(await savedIds(f.config)).toEqual(["added"]);
+    expectOutput(await f.cli(["check"]), "PASS 1 repo(s) validated.");
+    await expectRetainedRegistry();
+
+    const saved = await readFile(f.config);
+    for (const operation of ["reload", "status"]) {
+      const result = await f.cli(["config", operation], cliOptions);
+      expectFailure(result, "Error:", discovery === "empty"
+        ? "No reachable server uses the selected configuration source."
+        : discoveryFailure);
+      expect(result.stdout).toBe("");
+      expect(await readFile(f.config)).toEqual(saved);
+      await expectRetainedRegistry();
+    }
+    expect(await readFile(blocker, "utf8")).toBe(blockerContents);
+  }, timeout
+);
 
 test("built CLI registers, uses and removes a disposable linked worktree while preserving its files", async () => {
   const f = fixture = await createFixture();

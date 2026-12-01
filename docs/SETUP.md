@@ -118,7 +118,8 @@ Use the CLI result to decide how to recover.
 | --- | --- |
 | Accepted | Check the server PID, generation, and accepted fingerprint. Use the established MCP session to verify the expected registration or capability. |
 | Several matching instances | The edit was saved and no instance was activated. Choose the intended PID and run targeted `config:reload` against the saved file. |
-| No reachable match or selected PID unavailable | Check the recorded path and intended process. An untargeted add or remove can exit successfully after saving, with activation unconfirmed. Retry activation of the saved file when the intended endpoint is reachable. |
+| Discovery succeeded with no reachable match | An untargeted add or remove can exit successfully after saving, with activation unconfirmed. Use the printed reload command when the intended endpoint is reachable. |
+| Discovery failed or the selected PID could not be verified | A saved add or remove exits nonzero. Have the server owner resolve any discovery problem. Verify the intended PID and source with targeted status, validate the saved file, then retry with targeted reload. Keep the saved edit and avoid repeating add or remove. |
 | Rejected | This attempt did not publish a revision. Inspect the rejection, correct and check the saved file, then run targeted reload. |
 | Indeterminate | The server may have accepted the edit. Run targeted `config:status`, compare the accepted and saved fingerprints, and verify the active behavior before deciding whether to reload. |
 
@@ -251,29 +252,62 @@ Use GPT Repo MCP. Give me a project brief for <repo_id>.
 
 ## Remove A Repository
 
-For a registered worktree, leave its directory in place while removing the
-entry and checking the saved file:
+Leave the worktree directory in place while you remove its registration.
+Coordinate with the server owner and anyone else who can edit the registry,
+activate configuration, or move or replace the worktree. Keep other
+registry edits and activations paused from the precheck through the
+registration edit, and again from the final checks through deletion.
+Keep worktree moves, removals, and replacements paused from the first
+identity check through deletion, including while work drains. If you
+cannot arrange that, stop before editing the registry or deleting the
+directory.
 
-```bash
-npm run remove -- repo-review --config "$REGISTRY" --instance "$SERVER_PID"
-npm run check:config -- --config "$REGISTRY"
-npm run config:status -- --config "$REGISTRY" --instance "$SERVER_PID"
-```
+1. From the primary checkout, record the exact entry in
+   `git worktree list --porcelain`, including its branch or detached HEAD,
+   and the worktree's Git directory (`git -C "$TASK_ROOT" rev-parse --absolute-git-dir`).
+   Confirm the exact `repo_id` and canonical worktree root against the saved
+   registry and the intended instance's `repo_list_roots` response. Check the
+   server PID and the absolute registry path with targeted `config:status`.
+   Stop if either view shows that the ID points to a different root or the
+   root is registered under another ID. Resolve the conflict before editing.
+   If the registration is already absent from disk, proceed to reconciliation
+   without repeating the removal command.
 
-1. Verify that the saved registry lacks the exact ID and root. Account for
-   every instance that could still serve it, including other processes that
-   loaded the same file. For each of those instances, confirm the current
-   file was accepted and check that the root is absent from its active
-   listing. A targeted reload applies only to its selected instance.
-2. Across those instances, wait for admitted requests to return, validation
-   processes and runners to exit, and accepted indexing or other background
-   jobs to finish. A root listing cannot establish that prior users have
-   finished. Keep the directory if active absence or completion is unverified.
-3. Before removal, recheck saved and active absence and the exact canonical
-   worktree identity. Preserve any unintegrated work or other required data.
-   Run `git worktree remove -- "$TASK_ROOT"` from the primary checkout and
-   verify the path and Git worktree entry are gone. Remove the exact branch
-   with `git branch -d` once it is safe to delete.
+   ```bash
+   npm run remove -- repo-review --config "$REGISTRY" --instance "$SERVER_PID"
+   ```
+
+2. Confirm that the saved registry lacks the exact ID and root. Account for
+   every instance that could still serve the worktree, including processes
+   that loaded the same file. For each, verify the accepted fingerprint and
+   active root listing. A targeted reload updates only the selected
+   instance. The server owner handles any required restart or reconnection.
+3. Wait for admitted requests to return, validation processes and runners
+   to exit, and accepted indexing or other background jobs to finish on
+   every instance that could have served the root. Confirming active absence
+   only establishes that new calls cannot use the registration.
+4. Preserve unintegrated work and any required data. Immediately before
+   deleting the worktree, resolve its canonical root again and compare the
+   Git worktree entry, branch or detached HEAD, and Git directory with what
+   you recorded. Keep the directory if the checkout differs or you cannot
+   verify that the same worktree stayed in place.
+   Record the saved registry's SHA-256, run the offline check, and
+   verify that the file still has those bytes and lacks the ID and root.
+   For every relevant instance, run targeted status. Require a valid saved
+   file and accepted fingerprint that both match the validated SHA-256,
+   then recheck active absence. Keep the directory if the file changed
+   since validation, the registration returned, activation is uncertain,
+   or quiescence is unverified. Reconcile those conditions before cleanup.
+
+   ```bash
+   npm run check:config -- --config "$REGISTRY"
+   npm run config:status -- --config "$REGISTRY" --instance "$SERVER_PID"
+   ```
+
+5. Once the checks pass, run `git worktree remove -- "$TASK_ROOT"` from the
+   primary checkout.
+   Verify the path and Git worktree entry are gone. Remove the exact
+   branch with `git branch -d` once it is safe to delete.
 
 Installed or linked packages can use the equivalent
 `gpt-repo remove <repo_id> --config <path> --instance <PID>` command.
