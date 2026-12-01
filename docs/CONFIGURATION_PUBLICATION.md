@@ -46,7 +46,9 @@ one process and still requires an exact source match.
 - With one matching server, the CLI reports its PID, accepted generation, and
   the fingerprint returned in the acknowledgement.
 - With several matching servers, it saves the file, activates none, exits 1,
-  and lists their PIDs.
+  and lists their PIDs. Select the intended PID and run
+  `gpt-repo config reload --instance <PID> --config <path>` against the saved
+  file.
 - With no matching endpoint reachable and no explicit PID, it exits 0, reports
   that activation is unconfirmed, and prints a manual reload or restart
   command with the resolved config path.
@@ -58,10 +60,19 @@ one process and still requires an exact source match.
   live state.
 - When an acknowledgement is indeterminate, check the selected server with
   `gpt-repo config status --instance <PID> --config <path>` before retrying.
+  Compare the accepted and saved fingerprints and verify the active result
+  through the established MCP session. If the intended edit is already saved,
+  recover with reload after resolving the status. Repeating add or remove
+  risks changing a file that already contains the intended edit.
 
-A saved removal may leave the previous server revision active until reload or
-restart. Configuration edits use last-writer-wins behavior; a later edit may
-replace an earlier one.
+The acknowledgement identifies the bytes the server actually accepted.
+Configuration edits use last-writer-wins behavior, so an external replacement
+before the server opens the file can change which bytes it reads.
+
+A failed or unconfirmed removal can leave the previous revision active. After
+confirmed revocation, previously admitted calls and accepted jobs can still
+use the root. Follow the [worktree removal checks](SETUP.md#remove-a-repository)
+before deleting its directory.
 
 Recovery commands are printed on their own lines with the resolved config path
 quoted for POSIX-compatible shells on macOS/Linux and PowerShell on Windows.

@@ -78,54 +78,60 @@ Run `cp config.example.json config.local.json`. This creates a valid empty local
 
 ## Reload Configuration
 
-`add` and `remove` save the config once, then ask a reachable matching server to
-reload it. Use `--instance <PID>` when several servers share the same config:
+`add` and `remove` save the registry once, then try to activate the saved file
+on a matching local server. Use `config:reload` after editing the file by hand
+or to activate an edit that the CLI already saved.
 
 ```bash
-npm run add -- /path/to/repo --mode read --instance <PID>
-npm run remove -- <repo_id> --instance <PID>
+npm run add -- /path/to/repo --id example --mode read --config "$REGISTRY" --instance "$SERVER_PID"
+npm run remove -- example --config "$REGISTRY" --instance "$SERVER_PID"
+npm run config:reload -- --config "$REGISTRY" --instance "$SERVER_PID"
 ```
 
-Use `config:reload` when you edit the file by hand or need to retry activation:
+Here, `REGISTRY` is the intended server's absolute configuration path and
+`SERVER_PID` is its server process ID. Supply `--instance` whenever you need to
+select a specific process. The PID and normalized configuration source must
+both match.
 
-```bash
-npm run config:reload
-```
+The CLI selects its file in this order, using its own working directory for
+relative source paths.
 
-The command uses the existing source order: `--config`, `GPT_REPO_CONFIG`,
-`REPO_READER_CONFIG`, then `./config.local.json`. It reloads only a live server
-whose recorded config source matches the selected path. If more than one server
-matches, choose one with `npm run config:reload -- --instance <PID>`. The PID
-narrowing still requires an exact source match.
+1. `--config`
+2. `GPT_REPO_CONFIG`
+3. `REPO_READER_CONFIG`
+4. `./config.local.json`
 
-Each connection and probe has a two-second absolute deadline. A reload
-acknowledgment has a 30-second absolute deadline. If the acknowledgment is lost
-after dispatch, the CLI reports that the reload outcome is indeterminate.
+The server selects its source from its launch environment. It resolves both
+a relative source path and relative `repos[].root` values against its startup
+working directory. A registry in another directory does not change that base.
+Run an offline check from the server's working directory when checking a
+registry with relative roots, or use absolute roots. A relative path passed
+to `add` starts from the CLI's directory and is stored as an absolute root.
 
-An add or remove saves the file before contacting the server. If no matching
-endpoint is reachable, the command exits successfully and prints the exact
-config path plus a manual reload or restart instruction. A save with multiple
-matching endpoints exits with an error and lists their PIDs; choose one with
-`--instance`. An explicit PID that is unavailable or uses another source also
-returns an error and does not fall back to another instance.
+`npm run mcp` sets `GPT_REPO_CONFIG=./config.local.json`. A server launched
+without either configuration variable starts with an empty registry and no
+bound file. It cannot apply a file-backed reload.
 
-If the server rejects an activation attempt, the saved file remains available
-for correction and retry. The rejection reports that this attempt activated no
-configuration; it does not describe the server's current live state. If the
-acknowledgment is indeterminate, check the selected process first:
+Use the CLI result to decide how to recover.
 
-```bash
-npm run config:status -- --instance <PID>
-```
+| Activation result | Action |
+| --- | --- |
+| Accepted | Check the server PID, generation, and accepted fingerprint. Use the established MCP session to verify the expected registration or capability. |
+| Several matching instances | The edit was saved and no instance was activated. Choose the intended PID and run targeted `config:reload` against the saved file. |
+| No reachable match or selected PID unavailable | Check the recorded path and intended process. An untargeted add or remove can exit successfully after saving, with activation unconfirmed. Retry activation of the saved file when the intended endpoint is reachable. |
+| Rejected | This attempt did not publish a revision. Inspect the rejection, correct and check the saved file, then run targeted reload. |
+| Indeterminate | The server may have accepted the edit. Run targeted `config:status`, compare the accepted and saved fingerprints, and verify the active behavior before deciding whether to reload. |
 
-When a removal is saved but activation is not confirmed, the previous server
-revision may still expose the removed repository until reload or restart.
+An unavailable IPC endpoint leaves MCP tools operating against the current
+revision. A failed or unconfirmed removal or permission downgrade can leave
+the previous authority active. Even a confirmed change applies only to new
+invocations. Previously admitted calls and accepted background jobs can
+continue under the root, permissions, and limits they captured.
 
-`npm run mcp` starts the server with `GPT_REPO_CONFIG=./config.local.json`, which
-matches the CLI's implicit default. A server started without either config
-environment variable keeps its existing built-in default and does not read
-`config.local.json`; the reload command will fail the source check for that
-server. Start a file-backed server with the same selected path before reloading.
+Activation keeps the existing service and MCP sessions running. If settings
+are pending restart or the intended endpoint requires a restart, the server
+owner handles that lifecycle action. See [publication and recovery](CONFIGURATION_PUBLICATION.md#activation-and-recovery)
+for persistence outcomes and recovery command details.
 
 ## Configuration Status
 
@@ -134,14 +140,16 @@ server without reloading it:
 
 ```bash
 npm run config:status
-npm run config:status -- --instance <PID>
+npm run config:status -- --config "$REGISTRY" --instance "$SERVER_PID"
 ```
 
 Status reports the accepted configuration fingerprint, the saved file's latest
 read and validation result, the active repository revision, restart-only field
-names, and the last admitted reload outcome. It does not print configuration
-values. If the saved file cannot be read, parsed, or validated, status still
-prints the active runtime state and returns a failure code.
+names, and the last admitted reload outcome. Compare the initialized and
+pending restart fields to see which accepted settings still need an
+owner-controlled restart. Status shows field names and omits their values.
+If the saved file cannot be read, parsed, or validated, status still prints
+the active runtime state and returns a failure code.
 
 With the default config selection, status can match servers bound to
 `./config.local.json` and servers intentionally started without a config file.
@@ -200,6 +208,7 @@ and use its canonical absolute root so it remains separate from the primary chec
 git worktree add -b feature/review /worktrees/repo-review
 TASK_ROOT="$(cd "$(git -C /worktrees/repo-review rev-parse --show-toplevel)" && pwd -P)"
 REGISTRY="/absolute/path/to/intended-server-config.json"
+SERVER_PID=24190
 ```
 
 `TASK_ROOT` is the physical, canonical root; `gpt-repo add` checks and stores
@@ -216,9 +225,9 @@ Rehearse the procedure with a disposable registry and isolated server. The
 owner retains control of any live MCP instance.
 
 ```bash
-npm run config:status -- --instance 24190 --config "$REGISTRY"
+npm run config:status -- --instance "$SERVER_PID" --config "$REGISTRY"
 npm run check:config -- --config "$REGISTRY"
-npm run add -- "$TASK_ROOT" --id repo-review --mode read --config "$REGISTRY" --instance 24190
+npm run add -- "$TASK_ROOT" --id repo-review --mode read --config "$REGISTRY" --instance "$SERVER_PID"
 ```
 
 Use `--instance` when a server PID must be selected. Choose the least permission
@@ -226,17 +235,11 @@ authorized for the work, normally `read`; use `write` or `ship` only when that
 broader access has been explicitly approved. `check:config` validates the saved
 document offline and does not activate it.
 
-A saved registration and a confirmed activation are separate results. Treat the
-worktree as active only after the intended server acknowledges the accepted
-generation and fingerprint, then verify the exact `repo_id` and canonical root
-through `repo_list_roots` on the intended connection. If no matching endpoint is
-reachable, the file may be saved while activation remains unconfirmed. Use the
-printed reload command to retry that saved edit; it retains the selected PID
-when one was specified. After an uncertain acknowledgement, check
-`config:status` first. If the endpoint is stopped, its owner can restart it
-with this registry path. Do not repeat `add` or `remove` to recover. Only the
-MCP server owner may start, stop, or restart that server or change its live
-connection.
+Check the accepted generation and fingerprint for the intended server. Verify
+the exact `repo_id` and canonical root through `repo_list_roots` on the
+established MCP connection before routing work there. If activation is
+unconfirmed, follow the [reload recovery steps](#reload-configuration) for
+the saved edit.
 
 ## List Repositories
 
@@ -248,7 +251,32 @@ Use GPT Repo MCP. Give me a project brief for <repo_id>.
 
 ## Remove A Repository
 
-Run `npm run remove -- <repo_id>`. The `gpt-repo` binary is also available when the package is linked or installed. Clone-based setup should use the npm scripts above.
+For a registered worktree, leave its directory in place while removing the
+entry and checking the saved file:
+
+```bash
+npm run remove -- repo-review --config "$REGISTRY" --instance "$SERVER_PID"
+npm run check:config -- --config "$REGISTRY"
+npm run config:status -- --config "$REGISTRY" --instance "$SERVER_PID"
+```
+
+1. Verify that the saved registry lacks the exact ID and root. Account for
+   every instance that could still serve it, including other processes that
+   loaded the same file. For each of those instances, confirm the current
+   file was accepted and check that the root is absent from its active
+   listing. A targeted reload applies only to its selected instance.
+2. Across those instances, wait for admitted requests to return, validation
+   processes and runners to exit, and accepted indexing or other background
+   jobs to finish. A root listing cannot establish that prior users have
+   finished. Keep the directory if active absence or completion is unverified.
+3. Before removal, recheck saved and active absence and the exact canonical
+   worktree identity. Preserve any unintegrated work or other required data.
+   Run `git worktree remove -- "$TASK_ROOT"` from the primary checkout and
+   verify the path and Git worktree entry are gone. Remove the exact branch
+   with `git branch -d` once it is safe to delete.
+
+Installed or linked packages can use the equivalent
+`gpt-repo remove <repo_id> --config <path> --instance <PID>` command.
 
 ## Check Config
 
