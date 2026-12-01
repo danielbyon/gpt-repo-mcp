@@ -51,7 +51,12 @@ jobs:
       - name: Qualify the built native configuration publisher
         run: npm run test:configuration-publisher
 
+      - name: Configuration admin contract coverage
+        run: npm run test:configuration-admin:coverage
+
       - name: Test
+        env:
+          GPT_REPO_TEST_BUILT_SERVER: '1'
         run: npm test
 
       - name: Lint
@@ -142,6 +147,16 @@ jobs:
           tests/configuration-background-work.test.ts
           --reporter=verbose
 
+      - name: Windows end-to-end configuration qualification
+        env:
+          GPT_REPO_TEST_BUILT_SERVER: '1'
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          tests/built-configuration-activation.test.ts tests/config-validation-parity.test.ts
+          tests/server-config-selection.test.ts tests/configured-root-routing.test.ts
+          tests/git-review-service.test.ts tests/ship-review-service.test.ts
+          --reporter=verbose --fileParallelism=false
+
       - name: Windows distinct SID enforcement
         env:
           GPT_REPO_REQUIRE_SECURITY_FIXTURES: '1'
@@ -224,6 +239,17 @@ jobs:
           --fileParallelism=false
           --maxWorkers=1
           --testTimeout=15000
+
+      - name: macOS end-to-end configuration qualification
+        env:
+          GPT_REPO_TEST_BUILT_SERVER: '1'
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          tests/built-configuration-activation.test.ts tests/config-validation-parity.test.ts
+          tests/server-config-selection.test.ts tests/connect-gpt-cli.test.ts
+          tests/configuration-revision-store.test.ts tests/configuration-background-work.test.ts
+          tests/configured-root-routing.test.ts tests/git-review-service.test.ts tests/ship-review-service.test.ts
+          --reporter=verbose --fileParallelism=false
 
       - name: macOS affected repository read and derived-service suites
         run: >-

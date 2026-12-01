@@ -8,6 +8,7 @@ import { runCli } from "./helpers/connect-gpt-cli.js";
 import { runConnectGptCli } from "../src/cli/connect-gpt.js";
 import { ConfigurationAdminIpcError } from "../src/runtime/configuration-admin-error.js";
 import { ConfigurationAdminTargetError } from "../src/runtime/configuration-admin-client.js";
+import { publishConfiguration } from "../src/runtime/configuration-publisher.js";
 
 function recoveryBoundaryConfigPath(sandbox: string): string {
   const filename = process.platform === "win32"
@@ -44,7 +45,7 @@ function expectCliExitCode(
 
 function runBuiltCli(argv: string[], cwd: string): Awaited<ReturnType<typeof runCli>> {
   const environmentNames = process.platform === "win32"
-    ? ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]
+    ? ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE"]
     : ["PATH", "HOME", "TMPDIR"];
   const env = Object.fromEntries(environmentNames.flatMap((name) => {
     const value = process.env[name];
@@ -55,7 +56,12 @@ function runBuiltCli(argv: string[], cwd: string): Awaited<ReturnType<typeof run
     ...argv
   ], {
     cwd,
-    env,
+    env: {
+      ...env,
+      GPT_REPO_TEST_BUILT_SERVER: "1",
+      GPT_REPO_ADMIN_TEST_DIRECTORY: join(cwd, "admin"),
+      LOCALAPPDATA: cwd
+    },
     encoding: "utf8",
     timeout: 60_000,
     windowsHide: true
@@ -272,34 +278,73 @@ describe("connect-gpt config CLI", () => {
     expect(stderr.join("\n")).not.toContain("active source_sha256=");
   });
 
-  test("reports ambiguous instances and offers status first after an indeterminate acknowledgement", async () => {
+  test.each([
+    { operation: "add", before: ["keep"], after: ["keep", "changed"] },
+    { operation: "remove", before: ["keep", "changed"], after: ["keep"] }
+  ] as const)("$operation saves once before reporting ambiguous instances and offering targeted reload", async ({ operation, before, after }) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-ambiguous-"));
+    const configPath = recoveryBoundaryConfigPath(sandbox);
+    const roots = { keep: join(sandbox, "keep"), changed: join(sandbox, "changed") };
+    const limits = { max_files: 17 };
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const publish = vi.fn(publishConfiguration);
+    const activate = vi.fn(async () => {
+      const saved = JSON.parse(await readFile(configPath, "utf8")) as { repos: Array<{ repo_id: string }> };
+      expect(saved.repos.map(({ repo_id }) => repo_id)).toEqual(after);
+      throw new ConfigurationAdminTargetError("AMBIGUOUS_INSTANCE", "Several reachable servers match.", [41, 42]);
+    });
+
+    try {
+      await Promise.all(Object.values(roots).map((root) => mkdir(join(root, ".git"), { recursive: true })));
+      await writeFile(configPath, JSON.stringify({
+        repos: before.map((repoId) => ({ repo_id: repoId, display_name: repoId, root: roots[repoId] })),
+        limits
+      }), { mode: 0o600 });
+
+      const args = operation === "add"
+        ? ["add", roots.changed, "--id", "changed"]
+        : ["remove", "changed"];
+      const code = await runConnectGptCli([...args, "--config", configPath], {
+        cwd: sandbox,
+        env: {},
+        stdout: (line) => stdout.push(line),
+        stderr: (line) => stderr.push(line),
+        configurationPublisher: publish,
+        configurationAdminReload: activate
+      });
+
+      const output = stderr.join("\n");
+      expect(code, output).toBe(1);
+      expect(publish).toHaveBeenCalledOnce();
+      expect(activate).toHaveBeenCalledExactlyOnceWith({
+        selectedSourceIdentity: {
+          status: "available",
+          platform: process.platform === "win32" ? "win32" : "posix",
+          path: configPath
+        }
+      });
+      expect(JSON.parse(await readFile(configPath, "utf8"))).toMatchObject({
+        repos: after.map((repoId) => ({ repo_id: repoId })),
+        limits
+      });
+      expect(output).toContain(`Configuration was saved to ${configPath}, but activation was not attempted`);
+      expect(output).toContain("PIDs: 41, 42");
+      expect(output).toContain("Replace <PID> with one of the listed PIDs");
+      expect(await captureRecoveryCommandArguments(recoveryCommandLine(stderr, "reload"))).toEqual([
+        "config", "reload", "--instance", "<PID>", "--config", configPath
+      ]);
+      expect([...stdout, ...stderr].join("\n")).not.toMatch(/gpt-repo (?:config )?(?:add|remove)\b/);
+    } finally {
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test("offers status first after an indeterminate acknowledgement", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-recovery-"));
     const repoRoot = join(sandbox, "repo");
     await mkdir(join(repoRoot, ".git"), { recursive: true });
     const configPath = recoveryBoundaryConfigPath(sandbox);
-    const ambiguousOutput: string[] = [];
-    const ambiguousError = new ConfigurationAdminTargetError(
-      "AMBIGUOUS_INSTANCE",
-      "Several reachable servers match.",
-      [41, 42]
-    );
-    const ambiguous = await runConnectGptCli(["add", repoRoot, "--id", "added", "--config", configPath], {
-      cwd: sandbox,
-      env: {},
-      stdout: () => undefined,
-      stderr: (line) => ambiguousOutput.push(line),
-      configurationPublisher: async () => ({ outcome: "published" }),
-      configurationAdminReload: async () => { throw ambiguousError; }
-    });
-    expect(ambiguous).toBe(1);
-    expect(ambiguousOutput.join("\n")).toContain("PIDs: 41, 42");
-    expect(ambiguousOutput.join("\n")).toContain("Replace <PID> with one of the listed PIDs");
-    expect(await captureRecoveryCommandArguments(recoveryCommandLine(ambiguousOutput, "reload"))).toEqual([
-      "config", "reload", "--instance", "<PID>", "--config", configPath
-    ]);
-    expect(ambiguousOutput.join("\n")).not.toContain("gpt-repo config add");
-    expect(ambiguousOutput.join("\n")).not.toContain("gpt-repo config remove");
-
     await writeFile(configPath, JSON.stringify({
       repos: [{ repo_id: "old", display_name: "Old", root: repoRoot }],
       limits: {}
@@ -484,7 +529,12 @@ describe("connect-gpt config CLI", () => {
   test("doctor fails when config is missing", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-"));
 
-    const result = await runCli(["doctor"], sandbox);
+    const result = await runCli(["doctor"], sandbox, {
+      ngrokInstalled: async () => false,
+      hasActiveNgrokTunnel: async () => false,
+      isPortInUse: async () => false,
+      isGitWorktreeDirty: async () => false
+    });
 
     expect(result.code).toBe(1);
     expect(result.stdout).toContain("PASS Node.js");

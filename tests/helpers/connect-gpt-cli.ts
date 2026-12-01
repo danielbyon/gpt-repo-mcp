@@ -1,4 +1,5 @@
 import { runConnectGptCli } from "../../src/cli/connect-gpt.js";
+import { ConfigurationAdminTargetError } from "../../src/runtime/configuration-admin-client.js";
 
 export type CliResult = {
   code: number;
@@ -27,6 +28,9 @@ export async function runCli(
     cwd,
     env,
     doctorChecks,
+    configurationAdminReload: async () => {
+      throw new ConfigurationAdminTargetError("NO_MATCHING_INSTANCE", "No fixture administrative endpoint.");
+    },
     stdout: (line) => stdoutLines.push(line),
     stderr: (line) => stderrLines.push(line)
   });

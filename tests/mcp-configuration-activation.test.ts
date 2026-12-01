@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -16,8 +16,11 @@ import { startConfigurationAdminHost } from "../src/runtime/configuration-admin-
 import { parseAdminRequest, type ConfigurationAdminResponse } from "../src/runtime/configuration-admin-protocol.js";
 import { createMcpHttpApp } from "../src/runtime/mcp-http-app.js";
 import { ConfigurationRevisionStore, prepareConfigurationCandidate } from "../src/services/configuration-revision-store.js";
-import type { EffectiveHotRevision } from "../src/services/configuration-revision-store.js";
+import type { ConfigurationRevisionStoreOptions, EffectiveHotRevision } from "../src/services/configuration-revision-store.js";
 import type { CodeIntelligenceService } from "../src/services/code-intelligence-service.js";
+import { codexRunPaths } from "../src/services/codex-run-paths.js";
+import { DELEGATION_V3_FIXTURE_RUN_ID, technicalTaskInput } from "./fixtures/delegation-v3-fixtures.js";
+import { writeV3Result } from "./fixtures/delegation-v3-run-fixture.js";
 
 const { requireAdmittedRuntimeContextSpy } = vi.hoisted(() => ({
   requireAdmittedRuntimeContextSpy: vi.fn()
@@ -35,6 +38,9 @@ test("keeps one HTTP session while connection setup skips context lookup and req
   const releaseHeldAdmission = deferred<void>();
   const heldWriteAdmission = deferred<EffectiveHotRevision>();
   const releaseHeldWrite = deferred<void>();
+  const heldRemovalRead = deferred<EffectiveHotRevision>();
+  const releaseRemovalRead = deferred<void>();
+  let holdRemovalRead = false;
   let holdNextOldRootRead = true;
   let holdNextAddedRootWrite = false;
 
@@ -53,6 +59,12 @@ test("keeps one HTTP session while connection setup skips context lookup and req
         holdNextOldRootRead = false;
         heldAdmission.resolve(revision);
         await releaseHeldAdmission.promise;
+      }
+      if (holdRemovalRead && body.method === "tools/call" &&
+          body.params?.name === "repo_fetch_file" && body.params.arguments?.path === "marker.txt") {
+        holdRemovalRead = false;
+        heldRemovalRead.resolve(revision);
+        await releaseRemovalRead.promise;
       }
       if (holdNextAddedRootWrite && body.method === "tools/call" &&
           body.params?.name === "repo_write_file" && body.params.arguments?.path === "written.txt") {
@@ -105,11 +117,19 @@ test("keeps one HTTP session while connection setup skips context lookup and req
     });
     expect(historicalRead.isError).toBe(true);
 
+    holdRemovalRead = true;
+    const revisionBeforeRemoval = fixture.store.capture();
+    const retainedRead = callRawTool(client, "repo_fetch_file", { repo_id: "fixture", path: "marker.txt" });
+    expect(await heldRemovalRead.promise).toBe(revisionBeforeRemoval);
+
     await activateCandidate([]);
     const removedRootRead = await callRawTool(client, "repo_fetch_file", {
       repo_id: "fixture", path: "marker.txt"
     });
-    expect(removedRootRead.isError).toBe(true);
+    expect(removedRootRead.structuredContent).toMatchObject({ ok: false, error: { code: "UNKNOWN_REPO" } });
+
+    releaseRemovalRead.resolve();
+    expect((await retainedRead).structuredContent).toMatchObject({ text: "marker from new root" });
 
     await activateCandidate([repository("added", fixture.addedRoot, false)]);
     const addedRoots = await callRawTool(client, "repo_list_roots", {});
@@ -197,6 +217,7 @@ test("keeps one HTTP session while connection setup skips context lookup and req
     expect((await client.listTools()).tools).toEqual(toolsBefore);
   } finally {
     releaseHeldAdmission.resolve();
+    releaseRemovalRead.resolve();
     releaseHeldWrite.resolve();
     await client.close().catch(() => undefined);
     server.closeAllConnections();
@@ -205,6 +226,85 @@ test("keeps one HTTP session while connection setup skips context lookup and req
     await rm(fixture.directory, { recursive: true, force: true });
   }
 });
+
+test("serves MCP reads during FIFO reload validation", async () => {
+  const validations = [deferred<string>(), deferred<string>()];
+  const releases = [deferred<void>(), deferred<void>()];
+  const reads: string[] = [];
+  let validationIndex = 0;
+  const fixture = await createFixture({
+    reloadHooks: {
+      readCandidateBytes: async (path) => {
+        const bytes = await readFile(path);
+        reads.push(createHash("sha256").update(bytes).digest("hex"));
+        return bytes;
+      },
+      prepareCandidate: async (bytes, path) => {
+        const index = validationIndex++;
+        validations[index].resolve(createHash("sha256").update(bytes).digest("hex"));
+        await releases[index].promise;
+        return prepareConfigurationCandidate(bytes, path);
+      }
+    }
+  });
+  const httpApp = createMcpHttpApp({ revisionStore: fixture.store, maxSessions: 4, sessionIdleTtlMs: 60_000 });
+  const server = createServer(httpApp.app);
+  const client = new Client({ name: "configuration-fifo-test", version: "1" });
+  const reloads: Array<ReturnType<typeof httpApp.reloadConfiguration>> = [];
+  const reload = () => {
+    const pending = httpApp.reloadConfiguration();
+    reloads.push(pending);
+    void pending.catch(() => undefined);
+    return pending;
+  };
+  const readMarker = () => callRawTool(client, "repo_fetch_file", { repo_id: "fixture", path: "marker.txt" });
+  const writeCandidate = async (root: string) => {
+    await fixture.writeCandidate([repository("fixture", root, true)]);
+    return createHash("sha256").update(await readFile(fixture.configPath)).digest("hex");
+  };
+
+  try {
+    await writeFile(join(fixture.addedRoot, "marker.txt"), "marker from added root");
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+    const initialRevision = fixture.store.capture();
+
+    const firstFingerprint = await writeCandidate(fixture.newRoot);
+    const firstReload = reload();
+    expect(await validations[0].promise).toBe(firstFingerprint);
+
+    const secondFingerprint = await writeCandidate(fixture.addedRoot);
+    const secondReload = reload();
+    expect((await readMarker()).structuredContent).toMatchObject({ text: "marker from old root" });
+    expect(reads).toEqual([firstFingerprint]);
+    expect(fixture.store.capture()).toBe(initialRevision);
+
+    releases[0].resolve();
+    const first = await firstReload;
+    expect(first.acceptedCandidate.sourceSha256).toBe(firstFingerprint);
+    expect(first.effectiveHotRevision.generation).toBe(initialRevision.generation + 1);
+    expect(await validations[1].promise).toBe(secondFingerprint);
+
+    expect((await readMarker()).structuredContent).toMatchObject({ text: "marker from new root" });
+    expect(reads).toEqual([firstFingerprint, secondFingerprint]);
+    expect(fixture.store.capture()).toBe(first.effectiveHotRevision);
+
+    releases[1].resolve();
+    const second = await secondReload;
+    expect(second.acceptedCandidate.sourceSha256).toBe(secondFingerprint);
+    expect(second.effectiveHotRevision.generation).toBe(initialRevision.generation + 2);
+    expect((await readMarker()).structuredContent).toMatchObject({ text: "marker from added root" });
+  } finally {
+    for (const release of releases) release.resolve();
+    await Promise.allSettled(reloads);
+    await client.close().catch(() => undefined);
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await httpApp.dispose();
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+}, 15_000);
 
 test("serves the published snapshot after an administrative reload acknowledgement", async () => {
   const fixture = await createFixture();
@@ -529,11 +629,11 @@ test("production CLI recovers a lost reload response and reports restart-only st
   }
 }, 30_000);
 
-test("uses admitted search and diff budgets across activation in one MCP session", async () => {
+test("uses admitted search, diff, and Git review budgets across activation in one MCP session", async () => {
   const oldLimits: TestRuntimeLimits = { max_search_results: 120, max_diff_bytes: 240_000 };
   const newLimits: TestRuntimeLimits = { max_search_results: 150, max_diff_bytes: 450_000 };
   const fixture = await createFixture({ limits: oldLimits });
-  const heldKeys = new Set(["repo_search", "repo_task_inventory", "repo_git_diff"]);
+  const heldKeys = new Set(["repo_search", "repo_task_inventory", "repo_git_diff", "repo_git_review"]);
   const admissions = new Map([...heldKeys].map((key) => [key, deferred<EffectiveHotRevision>()] as const));
   const releases = new Map([...heldKeys].map((key) => [key, deferred<void>()] as const));
   const held = new Set<string>();
@@ -589,6 +689,8 @@ test("uses admitted search and diff budgets across activation in one MCP session
     const oldDiffPromise = callRawTool(client, "repo_git_diff", {
       repo_id: "fixture", paths: ["diff-complete.txt"], max_bytes: 500_000
     });
+    const review = (paths: string[]) => callRawTool(client!, "repo_git_review", { repo_id: "fixture", paths });
+    const oldReviewPromise = review(["diff-complete.txt"]);
     const admitted = await Promise.all([...admissions.values()].map(({ promise }) => promise));
     expect(admitted.every((revision) => revision === initialRevision)).toBe(true);
 
@@ -597,8 +699,8 @@ test("uses admitted search and diff budgets across activation in one MCP session
     expect(activatedRevision.effectiveHotRevision.generation).toBe(initialRevision.generation + 1);
     for (const release of releases.values()) release.resolve();
 
-    const [oldSearchResponse, oldInventoryResponse, oldDiffResponse] = await Promise.all([
-      oldSearchPromise, oldInventoryPromise, oldDiffPromise
+    const [oldSearchResponse, oldInventoryResponse, oldDiffResponse, oldReviewResponse] = await Promise.all([
+      oldSearchPromise, oldInventoryPromise, oldDiffPromise, oldReviewPromise
     ]);
     const oldSearch = oldSearchResponse.structuredContent as { matched_count: number; returned_count: number; truncated: boolean };
     const oldInventory = oldInventoryResponse.structuredContent as { matched_count: number; returned_count: number; truncated: boolean };
@@ -607,6 +709,35 @@ test("uses admitted search and diff budgets across activation in one MCP session
     expect(oldInventory).toMatchObject({ matched_count: 170, returned_count: 120, truncated: true });
     expect(oldDiff.truncated).toBe(true);
     expect(oldDiff.warnings).toContain("Diff content truncated by max_bytes (240000); Git completed successfully.");
+    expect(oldReviewResponse.structuredContent).toMatchObject({
+      ok: true,
+      diff_summary: { file_count: 1, truncated: true },
+      recommendation: {
+        ready_to_stage: false,
+        recommended_stage_paths: [],
+        warnings: expect.arrayContaining([
+          "GIT_DIFF_BYTE_LIMIT_REACHED",
+          "Diff content truncated by max_bytes (240000); Git completed successfully."
+        ])
+      }
+    });
+
+    const completeReview = await review(["diff-complete.txt"]);
+    expect(completeReview.structuredContent).toMatchObject({
+      ok: true,
+      diff_summary: { file_count: 1, truncated: false, files: [{ path: "diff-complete.txt", hunk_count: 1 }] }
+    });
+    const cappedReview = await review(["diff-over-cap.txt"]);
+    expect(cappedReview.structuredContent).toMatchObject({
+      ok: true,
+      diff_summary: { file_count: 1, truncated: true },
+      recommendation: {
+        warnings: expect.arrayContaining([
+          "GIT_DIFF_BYTE_LIMIT_REACHED",
+          "Diff content truncated by max_bytes (450000); Git completed successfully."
+        ])
+      }
+    });
 
     const newSearchResponse = await callRawTool(client, "repo_search", {
       repo_id: "fixture", query: "activation_marker", max_results: 170
@@ -950,7 +1081,9 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
     max_depth: 9
   };
   const fixture = await createFixture({ limits: oldLimits });
-const heldKeys = ["repo_tree", "repo_fetch_file", "repo_read_many:explicit", "repo_read_many:glob", "repo_project_brief"];
+  const heldKeys = [
+    "repo_tree", "repo_tree:nested", "repo_fetch_file", "repo_read_many:explicit", "repo_read_many:glob", "repo_project_brief"
+  ];
   const admissions = Object.fromEntries(heldKeys.map((key) => [key, deferred<EffectiveHotRevision>()])) as Record<
     string,
     ReturnType<typeof deferred<EffectiveHotRevision>>
@@ -967,13 +1100,15 @@ const heldKeys = ["repo_tree", "repo_fetch_file", "repo_read_many:explicit", "re
     afterAdmission: async (revision, request) => {
       const body = request.body as {
         method?: string;
-        params?: { name?: string; arguments?: { include_globs?: string[] } };
+        params?: { name?: string; arguments?: { path?: string; include_globs?: string[] } };
       };
       if (body.method !== "tools/call") return;
       const name = body.params?.name;
-      const key = name === "repo_read_many"
-        ? `${name}:${body.params?.arguments?.include_globs ? "glob" : "explicit"}`
-        : name;
+      let key = name;
+      if (name === "repo_read_many") {
+        key = body.params?.arguments?.include_globs ? "repo_read_many:glob" : "repo_read_many:explicit";
+      }
+      if (name === "repo_tree" && body.params?.arguments?.path) key = "repo_tree:nested";
       if (!key || !heldKeys.includes(key) || held.has(key)) return;
       held.add(key);
       admissions[key].resolve(revision);
@@ -1028,6 +1163,8 @@ const batchPaths = Array.from({ length: 52 }, (_, index) => `batch-${String(inde
     const oldTreePromise = callRawTool(client, "repo_tree", {
       repo_id: "fixture", include_files: true, max_depth: 10, page_size: 2_002
     });
+    const nestedTreeArgs = { repo_id: "fixture", path: deepDirectories[0], max_depth: 10 };
+    const oldNestedTreePromise = callRawTool(client, "repo_tree", nestedTreeArgs);
     const oldFilePromise = callRawTool(client, "repo_fetch_file", {
       repo_id: "fixture", path: deepFilePath, max_bytes: 200_000
     });
@@ -1050,6 +1187,7 @@ const oldProjectBriefPromise = callRawTool(client, "repo_project_brief", { repo_
     const newTree = await callRawTool(client, "repo_tree", {
       repo_id: "fixture", include_files: true, max_depth: 10, page_size: 2_002
     });
+    const newNestedTree = await callRawTool(client, "repo_tree", nestedTreeArgs);
     const newFile = await callRawTool(client, "repo_fetch_file", {
       repo_id: "fixture", path: deepFilePath, max_bytes: 200_000
     });
@@ -1075,6 +1213,19 @@ const newProjectBrief = await callRawTool(client, "repo_project_brief", { repo_i
     expect(treeData.entries.some((entry) => entry.path === deepFilePath)).toBe(true);
     expect(treeData.entries.some((entry) => entry.path === tooDeepFilePath)).toBe(false);
     expect((newFile.structuredContent as { size_bytes: number }).size_bytes).toBe(128_001);
+
+    const oldNestedTree = await oldNestedTreePromise;
+    type TreeData = { entries: Array<{ path: string }>; truncated: boolean };
+    const oldNestedTreeData = oldNestedTree.structuredContent as TreeData;
+    const newNestedTreeData = newNestedTree.structuredContent as TreeData;
+    expect(oldNestedTreeData.entries.map(({ path }) => path)).toEqual(
+      Array.from({ length: 3 }, (_, depth) => deepDirectories.slice(0, depth + 1).join("/"))
+    );
+    expect(oldNestedTreeData.truncated).toBe(false);
+    expect(newNestedTreeData.entries.map(({ path }) => path)).toEqual(expect.arrayContaining([
+      deepFilePath, tooDeepFilePath
+    ]));
+    expect(newNestedTreeData.truncated).toBe(false);
 
     const oldTree = await oldTreePromise;
     const oldFile = await oldFilePromise;
@@ -1160,7 +1311,9 @@ test("a running MCP server without administrative IPC keeps its loaded generatio
 
     const result = await runBuiltCli([
       "add", fixture.addedRoot, "--id", "added", "--allow-non-git", "--mode", "read", "--config", fixture.configPath
-    ], createCliEnvironment(ipcDirectory, undefined));
+    ], process.platform === "win32"
+      ? createCliEnvironment(undefined, ipcDirectory)
+      : createCliEnvironment(ipcDirectory, undefined));
 
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("activation is unconfirmed because no matching endpoint is reachable");
@@ -1180,7 +1333,7 @@ test("a running MCP server without administrative IPC keeps its loaded generatio
   }
 }, 20_000);
 
-test("built CLI registers an ordinary linked worktree and activates it for repo_list_roots", async () => {
+test("built CLI activates a linked worktree and delegation state stays with its original root", async () => {
   const fixture = await createFixture();
   const ipcDirectory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "gpt-worktree-admin-"));
   await chmod(ipcDirectory, 0o700);
@@ -1282,6 +1435,8 @@ test("built CLI registers an ordinary linked worktree and activates it for repo_
       repo_id: "linked-worktree",
       root: await realpath(linkedRoot)
     }));
+
+    await verifyDelegationAcrossReloads(client, fixture, linkedRoot);
   } finally {
     await client?.close().catch(() => undefined);
     await adminHost?.close().catch(() => undefined);
@@ -1298,11 +1453,96 @@ test("built CLI registers an ordinary linked worktree and activates it for repo_
   }
 }, 30_000);
 
+async function verifyDelegationAcrossReloads(
+  client: Client,
+  fixture: Awaited<ReturnType<typeof createFixture>>,
+  reboundRoot: string
+) {
+  const runId = DELEGATION_V3_FIXTURE_RUN_ID;
+  const task = { ...technicalTaskInput(), run_id: runId, validation: undefined };
+  const paths = codexRunPaths(runId);
+  const identity = { repo_id: task.repo_id, run_id: runId };
+  const prepared = () => callRawTool(client, "repo_prepare_codex_task", task);
+  const write = () => callRawTool(client, "repo_write_codex_task", task);
+  const review = () => callRawTool(client, "repo_codex_review", identity);
+  const reloadRoot = async (root: string, enabled: boolean) => {
+    const configured = repository(task.repo_id, root, enabled);
+    configured.writes.allowed_globs.push(".chatgpt/codex-runs/**");
+    await fixture.writeCandidate([configured]);
+    await fixture.store.reloadFromFile();
+  };
+
+  await reloadRoot(fixture.oldRoot, true);
+  expect((await prepared()).structuredContent).toMatchObject({
+    ok: true, run_id: runId, prompt_path: paths.promptPath, manifest_path: paths.manifestPath
+  });
+  await expect(access(join(fixture.oldRoot, paths.runDir))).rejects.toMatchObject({ code: "ENOENT" });
+
+  await reloadRoot(fixture.oldRoot, false);
+  expect((await write()).structuredContent).toMatchObject({ ok: false, error: { code: "WRITE_DISABLED" } });
+  await expect(access(join(fixture.oldRoot, paths.runDir))).rejects.toMatchObject({ code: "ENOENT" });
+
+  await reloadRoot(fixture.oldRoot, true);
+  expect((await write()).structuredContent).toMatchObject({
+    ok: true,
+    written_paths: expect.arrayContaining([paths.promptPath, paths.manifestPath, paths.reviewGatePath])
+  });
+  await writeV3Result(fixture.oldRoot, runId);
+  const reviewed = await review();
+  expect(reviewed.structuredContent).toMatchObject({
+    ok: true,
+    result_found: true,
+    technical_readiness: { status: "passed" },
+    review_state: { status: "available", state_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }
+  });
+  const reviewState = (reviewed.structuredContent as { review_state: { state_sha256: string } }).review_state;
+  const approve = () => callRawTool(client, "repo_write_codex_review", {
+    ...identity,
+    expected_review_state_sha256: reviewState.state_sha256,
+    product_verdict: "not_applicable",
+    rationale: "The completed fixture result satisfies the technical acceptance criteria.",
+    evidence: []
+  });
+  expect((await approve()).structuredContent).toMatchObject({ ok: true, written_paths: [paths.reviewPath] });
+  const approvedReview = {
+    ok: true,
+    result_found: true,
+    review_state: reviewState,
+    review_attestation: { status: "valid", verdict: "not_applicable" }
+  };
+  expect((await review()).structuredContent).toMatchObject(approvedReview);
+  const artifactPaths = [paths.promptPath, paths.manifestPath, paths.resultJsonPath, paths.reviewGatePath, paths.reviewPath];
+  const originalArtifacts = await Promise.all(artifactPaths.map((path) => readFile(join(fixture.oldRoot, path))));
+
+  await reloadRoot(reboundRoot, true);
+  expect((await review()).structuredContent).toMatchObject({
+    ok: true,
+    result_found: false,
+    review_state: { status: "unavailable" },
+    review_attestation: { status: "unavailable" }
+  });
+  expect((await approve()).structuredContent).toMatchObject({
+    ok: false, error: { code: "CODEX_REVIEW_NOT_ELIGIBLE" }
+  });
+  await expect(access(join(reboundRoot, paths.runDir))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await Promise.all(artifactPaths.map((path) => readFile(join(fixture.oldRoot, path))))).toEqual(originalArtifacts);
+
+  await reloadRoot(fixture.oldRoot, true);
+  expect((await review()).structuredContent).toMatchObject(approvedReview);
+}
+
 function createCliEnvironment(ipcDirectory: string | undefined, localAppData: string | undefined): NodeJS.ProcessEnv {
+  const systemKeys = new Set([
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"
+  ]);
+  const systemEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => systemKeys.has(key.toUpperCase()))
+  );
   return {
-    ...process.env,
-    GPT_REPO_CONFIG: undefined,
-    REPO_READER_CONFIG: undefined,
+    ...systemEnvironment,
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_NOSYSTEM: "1",
     ...(ipcDirectory ? {
       GPT_REPO_TEST_BUILT_SERVER: "1",
       GPT_REPO_ADMIN_TEST_DIRECTORY: ipcDirectory
@@ -1344,6 +1584,7 @@ async function createFixture(options: {
   codeIntelligence?: ReturnType<typeof codeIntelligenceSettings>;
   codeIntelligenceService?: CodeIntelligenceService;
   limits?: TestRuntimeLimits;
+  reloadHooks?: Pick<ConfigurationRevisionStoreOptions, "readCandidateBytes" | "prepareCandidate">;
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "mcp-config-activation-"));
   const oldRoot = join(directory, "old-root");
@@ -1365,6 +1606,7 @@ async function createFixture(options: {
     const store = new ConfigurationRevisionStore({
       configPath,
       initial,
+      ...options.reloadHooks,
       ...(options.codeIntelligenceService ? { codeIntelligence: options.codeIntelligenceService } : {})
     });
     return {
