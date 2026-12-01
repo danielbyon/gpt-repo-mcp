@@ -42,7 +42,8 @@ export class IntegrationReviewService {
     this.gate = new DelegationGateService(root);
   }
 
-  async write(rawInput: IntegrationReviewWriteInput): Promise<IntegrationReviewWriteResult> {
+  /** Rechecks each run and the semantic review under the admitted diff budget. */
+  async write(rawInput: IntegrationReviewWriteInput, maxDiffBytes: number): Promise<IntegrationReviewWriteResult> {
     const input = IntegrationReviewWriteInputSchema.parse(rawInput);
     const status = await this.git.status();
     if (status.head_sha !== input.expected_head_sha) {
@@ -52,7 +53,7 @@ export class IntegrationReviewService {
     const codexReview = new CodexResultService(this.sandbox, gitReview, this.root);
     const runBindings: IntegrationReviewArtifact["run_bindings"] = [];
     for (const runId of input.run_ids) {
-      const review = await codexReview.review({ repo_id: input.repo_id, run_id: runId });
+      const review = await codexReview.review({ repo_id: input.repo_id, run_id: runId }, maxDiffBytes);
       if (review.technical_readiness.status !== "passed" || review.review_attestation.status !== "valid") {
         throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", `Run ${runId} does not have a current passing review attestation.`);
       }
@@ -123,7 +124,7 @@ export class IntegrationReviewService {
       paths: reviewedPaths,
       max_files: 500,
       max_findings: 100
-    });
+    }, maxDiffBytes);
     if (semantic.truncated || semantic.ship_readiness.status !== "ready") {
       throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", semantic.truncated
         ? "Semantic integration review was truncated and is incomplete."

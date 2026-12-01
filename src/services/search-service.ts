@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { DEFAULT_LIMITS } from "../policies/limits.js";
 import { RepoReaderError } from "../runtime/errors.js";
 import { FileClassifier } from "./file-classifier.js";
 import { isExcludedByGlob, matchesGlob } from "./glob-service.js";
@@ -26,8 +25,9 @@ export class SearchService {
     private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
   ) {}
 
-  async search(options: SearchOptions) {
-    const maxResults = Math.min(options.max_results ?? DEFAULT_LIMITS.max_search_results, DEFAULT_LIMITS.max_search_results);
+  /** The configured result limit bounds each call; a request may choose a smaller limit. */
+  async search(options: SearchOptions, maxSearchResults: number) {
+    const maxResults = Math.max(0, Math.min(options.max_results ?? maxSearchResults, maxSearchResults));
     const contextLines = Math.min(options.context_lines ?? 0, 5);
     const start = parseCursor(options.cursor);
     const tree = await new RepoTreeService(this.sandbox, this.treeLimits).tree({

@@ -20,6 +20,8 @@ import * as processExec from "../src/services/process-exec.js";
 import { runWindowsProcessWithTail } from "../src/services/windows-process-host.js";
 import { canonicalSha256, type ValidationSourceSnapshot } from "../src/services/validation-evidence.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 describe("ValidationService", () => {
   test("accepts npm banners before validation JSON and rejects malformed final output", () => {
     expect(lastJsonLine("> smoke\n> fixture\n{\"ok\":true}")).toEqual({ ok: true });
@@ -1194,7 +1196,7 @@ describe("ValidationService", () => {
     });
     expect(receipt.source_evidence.before.sha256).toBe(receipt.source_evidence.after.sha256);
 
-    const review = await new GitReviewService(root, policy).review({ repo_id: "fixture" });
+    const review = await new GitReviewService(root, policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(review.ship_readiness.validation).toMatchObject({
       status: "passed",
       eligibility: "eligible",
@@ -1202,13 +1204,13 @@ describe("ValidationService", () => {
       validation_id: result.validation_id,
       profile: "test"
     });
-    const otherRepo = await new GitReviewService(root, policy).review({ repo_id: "other-repository" });
+    const otherRepo = await new GitReviewService(root, policy).review({ repo_id: "other-repository" }, DEFAULT_DIFF_BUDGET);
     expect(otherRepo.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
 
     const packagePath = join(root, "package.json");
     const packageBytes = await readFile(packagePath, "utf8");
     await writeFile(packagePath, packageBytes.replace("validation-ok", "changed-after-validation"));
-    const changedCandidate = await new GitReviewService(root, policy).review({ repo_id: "fixture" });
+    const changedCandidate = await new GitReviewService(root, policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(changedCandidate.ship_readiness.validation).toMatchObject({ status: "stale", eligibility: "ineligible" });
     await writeFile(packagePath, packageBytes);
 
@@ -1217,7 +1219,7 @@ describe("ValidationService", () => {
       validation_enabled: true,
       validation_test_path_globs: ["tests/**"]
     });
-    const policyMismatch = await new GitReviewService(root, changedPolicy).review({ repo_id: "fixture" });
+    const policyMismatch = await new GitReviewService(root, changedPolicy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(policyMismatch.ship_readiness.validation).toMatchObject({ status: "stale", eligibility: "ineligible" });
 
     const latestPath = join(root, ".chatgpt", "validation", "latest.json");
@@ -1225,7 +1227,7 @@ describe("ValidationService", () => {
     const pointer = JSON.parse(latestBytes) as { artifact_path: string };
     pointer.artifact_path = "../outside.json";
     await writeFile(latestPath, JSON.stringify(pointer));
-    const escapedArtifact = await new GitReviewService(root, policy).review({ repo_id: "fixture" });
+    const escapedArtifact = await new GitReviewService(root, policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(escapedArtifact.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
 
     await writeFile(latestPath, latestBytes);
@@ -1233,7 +1235,7 @@ describe("ValidationService", () => {
     const tamperedReceipt = JSON.parse(await readFile(receiptPath, "utf8")) as { repo_id: string };
     tamperedReceipt.repo_id = "different-repository";
     await writeFile(receiptPath, JSON.stringify(tamperedReceipt));
-    const mismatchedReceipt = await new GitReviewService(root, policy).review({ repo_id: "fixture" });
+    const mismatchedReceipt = await new GitReviewService(root, policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(mismatchedReceipt.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
   });
 
@@ -1247,11 +1249,11 @@ describe("ValidationService", () => {
 
     const result = await new ValidationService(root, policy).validate({ repo_id: "fixture", profile: "test" });
     const reviewService = new GitReviewService(root, policy);
-    expect((await reviewService.review({ repo_id: "fixture" })).ship_readiness.validation)
+    expect((await reviewService.review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET)).ship_readiness.validation)
       .toMatchObject({ status: "passed", eligibility: "eligible", validation_id: result.validation_id });
 
     await writeFile(resultPath, "{\"state\":\"after\"}\n");
-    const reviewAfterControlArtifactChange = await reviewService.review({ repo_id: "fixture" });
+    const reviewAfterControlArtifactChange = await reviewService.review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(reviewAfterControlArtifactChange.ship_readiness.validation)
       .toMatchObject({ status: "passed", eligibility: "eligible", validation_id: result.validation_id });
   });
@@ -1368,7 +1370,7 @@ describe("ValidationService", () => {
         enabled: true,
         validation_enabled: true,
         ...operations
-      })).review({ repo_id: "fixture" });
+      })).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
       expect(review.ship_readiness.validation).toMatchObject({
         status: "passed",
         eligibility: "eligible",
@@ -1467,17 +1469,17 @@ describe("ValidationService", () => {
     expect(ValidationLatestPointerV2Schema.safeParse(omittedPointer).success).toBe(true);
     await writeFile(receiptPath, JSON.stringify(omittedReceipt));
     await writeFile(latestPath, JSON.stringify(omittedPointer));
-    const omittedReview = await new GitReviewService(root, policy).review({ repo_id: "fixture" });
+    const omittedReview = await new GitReviewService(root, policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(omittedReview.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
 
     await writeFile(receiptPath, JSON.stringify(receipt));
     await writeFile(latestPath, JSON.stringify(latest));
     await writeFile(join(root, helperPath), "#!/bin/sh\necho changed-helper-version\n");
-    const review = await new GitReviewService(root, policy).review({ repo_id: "fixture" });
+    const review = await new GitReviewService(root, policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(review.ship_readiness.validation).toMatchObject({ status: "stale", eligibility: "ineligible" });
 
   await rm(join(root, helperPath));
-  const reviewWithoutRecordedHelper = await new GitReviewService(root, policy).review({ repo_id: "fixture" });
+  const reviewWithoutRecordedHelper = await new GitReviewService(root, policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
   expect(reviewWithoutRecordedHelper.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
   });
 
@@ -1615,12 +1617,12 @@ describe("ValidationService", () => {
       });
 
       const reviewService = new GitReviewService(root, policy);
-      const initialRustupReview = await reviewService.review({ repo_id: "fixture" });
+      const initialRustupReview = await reviewService.review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
       expect(initialRustupReview.ship_readiness.validation)
         .toMatchObject({ status: "passed", eligibility: "eligible", validation_id: result.validation_id });
       const rustupSource = await readFile(rustTools.rustup, "utf8");
       await writeFile(rustTools.rustup, `${rustupSource}\n// executable identity changed; outputs remain unchanged\n`);
-      const reviewAfterRustupChange = await reviewService.review({ repo_id: "fixture" });
+      const reviewAfterRustupChange = await reviewService.review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
       expect(reviewAfterRustupChange.ship_readiness.validation)
         .toMatchObject({ status: "stale", eligibility: "ineligible" });
     } finally {
@@ -1661,7 +1663,7 @@ describe("ValidationService", () => {
       process.env.PATH = toolBin;
       await expect(new RustRuntimeResolver(root).resolve({ required: true, recipe_paths: ["Makefile"] })).rejects.toThrow();
 
-      const review = await new GitReviewService(root, policy).review({ repo_id: "fixture" });
+      const review = await new GitReviewService(root, policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
       expect(review.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
     } finally {
       restoreEnv(previous);
@@ -1721,7 +1723,7 @@ describe("ValidationService", () => {
           enabled: true,
           validation_enabled: true,
           ...operations
-        })).review({ repo_id: "fixture" });
+        })).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
         expect(review.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
       }
 
@@ -1746,7 +1748,7 @@ describe("ValidationService", () => {
         enabled: true,
         validation_enabled: true,
         ...operations
-      })).review({ repo_id: "fixture" });
+      })).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
       expect(contradictoryReview.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
 
       const inconsistentFocusUnsigned = { ...unsignedReceipt, focused: true, test_paths: [] };
@@ -1769,7 +1771,7 @@ describe("ValidationService", () => {
         enabled: true,
         validation_enabled: true,
         ...operations
-      })).review({ repo_id: "fixture" });
+      })).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
       expect(inconsistentFocusReview.ship_readiness.validation)
         .toMatchObject({ status: "unverified", eligibility: "unverified" });
 
@@ -1815,7 +1817,7 @@ describe("ValidationService", () => {
         enabled: true,
         validation_enabled: true,
         ...operations
-      })).review({ repo_id: "fixture" });
+      })).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
       expect(inconsistentOutcomeReview.ship_readiness.validation)
         .toMatchObject({ status: "unverified", eligibility: "unverified" });
     } finally {

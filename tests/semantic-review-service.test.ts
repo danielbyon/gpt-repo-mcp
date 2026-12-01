@@ -9,6 +9,7 @@ import type { RepoTreeLimits } from "../src/services/repo-tree-service.js";
 import { SemanticReviewService } from "../src/services/semantic-review-service.js";
 
 const execFileAsync = promisify(execFile);
+const DEFAULT_DIFF_BUDGET = 256_000;
 
 describe("SemanticReviewService", () => {
   test("returns concrete contract, schema, config, async, and test-gap findings", async () => {
@@ -97,14 +98,29 @@ describe("SemanticReviewService", () => {
     expect(result.ship_readiness).toMatchObject({ status: "review_required", validation_status: "failed", blocking_finding_ids: [] });
     expect(result.next_tool_payloads.repo_failure_diagnose).toEqual({ repo_id: "fixture" });
   });
+
+  test("requires follow-up when Git byte limits truncate semantic evidence", async () => {
+    const root = await baseFixture();
+    await writeFile(join(root, "src", "api.ts"), `${"x".repeat(20_000)}\n`);
+
+    const result = await review(root, { categories: [] }, undefined, 128);
+
+    expect(result.reviewed_paths).toEqual(["src/api.ts"]);
+    expect(result.truncated).toBe(true);
+    expect(result.warnings).toContain("SEMANTIC_DIFF_TRUNCATED");
+    expect(result.summary.blocking).toBe(0);
+    expect(result.ship_readiness.status).toBe("review_required");
+  });
 });
 
 async function review(
   root: string,
   options: { paths?: string[]; categories?: Array<"test_gap"> } = {},
-  treeLimits?: RepoTreeLimits
+  treeLimits?: RepoTreeLimits,
+  maxDiffBytes = DEFAULT_DIFF_BUDGET
 ) {
-  return new SemanticReviewService(root, new PathSandbox(root), treeLimits).review({ repo_id: "fixture", ...options });
+  return new SemanticReviewService(root, new PathSandbox(root), treeLimits)
+    .review({ repo_id: "fixture", ...options }, maxDiffBytes);
 }
 
 async function baseFixture(): Promise<string> {

@@ -9,6 +9,8 @@ import { canonicalSha256 } from "../src/services/validation-evidence.js";
 import { createTempDir } from "./fixtures/temp-dir.js";
 import { createTrustedTestRunner, withTrustedRunnerPath } from "./fixtures/validation-test-tools.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 type Context = {
   root: string;
   receiptPath: string;
@@ -169,12 +171,12 @@ const mutations: Mutation[] = [
 describe("V2 validation receipt adversarial input matrix", () => {
   test.each(mutations)("$name", async ({ mutate, expectedStatus, expectedEligibility }) => {
     const initial = await fixture();
-    const baseline = await new GitReviewService(initial.root, initial.policy).review({ repo_id: "fixture" });
+    const baseline = await new GitReviewService(initial.root, initial.policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(baseline.ship_readiness.validation).toMatchObject({ status: "passed", eligibility: "eligible" });
 
     const adjusted = await mutate(initial);
     const context = { ...initial, ...(adjusted ?? {}) };
-    const reviewed = await new GitReviewService(context.root, context.policy).review({ repo_id: "fixture" });
+    const reviewed = await new GitReviewService(context.root, context.policy).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
     expect(reviewed.ship_readiness.validation).toMatchObject({
       status: expectedStatus,
       eligibility: expectedEligibility
@@ -183,7 +185,7 @@ describe("V2 validation receipt adversarial input matrix", () => {
 
   test("receipt is not reusable under another repository identity", async () => {
     const context = await fixture();
-    const other = await new GitReviewService(context.root, context.policy).review({ repo_id: "different-repository" });
+    const other = await new GitReviewService(context.root, context.policy).review({ repo_id: "different-repository" }, DEFAULT_DIFF_BUDGET);
     expect(other.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
   }, 15_000);
 
@@ -206,10 +208,10 @@ describe("V2 validation receipt adversarial input matrix", () => {
       const validation = await new ValidationService(root, policy).validate({ repo_id: "fixture", profile: "test" });
       expect(validation.status).toBe("passed");
       const review = new GitReviewService(root, policy);
-      expect((await review.review({ repo_id: "fixture" })).ship_readiness.validation)
+      expect((await review.review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET)).ship_readiness.validation)
         .toMatchObject({ status: "passed", eligibility: "eligible" });
       await writeFile(runner.executable, "#!" + process.execPath + '\nconsole.log("runner-updated");\n');
-      expect((await review.review({ repo_id: "fixture" })).ship_readiness.validation)
+      expect((await review.review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET)).ship_readiness.validation)
         .toMatchObject({ status: "stale", eligibility: "ineligible" });
     });
   }, 15_000);

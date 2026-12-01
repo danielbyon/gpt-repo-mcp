@@ -27,19 +27,21 @@ export class CodexReviewAttestationService {
     private readonly now: () => Date = () => new Date()
   ) {}
 
-  async write(rawInput: CodexReviewWriteInput): Promise<CodexReviewWriteResult> {
+  /** Recomputes the bound review state with this invocation's admitted diff budget. */
+  async write(rawInput: CodexReviewWriteInput, maxDiffBytes: number): Promise<CodexReviewWriteResult> {
     const input = CodexReviewWriteInputSchema.parse(rawInput);
-    return withReviewLock(this.root, input.run_id, async () => this.writeLocked(input));
+    return withReviewLock(this.root, input.run_id, async () => this.writeLocked(input, maxDiffBytes));
   }
 
   private async writeLocked(
-    input: ReturnType<typeof CodexReviewWriteInputSchema.parse>
+    input: ReturnType<typeof CodexReviewWriteInputSchema.parse>,
+    maxDiffBytes: number
   ): Promise<CodexReviewWriteResult> {
     const review = await new CodexResultService(
       this.sandbox,
       this.gitReviewService,
       this.root
-    ).review({ repo_id: input.repo_id, run_id: input.run_id });
+    ).review({ repo_id: input.repo_id, run_id: input.run_id }, maxDiffBytes);
 
     if (review.review_state.status !== "available") {
       throw reviewError("CODEX_REVIEW_NOT_ELIGIBLE", "Delegation v3 review state is unavailable for attestation.", {

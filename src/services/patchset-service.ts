@@ -72,7 +72,8 @@ export class PatchsetService {
     return this.manifestStore.read(patchsetId);
   }
 
-  async review(input: PatchsetReviewInput): Promise<PatchsetReviewResult> {
+  /** Reviews the patchset with the admitted Git diff byte budget. */
+  async review(input: PatchsetReviewInput, maxDiffBytes: number): Promise<PatchsetReviewResult> {
     const args = PatchsetReviewInputSchema.parse(input);
     const { manifest, manifest_path } = await this.readManifest(args.patchset_id);
     if (manifest.repo_id !== args.repo_id) {
@@ -85,7 +86,7 @@ export class PatchsetService {
       repo_id: args.repo_id,
       detail: "compact",
       ...(args.max_files ? { max_files: args.max_files } : {})
-    });
+    }, maxDiffBytes);
     return PatchsetReviewResultSchema.parse({
       ok: true,
       patchset_id: args.patchset_id,

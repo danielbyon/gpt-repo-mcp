@@ -10,12 +10,14 @@ import { GitReviewService } from "../src/services/git-review-service.js";
 import { GitService } from "../src/services/git-service.js";
 import { OperationsPolicy } from "../src/services/operations-policy.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 const execFileAsync = promisify(execFile);
 
 describe("GitReviewService", () => {
   test("clean repo returns NO_CHANGES and no payloads", async () => {
     const fixture = await createGitFixture();
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.detail).toBe("compact");
     expect(result.clean).toBe(true);
@@ -36,8 +38,8 @@ describe("GitReviewService", () => {
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
     const service = new GitReviewService(fixture.root);
 
-    const compact = await service.review({ repo_id: "fixture", detail: "compact" });
-    const full = await service.review({ repo_id: "fixture", detail: "full" });
+    const compact = await service.review({ repo_id: "fixture", detail: "compact" }, DEFAULT_DIFF_BUDGET);
+    const full = await service.review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(compact.detail).toBe("compact");
     expect(Object.keys(compact.next_tool_payloads).sort()).toEqual([
@@ -74,7 +76,7 @@ describe("GitReviewService", () => {
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
     await execFileAsync("git", ["add", "--", "docs/a.md"], { cwd: fixture.root });
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail: "compact" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail: "compact" }, DEFAULT_DIFF_BUDGET);
 
     expect(Object.keys(result.next_tool_payloads).sort()).toEqual([
       "repo_write_commit",
@@ -94,7 +96,7 @@ describe("GitReviewService", () => {
     const fixture = await createGitFixture();
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail: "full" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.clean).toBe(false);
     expect(result.head_sha).toBe(fixture.head);
@@ -186,7 +188,7 @@ describe("GitReviewService", () => {
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
     await git(fixture.root, ["add", "--", "docs/a.md"]);
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", mode: "commit_plan", detail: "full" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", mode: "commit_plan", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.recommendation.ready_to_stage).toBe(false);
     expect(result.recommendation.recommended_stage_paths).toEqual([]);
@@ -244,7 +246,7 @@ describe("GitReviewService", () => {
     await writeFile(join(fixture.root, resultPath), "# CODEX_RESULT\nstatus: completed\nsummary: local only\n");
     await git(fixture.root, ["add", "--", resultPath]);
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", mode: "commit_plan", detail: "full" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", mode: "commit_plan", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.recommendation.excluded_paths).toContainEqual({
       path: resultPath,
@@ -264,7 +266,7 @@ describe("GitReviewService", () => {
     await git(fixture.root, ["add", "--", resultPath]);
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", mode: "commit_plan", detail: "full" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", mode: "commit_plan", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.recommendation.recommended_stage_paths).toEqual(["docs/a.md"]);
     expect(result.next_tool_payloads.repo_write_stage_dry_run?.paths).toEqual(["docs/a.md"]);
@@ -279,7 +281,7 @@ describe("GitReviewService", () => {
     await writeFile(join(fixture.root, "docs", "b.md"), "B unstaged\n");
     await git(fixture.root, ["add", "--", "docs/a.md"]);
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", mode: "commit_plan", detail: "full" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", mode: "commit_plan", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.next_tool_payloads.repo_write_stage_dry_run?.paths).toEqual(["docs/b.md"]);
     expect(result.next_tool_payloads.repo_git_restore_paths_dry_run?.paths).toEqual(["docs/b.md"]);
@@ -315,7 +317,7 @@ describe("GitReviewService", () => {
     await writeFile(join(fixture.root, "docs", "a.md"), "A staged\n");
     await git(fixture.root, ["add", "--", "docs/a.md"]);
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.diff_summary).toMatchObject({
       file_count: 1,
@@ -333,7 +335,7 @@ describe("GitReviewService", () => {
     const fixture = await createGitFixture();
     await writeFile(join(fixture.root, "docs", "new.md"), "New\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail: "full" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.changed_paths).toEqual([
       expect.objectContaining({
@@ -393,7 +395,7 @@ describe("GitReviewService", () => {
       repo_id: "fixture",
       detail: "full",
       paths: ["docs/a.md"]
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result.changed_paths.map((entry) => entry.path)).toEqual(["docs/a.md"]);
     expect(result.diff_summary.files.map((entry) => entry.path)).toEqual(["docs/a.md"]);
@@ -426,7 +428,7 @@ describe("GitReviewService", () => {
       repo_id: "fixture",
       detail: "full",
       paths: ["docs/b.md"]
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result.diff_summary.truncated).toBe(false);
     expect(result.diff_summary.files.map((entry) => entry.path)).toEqual(["docs/b.md"]);
@@ -440,7 +442,7 @@ describe("GitReviewService", () => {
     const fixture = await createGitFixture();
     await writeFile(join(fixture.root, ".env.local"), "TOKEN=secret\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.recommendation.recommended_stage_paths).toEqual([]);
     expect(result.recommendation.excluded_paths).toEqual([
@@ -459,7 +461,7 @@ describe("GitReviewService", () => {
     await writeFile(join(fixture.root, ".cache", "entry.json"), "{}\n");
     await writeFile(join(fixture.root, "node_modules", "pkg", "index.js"), "module.exports = {}\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.recommendation.recommended_stage_paths).toEqual([]);
     expect(result.recommendation.excluded_paths).toEqual([
@@ -476,7 +478,7 @@ describe("GitReviewService", () => {
     await mkdir(join(fixture.root, "coverage"), { recursive: true });
     await writeFile(join(fixture.root, "coverage", "report.txt"), "coverage\n");
 
-    const result = await new GitReviewService(fixture.root, createCleanupPolicy()).review({ repo_id: "fixture", detail: "full" });
+    const result = await new GitReviewService(fixture.root, createCleanupPolicy()).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.changed_paths).toEqual([
       expect.objectContaining({
@@ -533,7 +535,7 @@ describe("GitReviewService", () => {
     await mkdir(join(fixture.root, ".chatgpt", "codex-runs", "2026-06-04T081500Z-fix-login-expiry"), { recursive: true });
     await writeFile(join(fixture.root, resultPath), "# CODEX_RESULT\nstatus: completed\nsummary: local only\n");
 
-    const result = await new GitReviewService(fixture.root, createCleanupPolicy()).review({ repo_id: "fixture", detail: "full" });
+    const result = await new GitReviewService(fixture.root, createCleanupPolicy()).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.recommendation.excluded_paths).toContainEqual({
       path: resultPath,
@@ -557,7 +559,7 @@ describe("GitReviewService", () => {
     const fixture = await createGitFixture();
     await writeFile(join(fixture.root, "docs", "new.md"), "New\n");
 
-    const result = await new GitReviewService(fixture.root, createCleanupPolicy()).review({ repo_id: "fixture", detail: "full" });
+    const result = await new GitReviewService(fixture.root, createCleanupPolicy()).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.next_tool_payloads.repo_cleanup_paths_dry_run).toBeUndefined();
     expect(result.next_tool_payloads.repo_cleanup_paths_actual).toBeUndefined();
@@ -588,7 +590,7 @@ describe("GitReviewService", () => {
     await git(fixture.root, ["rm", "--", "docs/a.md"]);
     await git(fixture.root, ["restore", "--staged", "--", "docs/a.md"]);
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail: "full" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail: "full" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.recommendation.recommended_stage_paths).toEqual([]);
     expect(result.recommendation.excluded_paths).toEqual([
@@ -608,7 +610,7 @@ describe("GitReviewService", () => {
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
     await writeFile(join(fixture.root, "docs", "b.md"), "B changed\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", max_files: 1 });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", max_files: 1 }, DEFAULT_DIFF_BUDGET);
 
     expect(result.diff_summary).toMatchObject({
       file_count: 2,
@@ -617,6 +619,68 @@ describe("GitReviewService", () => {
     expect(result.diff_summary.files).toHaveLength(1);
     expect(result.recommendation.risk_level).toBe("medium");
     expect(result.recommendation.warnings).toContain("DIFF_SUMMARY_TRUNCATED");
+    expect(result.recommendation.warnings).not.toContain("GIT_DIFF_BYTE_LIMIT_REACHED");
+    expect(result.recommendation.ready_to_stage).toBe(true);
+    expect(result.next_tool_payloads.repo_write_stage_commit).toBeDefined();
+    expect(result.recommendation.suggested_commit_message).toBe("Update docs");
+  });
+
+  test("byte-truncated patches suppress stage and commit guidance but preserve recovery payloads", async () => {
+    for (const state of ["unstaged-only", "staged-only", "mixed"] as const) {
+      for (const detail of ["compact", "full"] as const) {
+        const fixture = await createGitFixture();
+        const largeContent = `${"x".repeat(20_000)}\n`;
+        await writeFile(join(fixture.root, "docs", "a.md"), largeContent);
+        if (state !== "unstaged-only") await git(fixture.root, ["add", "--", "docs/a.md"]);
+        if (state === "mixed") await writeFile(join(fixture.root, "docs", "b.md"), `${"y".repeat(20_000)}\n`);
+
+        const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail }, 128);
+
+        expect(result.diff_summary.truncated).toBe(true);
+        expect(result.recommendation.ready_to_stage).toBe(false);
+        expect(result.recommendation.recommended_stage_paths).toEqual([]);
+        expect(result.recommendation.suggested_commit_message)
+          .toBe("Unavailable until the complete diff is reviewed.");
+        expect(result.recommendation.warnings).toContain("DIFF_SUMMARY_TRUNCATED");
+        expect(result.recommendation.warnings).toContain("GIT_DIFF_BYTE_LIMIT_REACHED");
+        for (const key of [
+          "repo_write_stage_dry_run",
+          "repo_write_stage_actual",
+          "repo_write_stage_commit_dry_run",
+          "repo_write_stage_commit_actual",
+          "repo_write_stage_commit",
+          "repo_write_commit_dry_run",
+          "repo_write_commit"
+        ] as const) {
+          expect(result.next_tool_payloads[key]).toBeUndefined();
+        }
+        expect(detail === "compact"
+          ? result.next_tool_payloads.repo_write_recover
+          : result.next_tool_payloads.repo_write_recover_dry_run).toBeDefined();
+        if (state !== "unstaged-only") {
+          expect(result.recommendation.recovery_guidance?.join(" ")).not.toContain("repo_write_commit");
+        }
+      }
+    }
+  });
+
+  test("byte truncation remains scoped to the requested review paths", async () => {
+    const fixture = await createGitFixture();
+    await writeFile(join(fixture.root, "docs", "a.md"), `${"a".repeat(20_000)}\n`);
+    await writeFile(join(fixture.root, "docs", "b.md"), `${"b".repeat(20_000)}\n`);
+
+    const result = await new GitReviewService(fixture.root).review({
+      repo_id: "fixture",
+      detail: "full",
+      paths: ["docs/a.md"]
+    }, 128);
+
+    expect(result.changed_paths.map(({ path }) => path)).toEqual(["docs/a.md"]);
+    expect(result.recommendation.warnings).toContain("REVIEW_SCOPE_APPLIED");
+    expect(result.recommendation.warnings).toContain("REVIEW_SCOPE_OMITTED_CHANGED_PATHS");
+    expect(result.recommendation.recommended_stage_paths).toEqual([]);
+    expect(result.next_tool_payloads.repo_write_stage_actual).toBeUndefined();
+    expect(result.next_tool_payloads.repo_write_recover_dry_run).toBeDefined();
   });
 
   test("reviews more than 1MB across 80 files with bounded loading and explicit truncation", async () => {
@@ -629,13 +693,13 @@ describe("GitReviewService", () => {
     const payload = "x".repeat(16 * 1024);
     for (const path of paths) await writeFile(join(fixture.root, path), `${path}\n${payload}\n`);
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", max_files: 10 });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", max_files: 10 }, DEFAULT_DIFF_BUDGET);
     expect(result.changed_paths).toHaveLength(80);
     expect(result.diff_summary).toMatchObject({ file_count: 80, truncated: true });
     expect(result.diff_summary.files).toHaveLength(10);
     expect(result.recommendation.warnings).toContain("DIFF_SUMMARY_TRUNCATED");
 
-    const direct = await new GitService(fixture.root).diff({ max_bytes: 64 * 1024 });
+    const direct = await new GitService(fixture.root).diff({ max_bytes: 64 * 1024 }, DEFAULT_DIFF_BUDGET);
     expect(direct.truncated).toBe(true);
     expect(direct.truncation_reason).toBe("max_bytes");
     expect(direct.warnings.join(" ")).toContain("Git completed successfully");
@@ -657,7 +721,7 @@ describe("GitReviewService", () => {
     }, null, 2));
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness.validation).toMatchObject({
       status: "stale",
@@ -683,7 +747,7 @@ describe("GitReviewService", () => {
     }, null, 2));
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed after validation\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness.validation).toMatchObject({
       status: "stale",
@@ -712,7 +776,7 @@ describe("GitReviewService", () => {
     }, null, 2));
     await writeFile(join(fixture.root, "docs", "new.md"), "changed after validation\n");
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness.validation).toMatchObject({
       status: "stale",
@@ -740,7 +804,7 @@ describe("GitReviewService", () => {
       timestamp: "2026-06-25T00:00:00.000Z"
     }, null, 2));
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness.validation).toMatchObject({
       status: "unverified",
@@ -763,7 +827,7 @@ describe("GitReviewService", () => {
       validation_id: "validation-future"
     }));
 
-    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" });
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
 
     expect(result.ship_readiness.validation).toMatchObject({ status: "unverified", eligibility: "unverified" });
     expect(result.ship_readiness.validation).not.toHaveProperty("evidence_contract_version");

@@ -20,6 +20,8 @@ import { WritePolicy } from "../src/services/write-policy.js";
 import { parseCodexRunManifest } from "../src/services/codex-run-manifest.js";
 import { writeV3Result } from "./fixtures/delegation-v3-run-fixture.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 const execFileAsync = promisify(execFile);
 const RUNS = [
   "2026-07-22T210000Z-integration-a",
@@ -122,11 +124,20 @@ describe("IntegrationReviewService", () => {
       validation_id: VALIDATION_ID,
       expected_head_sha: fixture.head,
       commit_message: "Must not integrate failed product work"
-    })).rejects.toMatchObject({ code: "DELEGATION_REVIEW_GATE_BLOCKED" });
+    }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({ code: "DELEGATION_REVIEW_GATE_BLOCKED" });
+  }, 30_000);
+
+  test("blocks integration when semantic diffs are incomplete under the admitted byte budget", async () => {
+    const fixture = await preparedFixture(128);
+
+    await expect(createIntegration(fixture, 128)).rejects.toMatchObject({
+      code: "DELEGATION_REVIEW_GATE_BLOCKED",
+      diagnostics: { truncated: true }
+    });
   }, 30_000);
 });
 
-async function preparedFixture() {
+async function preparedFixture(maxDiffBytes = DEFAULT_DIFF_BUDGET) {
   const fixture = await baseFixture();
   const overlappingPathsets = [
     fixture.paths.slice(0, 30),
@@ -137,20 +148,23 @@ async function preparedFixture() {
     await implementRun(fixture.root, RUNS[index]!, overlappingPathsets[index]!, "technical");
   }
   for (const runId of RUNS) {
-    await attestRun(fixture.root, runId, "technical", "not_applicable");
+    await attestRun(fixture.root, runId, "technical", "not_applicable", maxDiffBytes);
   }
   await writeValidation(fixture.root, fixture.head);
   return fixture;
 }
 
-async function createIntegration(fixture: Awaited<ReturnType<typeof baseFixture>>) {
+async function createIntegration(
+  fixture: Awaited<ReturnType<typeof baseFixture>>,
+  maxDiffBytes = DEFAULT_DIFF_BUDGET
+) {
   return integrationService(fixture.root).write({
     repo_id: "fixture",
     run_ids: [...RUNS],
     validation_id: VALIDATION_ID,
     expected_head_sha: fixture.head,
     commit_message: "Integrate three reviewed runs"
-  });
+  }, maxDiffBytes);
 }
 
 async function baseFixture() {
@@ -192,12 +206,13 @@ async function attestRun(
   root: string,
   runId: string,
   kind: "technical" | "product",
-  verdict: "passed" | "failed" | "not_applicable"
+  verdict: "passed" | "failed" | "not_applicable",
+  maxDiffBytes = DEFAULT_DIFF_BUDGET
 ) {
   const manifestPath = join(root, ".chatgpt", "codex-runs", runId, "run.json");
   const manifest = parseCodexRunManifest(JSON.parse(await readFile(manifestPath, "utf8")));
   if (manifest.schema_version !== 3) throw new Error("Expected v3 manifest.");
-  const review = await codexReview(root).review({ repo_id: "fixture", run_id: runId });
+  const review = await codexReview(root).review({ repo_id: "fixture", run_id: runId }, maxDiffBytes);
   if (review.review_state.status !== "available") throw new Error("Expected available review state.");
   await attestationService(root).write({
     repo_id: "fixture",
@@ -212,7 +227,7 @@ async function attestRun(
           evidence: verdict === "failed" ? "The product criterion was not met." : "The product criterion was met."
         }))
       : []
-  });
+  }, maxDiffBytes);
 }
 
 function technicalTask(runId: string, startingPoint: string) {

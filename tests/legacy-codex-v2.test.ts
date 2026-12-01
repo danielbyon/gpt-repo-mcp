@@ -12,6 +12,8 @@ import { PathSandbox } from "../src/services/path-sandbox.js";
 import { WritePolicy } from "../src/services/write-policy.js";
 import { createRepoFixture } from "./fixtures/repo-fixture.js";
 
+const DEFAULT_DIFF_BUDGET = 256_000;
+
 describe("legacy Codex v2 compatibility", () => {
   test("prepare renders a copyable Codex prompt with completion contract", () => {
     const service = createTaskService("/repo");
@@ -479,7 +481,7 @@ describe("legacy Codex v2 compatibility", () => {
     const result = await service.review({
       repo_id: "demo",
       run_id: "2026-06-04T081500Z-fix-login-expiry"
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result).toMatchObject({
       ok: true,
@@ -548,7 +550,7 @@ describe("legacy Codex v2 compatibility", () => {
     const result = await new CodexResultService(new PathSandbox(fixture.root), new GitReviewService(fixture.root)).review({
       repo_id: "demo",
       run_id: task.run_id
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result).toMatchObject({
       ok: true,
@@ -993,7 +995,7 @@ describe("legacy Codex v2 compatibility", () => {
     const result = await new CodexResultService(new PathSandbox(fixture.root), new GitReviewService(fixture.root)).review({
       repo_id: "demo",
       run_id: task.run_id
-    });
+    }, DEFAULT_DIFF_BUDGET);
 
     expect(result.codex_result?.summary).toBe("used [REDACTED_SECRET] in notes");
     expect(result.codex_result?.raw_text).toContain("[REDACTED_SECRET]");
@@ -1018,7 +1020,7 @@ describe("legacy Codex v2 compatibility", () => {
     await expect(new CodexResultService(new PathSandbox(fixture.root), new GitReviewService(fixture.root)).review({
       repo_id: "demo",
       run_id: task.run_id
-    })).rejects.toMatchObject({ code: "SIZE_LIMIT_EXCEEDED" });
+    }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({ code: "SIZE_LIMIT_EXCEEDED" });
   });
 
   test("review rejects binary RESULT.md before returning raw_text", async () => {
@@ -1039,7 +1041,7 @@ describe("legacy Codex v2 compatibility", () => {
     await expect(new CodexResultService(new PathSandbox(fixture.root), new GitReviewService(fixture.root)).review({
       repo_id: "demo",
       run_id: task.run_id
-    })).rejects.toMatchObject({ code: "BINARY_FILE_REJECTED" });
+    }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({ code: "BINARY_FILE_REJECTED" });
   });
 
   test("review surfaces sandbox errors instead of reporting missing result", async () => {
@@ -1054,7 +1056,7 @@ describe("legacy Codex v2 compatibility", () => {
     await expect(new CodexResultService(new PathSandbox(fixture.root), new GitReviewService(fixture.root)).review({
       repo_id: "demo",
       run_id: task.run_id
-    })).rejects.toMatchObject({ code: "UNSUPPORTED_FILE_TYPE" });
+    }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({ code: "UNSUPPORTED_FILE_TYPE" });
   });
 });
 
@@ -1129,7 +1131,7 @@ async function reviewTask(root: string, runId: string) {
   return new CodexResultService(new PathSandbox(root), new GitReviewService(root)).review({
     repo_id: "demo",
     run_id: runId
-  });
+  }, DEFAULT_DIFF_BUDGET);
 }
 
 function expectNoHappyPathPayloads(result: Awaited<ReturnType<typeof reviewTask>>): void {

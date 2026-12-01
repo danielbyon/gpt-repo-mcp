@@ -2,11 +2,12 @@ import type { FailureDiagnoseInput, FailureDiagnoseResult } from "../contracts/f
 import type { GitReviewInput, GitReviewResult } from "../contracts/git-review.contract.js";
 import type { SemanticReviewInput, SemanticReviewResult } from "../contracts/semantic-review.contract.js";
 import type { ShipReviewReason, ShipReviewResult, ShipReviewToolInput } from "../contracts/ship-review.contract.js";
+import { GIT_DIFF_BYTE_LIMIT_REACHED } from "./git-review-service.js";
 
 export type ShipReviewDependencies = {
-  gitReview: { review(input: GitReviewInput, requestedRunId?: string): Promise<GitReviewResult> };
-  semanticReview: { review(input: SemanticReviewInput): Promise<SemanticReviewResult> };
-  failureDiagnose: { diagnose(input: FailureDiagnoseInput): Promise<FailureDiagnoseResult> };
+  gitReview: { review(input: GitReviewInput, maxDiffBytes: number, requestedRunId?: string): Promise<GitReviewResult> };
+  semanticReview: { review(input: SemanticReviewInput, maxDiffBytes: number): Promise<SemanticReviewResult> };
+  failureDiagnose: { diagnose(input: FailureDiagnoseInput, maxDiffBytes: number): Promise<FailureDiagnoseResult> };
 };
 
 const REVIEW_LOOP = {
@@ -23,7 +24,8 @@ const REVIEW_LOOP = {
 export class ShipReviewService {
   constructor(private readonly dependencies: ShipReviewDependencies) {}
 
-  async review(input: ShipReviewToolInput): Promise<ShipReviewResult> {
+  /** Applies one admitted byte budget to each diff-based review in the ship report. */
+  async review(input: ShipReviewToolInput, maxDiffBytes: number): Promise<ShipReviewResult> {
     const detail = input.detail ?? "compact";
     const semanticInput: SemanticReviewInput = {
       repo_id: input.repo_id,
@@ -41,13 +43,13 @@ export class ShipReviewService {
     };
     const [gitReview, semanticReview] = await Promise.all([
       input.run_id
-        ? this.dependencies.gitReview.review(gitInput, input.run_id)
-        : this.dependencies.gitReview.review(gitInput),
-      this.dependencies.semanticReview.review(semanticInput)
+        ? this.dependencies.gitReview.review(gitInput, maxDiffBytes, input.run_id)
+        : this.dependencies.gitReview.review(gitInput, maxDiffBytes),
+      this.dependencies.semanticReview.review(semanticInput, maxDiffBytes)
     ]);
     const validation = gitReview.ship_readiness.validation;
     const failureDiagnosis = validation.status === "failed"
-      ? await this.dependencies.failureDiagnose.diagnose({ repo_id: input.repo_id, scope_paths: input.paths })
+      ? await this.dependencies.failureDiagnose.diagnose({ repo_id: input.repo_id, scope_paths: input.paths }, maxDiffBytes)
       : undefined;
     const reasons = readinessReasons(gitReview, semanticReview, input.run_id);
     const ready = reasons.length === 0;
@@ -117,9 +119,10 @@ function readinessReasons(
   if (validation.status === "unverified") reasons.add("VALIDATION_UNVERIFIED");
   if (validation.focused) reasons.add("VALIDATION_FOCUSED");
   if (gitReview.recommendation.risk_level === "high") reasons.add("GIT_REVIEW_HIGH_RISK");
+  const byteTruncated = gitReview.recommendation.warnings.includes(GIT_DIFF_BYTE_LIMIT_REACHED);
   if (
     !gitReview.clean
-    && gitReview.recommendation.ready_to_stage
+    && (byteTruncated || gitReview.recommendation.ready_to_stage)
     && !gitReview.next_tool_payloads.repo_write_stage_commit
     && !gitReview.next_tool_payloads.repo_write_commit
   ) {

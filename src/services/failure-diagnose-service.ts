@@ -29,14 +29,15 @@ export class FailureDiagnoseService {
     private readonly treeLimits: RepoTreeLimits = DEFAULT_REPO_TREE_LIMITS
   ) {}
 
-  async diagnose(input: FailureDiagnoseInput): Promise<FailureDiagnoseResult> {
+  /** Correlates diagnostic evidence with current changes read under the admitted diff budget. */
+  async diagnose(input: FailureDiagnoseInput, maxDiffBytes: number): Promise<FailureDiagnoseResult> {
     const scopePaths = input.scope_paths ? new Set(input.scope_paths.map(validateRepoPath)) : undefined;
     const maxDiagnostics = input.max_diagnostics ?? DEFAULT_MAX_DIAGNOSTICS;
     const maxCandidates = input.max_candidates ?? DEFAULT_MAX_CANDIDATES;
     const evidence = await new FailureEvidenceLoader(this.root, this.sandbox).load(input);
     const allDiagnostics = evidence.diagnostics.filter((diagnostic) => !scopePaths || !diagnostic.path || scopePaths.has(diagnostic.path));
     const diagnostics = allDiagnostics.slice(0, maxDiagnostics);
-    const changes = await this.currentChanges();
+    const changes = await this.currentChanges(maxDiffBytes);
     const changedPaths = changes.paths;
     const diagnosticPaths = [...new Set(diagnostics.map((diagnostic) => diagnostic.path).filter((path): path is string => Boolean(path)))].sort();
     const symbolPaths = diagnosticPaths.filter((path) => SYMBOL_SOURCE_PATH.test(path)).slice(0, 20);
@@ -99,7 +100,7 @@ export class FailureDiagnoseService {
       .sort((left, right) => right.score - left.score || left.path.localeCompare(right.path))
       .slice(0, maxCandidates);
     const allowedTests = this.allowedFocusedTests(candidates.flatMap((candidate) => candidate.affected_tests));
-    const warnings = [...evidence.warnings];
+    const warnings = [...evidence.warnings, ...changes.warnings];
     if (allDiagnostics.length === 0) warnings.push("FAILURE_NO_DIAGNOSTICS_PARSED");
     if (allDiagnostics.length > diagnostics.length) warnings.push("FAILURE_DIAGNOSTIC_LIMIT_REACHED");
     if (states.size > candidates.length) warnings.push("FAILURE_CANDIDATE_LIMIT_REACHED");
@@ -117,24 +118,43 @@ export class FailureDiagnoseService {
         ...(symbolPaths.length > 0 ? { repo_symbol_context: { repo_id: input.repo_id, paths: symbolPaths, direction: "both" as const, depth: 1 } } : {}),
         ...(allowedTests.length > 0 ? { repo_validate: { repo_id: input.repo_id, profile: "test" as const, test_paths: allowedTests } } : {})
       },
-      truncated: evidence.truncated || allDiagnostics.length > diagnostics.length || states.size > candidates.length || Boolean(symbolContext?.truncated),
+      truncated: evidence.truncated || changes.truncated || allDiagnostics.length > diagnostics.length || states.size > candidates.length || Boolean(symbolContext?.truncated),
       warnings: [...new Set(warnings)].sort()
     };
   }
 
-  private async currentChanges(): Promise<{ paths: string[]; lines: Map<string, Set<number>> }> {
+  private async currentChanges(maxDiffBytes: number): Promise<{
+    paths: string[];
+    lines: Map<string, Set<number>>;
+    truncated: boolean;
+    warnings: string[];
+  }> {
     try {
       const git = new GitService(this.root);
-      const [status, unstaged, staged] = await Promise.all([git.status(), git.diff({}), git.diff({ staged: true })]);
+      const [status, unstaged, staged] = await Promise.all([
+        git.status(),
+        git.diff({}, maxDiffBytes),
+        git.diff({ staged: true }, maxDiffBytes)
+      ]);
       const lines = new Map<string, Set<number>>();
       for (const file of [...staged.files, ...unstaged.files]) {
         const bucket = lines.get(file.path) ?? new Set<number>();
         for (const hunk of file.hunks) for (const line of addedLines(hunk)) bucket.add(line);
         lines.set(file.path, bucket);
       }
-      return { paths: status.files.map((file) => file.path).sort(), lines };
+      return {
+        paths: status.files.map((file) => file.path).sort(),
+        lines,
+        truncated: [unstaged, staged].some((diff) => diff.truncation_reason?.includes("max_bytes")),
+        warnings: [...unstaged.warnings, ...staged.warnings]
+      };
     } catch {
-      return { paths: [], lines: new Map() };
+      return {
+        paths: [],
+        lines: new Map(),
+        truncated: true,
+        warnings: ["FAILURE_GIT_DIFF_UNAVAILABLE"]
+      };
     }
   }
 
