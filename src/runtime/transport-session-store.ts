@@ -12,7 +12,7 @@ export type TransportSessionLifecycleEvent<T> = Readonly<{
   type: "registered" | "removed" | "expired" | "closed" | "close_failed";
   sessionId: string;
   transport: T;
-  cause: "reservation_commit" | "transport_close_callback" | "post_dispatch_close" | "idle_expiration" | "shutdown";
+  cause: "reservation_commit" | "transport_close_callback" | "request_failure_close" | "post_dispatch_close" | "idle_expiration" | "shutdown";
 }>;
 
 type SessionEntry<T> = {
@@ -99,16 +99,19 @@ export class TransportSessionStore<T extends ClosableTransport> {
     return { expired: expired.length, close_failures: closeFailures };
   }
 
-  async close(sessionId: string): Promise<boolean> {
+  async close(
+    sessionId: string,
+    cause: "request_failure_close" | "post_dispatch_close" = "post_dispatch_close"
+  ): Promise<boolean> {
     const entry = this.sessions.get(sessionId);
     if (!entry) return false;
     this.sessions.delete(sessionId);
-    this.observe({ type: "removed", sessionId, transport: entry.transport, cause: "post_dispatch_close" });
+    this.observe({ type: "removed", sessionId, transport: entry.transport, cause });
     try {
       await entry.transport.close();
-      this.observe({ type: "closed", sessionId, transport: entry.transport, cause: "post_dispatch_close" });
+      this.observe({ type: "closed", sessionId, transport: entry.transport, cause });
     } catch (error) {
-      this.observe({ type: "close_failed", sessionId, transport: entry.transport, cause: "post_dispatch_close" });
+      this.observe({ type: "close_failed", sessionId, transport: entry.transport, cause });
       throw error;
     }
     return true;

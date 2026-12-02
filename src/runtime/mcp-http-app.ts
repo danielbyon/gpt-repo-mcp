@@ -19,6 +19,7 @@ import {
 } from "./transport-session-store.js";
 import {
   createSessionDiagnostics,
+  type SessionDiagnosticLifecycleCause,
   type SessionDiagnosticTransport,
   type SessionDiagnostics
 } from "./mcp-session-diagnostics.js";
@@ -47,6 +48,37 @@ export type McpHttpApp = Readonly<{
   reloadConfiguration: () => Promise<ConfigurationRevisionState>;
 }>;
 
+export class DiagnosticStreamableHTTPServerTransport extends StreamableHTTPServerTransport {
+  constructor(
+    options: ConstructorParameters<typeof StreamableHTTPServerTransport>[0],
+    private readonly diagnosticTransport: SessionDiagnosticTransport,
+    private readonly sessionDiagnostics: SessionDiagnostics
+  ) {
+    super(options);
+  }
+
+  override async send(
+    message: Parameters<StreamableHTTPServerTransport["send"]>[0],
+    sendOptions?: Parameters<StreamableHTTPServerTransport["send"]>[1]
+  ): Promise<void> {
+    const context = getRequestTelemetry();
+    let preparedMessage = message;
+    try {
+      preparedMessage = this.diagnosticTransport.prepareResponse(message, context) as typeof message;
+    } catch {
+      this.sessionDiagnostics.reportFailure();
+    }
+
+    const result = await super.send(preparedMessage, sendOptions);
+    try {
+      this.diagnosticTransport.responseSent(message, context);
+    } catch {
+      this.sessionDiagnostics.reportFailure();
+    }
+    return result;
+  }
+}
+
 /** Builds the HTTP routes that serve MCP sessions from the active revision store. */
 export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
   const app = express();
@@ -63,13 +95,14 @@ export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
 
   const sessionDiagnostics = createSessionDiagnostics();
   const transportDiagnostics = new WeakMap<StreamableHTTPServerTransport, SessionDiagnosticTransport>();
+  const pendingTransportCloseCauses = new WeakMap<StreamableHTTPServerTransport, SessionDiagnosticLifecycleCause>();
   const transports = new TransportSessionStore<StreamableHTTPServerTransport>({
     maxSessions: options.maxSessions,
     idleTtlMs: options.sessionIdleTtlMs,
     ...(sessionDiagnostics ? {
       onLifecycle: (event: TransportSessionLifecycleEvent<StreamableHTTPServerTransport>) => {
         try {
-          recordSessionStoreLifecycle(transportDiagnostics, event);
+          recordSessionStoreLifecycle(transportDiagnostics, pendingTransportCloseCauses, event);
         } catch {
           sessionDiagnostics.reportFailure();
         }
@@ -147,7 +180,8 @@ export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
             });
             return;
           }
-          transport = new StreamableHTTPServerTransport({
+          const diagnosticTransport = createDiagnosticTransport(sessionDiagnostics);
+          const transportOptions: ConstructorParameters<typeof StreamableHTTPServerTransport>[0] = {
             sessionIdGenerator: () => randomUUID(),
             onsessioninitialized: (newSessionId) => {
               if (transport && reservation) {
@@ -167,35 +201,22 @@ export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
                 }
               }
             } : {})
-          });
-          const diagnosticTransport = createDiagnosticTransport(sessionDiagnostics);
+          };
+          transport = diagnosticTransport && sessionDiagnostics
+            ? new DiagnosticStreamableHTTPServerTransport(transportOptions, diagnosticTransport, sessionDiagnostics)
+            : new StreamableHTTPServerTransport(transportOptions);
           if (diagnosticTransport) {
             transportDiagnostics.set(transport, diagnosticTransport);
-            const originalSend = transport.send.bind(transport);
-            transport.send = async (message, sendOptions) => {
-              let preparedMessage = message;
-              try {
-                preparedMessage = diagnosticTransport.prepareResponse(message) as typeof message;
-              } catch {
-                sessionDiagnostics?.reportFailure();
-              }
-              const result = await originalSend(preparedMessage, sendOptions);
-              try {
-                diagnosticTransport.responseSent(message);
-              } catch {
-                sessionDiagnostics?.reportFailure();
-              }
-              return result;
-            };
           }
           errorCategory = "server_initialization";
           transport.onclose = () => {
             try {
+              const closeCause = pendingTransportCloseCauses.get(transport!) ?? "transport_close_callback";
               diagnosticTransport?.recordLifecycle(
                 "transport_closed",
                 getRequestTelemetry()?.request_id,
                 undefined,
-                "transport_close_callback"
+                closeCause
               );
             } catch {
               sessionDiagnostics?.reportFailure();
@@ -221,7 +242,7 @@ export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
           try {
             transportDiagnostics.get(transport!)?.admitRequest(
               req.body,
-              requestContext.request_id,
+              requestContext,
               revision.generation
             );
           } catch {
@@ -231,7 +252,7 @@ export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
         });
       } catch {
         reservation?.release();
-        if (transport?.sessionId) await transports.close(transport.sessionId).catch(() => undefined);
+        if (transport?.sessionId) await transports.close(transport.sessionId, "request_failure_close").catch(() => undefined);
         auditMcpRequestError(requestContext, startedAt, errorCategory, 500);
         if (!res.headersSent) {
           res.status(500).json({
@@ -330,6 +351,7 @@ function createDiagnosticTransport(
 
 function recordSessionStoreLifecycle(
   transportDiagnostics: WeakMap<StreamableHTTPServerTransport, SessionDiagnosticTransport>,
+  pendingTransportCloseCauses: WeakMap<StreamableHTTPServerTransport, SessionDiagnosticLifecycleCause>,
   event: TransportSessionLifecycleEvent<StreamableHTTPServerTransport>
 ): void {
   const transportDiagnosticsForSession = transportDiagnostics.get(event.transport);
@@ -340,24 +362,30 @@ function recordSessionStoreLifecycle(
     case "registered":
       transportDiagnosticsForSession.recordLifecycle("transport_registered", requestId);
       return;
-    case "removed":
-      transportDiagnosticsForSession.recordLifecycle("session_removed", requestId, undefined, event.cause === "transport_close_callback"
-        ? "transport_close_callback"
-        : event.cause === "shutdown" ? "shutdown" : "post_dispatch_close");
+    case "removed": {
+      const cause = diagnosticCloseCause(event.cause);
+      if (event.cause !== "transport_close_callback") pendingTransportCloseCauses.set(event.transport, cause);
+      transportDiagnosticsForSession.recordLifecycle("session_removed", requestId, undefined, cause);
       return;
+    }
     case "expired":
+      pendingTransportCloseCauses.set(event.transport, "idle_expiration");
       transportDiagnosticsForSession.recordLifecycle("session_expired", requestId, undefined, "idle_expiration");
       return;
     case "closed":
-      transportDiagnosticsForSession.recordLifecycle("transport_closed", requestId, undefined, event.cause === "shutdown"
-        ? "shutdown"
-        : event.cause === "idle_expiration" ? "idle_expiration" : "post_dispatch_close");
+      transportDiagnosticsForSession.recordLifecycle("transport_closed", requestId, undefined, diagnosticCloseCause(event.cause));
       return;
     case "close_failed":
-      transportDiagnosticsForSession.recordLifecycle("transport_close_failed", requestId, undefined, event.cause === "shutdown"
-        ? "shutdown"
-        : event.cause === "idle_expiration" ? "idle_expiration" : "post_dispatch_close");
+      transportDiagnosticsForSession.recordLifecycle("transport_close_failed", requestId, undefined, diagnosticCloseCause(event.cause));
   }
+}
+
+function diagnosticCloseCause(
+  cause: TransportSessionLifecycleEvent<StreamableHTTPServerTransport>["cause"]
+): SessionDiagnosticLifecycleCause {
+  if (cause === "transport_close_callback" || cause === "request_failure_close" ||
+    cause === "idle_expiration" || cause === "shutdown") return cause;
+  return "post_dispatch_close";
 }
 
 function logRequestStart(context: RequestTelemetryContext): void {

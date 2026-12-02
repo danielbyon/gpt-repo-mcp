@@ -98,14 +98,14 @@ describe("TransportSessionStore", () => {
     (await store.reserve())?.commit("safe-session-b", failing);
 
     await expect(store.close("safe-session-a")).resolves.toBe(true);
-    await expect(store.close("safe-session-b")).rejects.toThrow("close failed");
+    await expect(store.close("safe-session-b", "request_failure_close")).rejects.toThrow("close failed");
     expect(events).toEqual([
       "registered:reservation_commit",
       "registered:reservation_commit",
       "removed:post_dispatch_close",
       "closed:post_dispatch_close",
-      "removed:post_dispatch_close",
-      "close_failed:post_dispatch_close"
+      "removed:request_failure_close",
+      "close_failed:request_failure_close"
     ]);
     expect(store.size).toBe(0);
   });
