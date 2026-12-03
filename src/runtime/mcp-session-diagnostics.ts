@@ -10,6 +10,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 export type SessionDiagnosticLifecycleEvent =
   | "process_started"
   | "session_admitted"
+  | "registered_transport_selected"
   | "transport_registered"
   | "protocol_initialized"
   | "initialization_rejected"
@@ -42,8 +43,12 @@ export type SessionDiagnosticsOptions = Readonly<{
 
 export type SessionDiagnosticTransport = Readonly<{
   label: string;
-  /** Tracks every JSON-RPC request ID before the SDK handles the HTTP body. */
+  /** Reserves a whole batch before SDK routing can replace an active request's stream. */
   admitRequest(body: unknown, context: RequestTelemetryContext, generation: number): void;
+  /** Applies cancellation notifications only when the SDK dispatches this POST. */
+  observeDispatchedNotifications(body: unknown): void;
+  /** Releases the rejected HTTP request's own reservation after confirmed pre-dispatch rejection. */
+  discardUndispatchedRequest(context: RequestTelemetryContext): void;
   /** Adds a receipt only when the request still has an unambiguous transport mapping. */
   prepareResponse(message: unknown, context?: RequestTelemetryContext): unknown;
   /** Retires a batch after the SDK send path has completed all of its responses. */
@@ -65,10 +70,13 @@ export type SessionDiagnostics = Readonly<{
 
 type RpcId = string | number;
 
+type CorrelationReason = "duplicate_request_id" | "unrepresentable_tool_result" | "duplicate_response" |
+  "request_context_mismatch" | "cancelled_after_receipt";
+
 type DiagnosticRecord = Readonly<{
   schema_version: 1;
   sequence: number;
-  event: SessionDiagnosticLifecycleEvent | "tool_receipt_prepared" | "tool_receipt" | "correlation_ambiguous" | "collection_stopped";
+  event: SessionDiagnosticLifecycleEvent | "tool_receipt_prepared" | "tool_receipt" | "cancellation_observed" | "correlation_ambiguous" | "collection_stopped";
   process_label: string;
   session_label?: string;
   request_id?: string;
@@ -76,14 +84,14 @@ type DiagnosticRecord = Readonly<{
   generation?: number;
   call_index?: number;
   affected_scope?: "session";
-  reason?: CollectionStopReason | "duplicate_request_id" | "unrepresentable_tool_result" | "duplicate_response" | "request_context_mismatch";
+  reason?: CollectionStopReason | CorrelationReason;
   cause?: SessionDiagnosticLifecycleCause;
   elapsed_ms: number;
   record_count?: number;
 }>;
 
 export type DiagnosticEvidenceValidation = Readonly<
-  | { valid: true; record_count: number }
+  | { valid: true; record_count: number; invalidated_session_labels: readonly string[] }
   | { valid: false; reason: string }
 >;
 
@@ -98,6 +106,7 @@ type RequestEntry = {
   readonly reuseRequestIdForReceipt: boolean;
   receiptId?: string;
   receiptCommitted?: boolean;
+  cancelled?: boolean;
 };
 
 type RequestBatch = {
@@ -129,6 +138,7 @@ export function createSessionDiagnostics(
   }
 }
 
+/** Checks capture integrity and reports every session whose receipts must be excluded. */
 export function validateDiagnosticEvidence(raw: string): DiagnosticEvidenceValidation {
   if (!raw.endsWith("\n")) return { valid: false, reason: "unterminated_record" };
   const lines = raw.slice(0, -1).split("\n");
@@ -155,14 +165,15 @@ export function validateDiagnosticEvidence(raw: string): DiagnosticEvidenceValid
     "elapsed_ms", "record_count"
   ]);
   const knownEvents = new Set([
-    "process_started", "session_admitted", "transport_registered", "protocol_initialized",
+    "process_started", "session_admitted", "registered_transport_selected", "transport_registered", "protocol_initialized",
     "initialization_rejected", "delete_validated", "session_removed",
     "session_expired", "transport_closed", "transport_close_failed", "tool_receipt_prepared", "tool_receipt",
-    "correlation_ambiguous", "collection_stopped"
+    "cancellation_observed", "correlation_ambiguous", "collection_stopped"
   ]);
   let processLabel: string | undefined;
   let lastElapsed = -1;
   const receiptIds = new Set<string>();
+  const invalidatedSessionLabels = new Set<string>();
   const preparedReceipts = new Map<string, string>();
   let terminalCount = 0;
   for (const [index, record] of records.entries()) {
@@ -216,10 +227,12 @@ export function validateDiagnosticEvidence(raw: string): DiagnosticEvidenceValid
         receiptIds.add(record.receipt_id);
       }
     }
-    if (record.event === "correlation_ambiguous" &&
-      (record.affected_scope !== "session" || !isUuid(record.session_label) ||
-        !isUuid(record.request_id) || !isCorrelationReason(record.reason))) {
-      return { valid: false, reason: "invalid_invalidation" };
+    if (record.event === "correlation_ambiguous") {
+      if (record.affected_scope !== "session" || !isUuid(record.session_label) ||
+        !isUuid(record.request_id) || !isCorrelationReason(record.reason)) {
+        return { valid: false, reason: "invalid_invalidation" };
+      }
+      invalidatedSessionLabels.add(record.session_label);
     }
     if (record.event !== "process_started" && record.event !== "collection_stopped" && record.event !== "tool_receipt" &&
       record.event !== "correlation_ambiguous" && !isUuid(record.session_label)) {
@@ -229,7 +242,7 @@ export function validateDiagnosticEvidence(raw: string): DiagnosticEvidenceValid
 
   if (terminalCount !== 1) return { valid: false, reason: "missing_or_duplicate_terminal" };
   if (preparedReceipts.size > 0) return { valid: false, reason: "receipt_not_sent" };
-  return { valid: true, record_count: records.length };
+  return { valid: true, record_count: records.length, invalidated_session_labels: [...invalidatedSessionLabels] };
 }
 
 class SessionDiagnosticsRecorder implements SessionDiagnostics {
@@ -265,9 +278,9 @@ class SessionDiagnosticsRecorder implements SessionDiagnostics {
     this.stop("internal_failure");
   }
 
-  isCollecting(): boolean {
+  isCollecting(deadlineReason: "deadline" | "internal_failure" = "deadline"): boolean {
     if (this.collecting && this.now() >= this.deadline) {
-      this.stop("deadline");
+      this.stop(deadlineReason);
     }
     return this.collecting;
   }
@@ -295,7 +308,8 @@ class SessionDiagnosticsRecorder implements SessionDiagnostics {
   }
 
   record(event: DiagnosticRecord["event"], values: Omit<DiagnosticRecord, "schema_version" | "sequence" | "event" | "process_label" | "elapsed_ms"> = {}): boolean {
-    if (!this.isCollecting()) return false;
+    // A deadline that prevents a known invalidation from being recorded leaves an incomplete capture.
+    if (!this.isCollecting(event === "correlation_ambiguous" ? "internal_failure" : "deadline")) return false;
     if (this.recordCount >= MAX_RECORDS - 1) {
       this.stop("record_limit");
       return false;
@@ -377,8 +391,33 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
       return;
     }
 
-    const requests = getAdmittedRequests(body);
-    if (requests.length === 0) return;
+    const messages = Array.isArray(body) ? body : [body];
+    const requests = getAdmittedRequests(messages);
+    if (requests.length > 0) this.indexRequests(requests, context, generation);
+  }
+
+  observeDispatchedNotifications(body: unknown): void {
+    if (!this.recorder.isCollecting() || this.ambiguous) return;
+    const messages = Array.isArray(body) ? body : [body];
+    for (const message of messages) {
+      if (isObject(message) && message.method === "notifications/cancelled" && message.jsonrpc === "2.0" &&
+        !Object.hasOwn(message, "id") && isObject(message.params) && isRpcId(message.params.requestId)) {
+        this.observeCancellation(message.params.requestId);
+      }
+    }
+  }
+
+  discardUndispatchedRequest(context: RequestTelemetryContext): void {
+    for (const entry of this.entries.values()) {
+      if (entry.context === context) {
+        this.releaseBatch(entry.batch);
+        return;
+      }
+    }
+  }
+
+  private indexRequests(requests: readonly AdmittedRequest[], context: RequestTelemetryContext, generation: number): void {
+    const requestId = context.request_id;
 
     const seen = new Set<string>();
     const collision = requests.some(({ id }) => {
@@ -422,6 +461,22 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
     }
   }
 
+  private observeCancellation(id: RpcId): void {
+    const entry = this.entries.get(rpcIdKey(id));
+    if (!entry || entry.cancelled || this.ambiguous) return;
+    entry.cancelled = true;
+    if (entry.receiptId) {
+      this.invalidate(entry.requestId, "cancelled_after_receipt");
+      return;
+    }
+    this.recorder.record("cancellation_observed", {
+      session_label: this.label,
+      request_id: entry.requestId,
+      generation: entry.generation,
+      call_index: entry.callIndex
+    });
+  }
+
   prepareResponse(message: unknown, context?: RequestTelemetryContext): unknown {
     if (!this.recorder.isCollecting() || this.ambiguous) return message;
     try {
@@ -433,7 +488,7 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
         this.invalidate(entry.requestId, "request_context_mismatch");
         return message;
       }
-      if (entry.method !== "tools/call" || !response.hasResult || !response.result) return message;
+      if (entry.cancelled || entry.method !== "tools/call" || !response.hasResult || !response.result) return message;
 
       if (entry.receiptId) {
         this.invalidate(entry.requestId, "duplicate_response");
@@ -476,8 +531,6 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
       this.clearEntries();
       return;
     }
-    if (this.ambiguous) return;
-
     const response = getResponse(message);
     if (!response) return;
     const key = rpcIdKey(response.id);
@@ -519,9 +572,12 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
 
     entry.batch.completedKeys.add(key);
     if (entry.batch.completedKeys.size !== entry.batch.entries.length) return;
+    this.releaseBatch(entry.batch);
+  }
 
+  private releaseBatch(batch: RequestBatch): void {
     let released = 0;
-    for (const completed of entry.batch.entries) {
+    for (const completed of batch.entries) {
       if (this.entries.get(completed.key) === completed) {
         this.entries.delete(completed.key);
         released += 1;
@@ -552,17 +608,18 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
     }
   }
 
-  private invalidate(requestId: string, reason: "duplicate_request_id" | "unrepresentable_tool_result" | "duplicate_response" | "request_context_mismatch"): void {
+  private invalidate(requestId: string, reason: CorrelationReason): void {
     if (this.ambiguous) return;
     this.ambiguous = true;
-    const recorded = this.recorder.record("correlation_ambiguous", {
+    this.recorder.record("correlation_ambiguous", {
       session_label: this.label,
       request_id: requestId,
       affected_scope: "session",
       reason
     });
-    this.clearEntries();
-    if (!recorded) return;
+    // A late cancellation can race with an SDK send already carrying a receipt.
+    // Keep its original mapping until send completion so the capture can account for it.
+    if (reason !== "cancelled_after_receipt") this.clearEntries();
   }
 
   private clearEntries(): void {
@@ -577,8 +634,7 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
   }
 }
 
-function getAdmittedRequests(body: unknown): AdmittedRequest[] {
-  const messages = Array.isArray(body) ? body : [body];
+function getAdmittedRequests(messages: readonly unknown[]): AdmittedRequest[] {
   const requests: AdmittedRequest[] = [];
   for (const value of messages) {
     if (!isObject(value) || value.jsonrpc !== "2.0" || typeof value.method !== "string") continue;
@@ -621,6 +677,13 @@ function hasExpectedEventFields(record: Record<string, unknown>): boolean {
     case "protocol_initialized":
     case "initialization_rejected":
       required = ["session_label", "request_id", "generation"];
+      break;
+    case "registered_transport_selected":
+      required = ["session_label", "request_id"];
+      break;
+    case "cancellation_observed":
+      required = ["session_label", "request_id", "generation"];
+      optional = ["call_index"];
       break;
     case "transport_registered":
     case "delete_validated":
@@ -698,7 +761,7 @@ function isCompleteCollectionStopReason(value: unknown): boolean {
 
 function isCorrelationReason(value: unknown): boolean {
   return value === "duplicate_request_id" || value === "unrepresentable_tool_result" ||
-    value === "duplicate_response" || value === "request_context_mismatch";
+    value === "duplicate_response" || value === "request_context_mismatch" || value === "cancelled_after_receipt";
 }
 
 function isLifecycleCause(value: unknown): value is SessionDiagnosticLifecycleCause {

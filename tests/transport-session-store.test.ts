@@ -97,11 +97,17 @@ describe("TransportSessionStore", () => {
     (await store.reserve())?.commit("safe-session-a", good);
     (await store.reserve())?.commit("safe-session-b", failing);
 
+    expect(store.get("safe-session-a")).toBe(good);
+    expect(store.get("missing")).toBeUndefined();
+    expect(store.get("safe-session-a")).toBe(good);
     await expect(store.close("safe-session-a")).resolves.toBe(true);
+    expect(store.get("safe-session-a")).toBeUndefined();
     await expect(store.close("safe-session-b", "request_failure_close")).rejects.toThrow("close failed");
     expect(events).toEqual([
       "registered:reservation_commit",
       "registered:reservation_commit",
+      "selected:registered_lookup",
+      "selected:registered_lookup",
       "removed:post_dispatch_close",
       "closed:post_dispatch_close",
       "removed:request_failure_close",
@@ -149,6 +155,7 @@ describe("TransportSessionStore", () => {
     const reservation = await store.reserve();
 
     expect(() => reservation?.commit("session", transport)).not.toThrow();
+    expect(store.get("session")).toBe(transport);
     await expect(store.close("session")).resolves.toBe(true);
     expect(store.size).toBe(0);
     expect(transport.closeCalls).toBe(1);

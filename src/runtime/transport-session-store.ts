@@ -9,10 +9,10 @@ export type SessionReservation<T extends ClosableTransport> = {
 
 /** Reports store lifecycle boundaries; observers cannot change the store outcome. */
 export type TransportSessionLifecycleEvent<T> = Readonly<{
-  type: "registered" | "removed" | "expired" | "closed" | "close_failed";
+  type: "registered" | "selected" | "removed" | "expired" | "closed" | "close_failed";
   sessionId: string;
   transport: T;
-  cause: "reservation_commit" | "transport_close_callback" | "request_failure_close" | "post_dispatch_close" | "idle_expiration" | "shutdown";
+  cause: "reservation_commit" | "registered_lookup" | "transport_close_callback" | "request_failure_close" | "post_dispatch_close" | "idle_expiration" | "shutdown";
 }>;
 
 type SessionEntry<T> = {
@@ -73,6 +73,9 @@ export class TransportSessionStore<T extends ClosableTransport> {
     const entry = this.sessions.get(sessionId);
     if (!entry) return undefined;
     entry.lastAccessedAt = this.now();
+    if (this.onLifecycle) {
+      this.observe({ type: "selected", sessionId, transport: entry.transport, cause: "registered_lookup" });
+    }
     return entry.transport;
   }
 

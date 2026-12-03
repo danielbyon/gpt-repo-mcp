@@ -239,6 +239,7 @@ describe("MCP session diagnostics", () => {
     const session = diagnostics.createTransport();
 
     session.admitRequest(toolCall("pending"), randomUUID(), 1);
+    session.admitRequest({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "pending" } }, randomUUID(), 1);
     session.admitRequest(toolCall("pending"), randomUUID(), 1);
 
     expect(records().some(({ event, session_label }) =>
@@ -261,6 +262,75 @@ describe("MCP session diagnostics", () => {
     const receipts = records().filter(({ event }) => event === "tool_receipt");
     expect(new Set(receipts.map(({ session_label }) => session_label)).size).toBe(2);
     expect(new Set(receipts.map(({ process_label }) => process_label)).size).toBe(1);
+  });
+
+  test("matches cancellations within a batch by typed ID and leaves other receipts eligible", () => {
+    const { diagnostics, records } = createHarness();
+    const session = diagnostics.createTransport();
+    const requestId = randomUUID();
+    const cancel = { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 0 } };
+    session.admitRequest([cancel, toolCall(0), toolCall("0")], requestId, 8);
+    session.admitRequest(cancel, randomUUID(), 9);
+    session.admitRequest({ ...cancel, params: { requestId: "unknown" } }, randomUUID(), 9);
+
+    const cancelled = session.prepareResponse(toolResult(0));
+    const other = session.prepareResponse(toolResult("0"));
+    expect(receiptFromJsonRpcResult(resultOf(cancelled))).toBeUndefined();
+    expect(receiptFromJsonRpcResult(resultOf(other))).toBeDefined();
+    session.responseSent(cancelled);
+    session.responseSent(other);
+    session.admitRequest(toolCall(0), randomUUID(), 9);
+    const reused = session.prepareResponse(toolResult(0));
+    expect(receiptFromJsonRpcResult(resultOf(reused))).toBeDefined();
+    session.responseSent(reused);
+    diagnostics.dispose();
+
+    const observed = records().filter(({ event }) => event === "cancellation_observed");
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({ session_label: session.label, request_id: requestId, generation: 8, call_index: 1 });
+    expect(validateDiagnosticEvidence(`${records().map((record) => JSON.stringify(record)).join("\n")}\n`))
+      .toMatchObject({ valid: true, invalidated_session_labels: [] });
+  });
+
+  test.each(["pending", "sent"])("excludes earlier receipts when cancellation arrives with a %s batch response", (sendState) => {
+    const { diagnostics, records } = createHarness();
+    const session = diagnostics.createTransport();
+    const control = diagnostics.createTransport();
+    const sentReceipts: string[] = [];
+    for (const target of [session, control]) {
+      target.admitRequest(toolCall("earlier"), randomUUID(), 1);
+      const message = target.prepareResponse(toolResult("earlier"));
+      sentReceipts.push(receiptFromJsonRpcResult(resultOf(message))!);
+      target.responseSent(message);
+    }
+
+    session.admitRequest([toolCall("in-flight"), rpcRequest("batch-peer", "ping")], randomUUID(), 2);
+    const prepared = session.prepareResponse(toolResult("in-flight"));
+    sentReceipts.push(receiptFromJsonRpcResult(resultOf(prepared))!);
+    if (sendState === "sent") session.responseSent(prepared);
+    session.admitRequest({
+      jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "in-flight" }
+    }, randomUUID(), 3);
+    if (sendState === "pending") session.responseSent(prepared);
+    session.responseSent(rpcResult("batch-peer"));
+    session.admitRequest(toolCall("later"), randomUUID(), 3);
+    expect(receiptFromJsonRpcResult(resultOf(session.prepareResponse(toolResult("later"))))).toBeUndefined();
+    diagnostics.dispose();
+
+    const rows = records();
+    const sent = rows.filter(({ event }) => event === "tool_receipt");
+    expect(sent.map((row) => row.receipt_id)).toEqual(sentReceipts);
+    const invalidationIndex = rows.findIndex(({ event }) => event === "correlation_ambiguous");
+    expect(rows.slice(0, invalidationIndex).filter(({ event }) => event === "tool_receipt"))
+      .toHaveLength(sendState === "sent" ? 3 : 2);
+    expect(rows).toContainEqual(expect.objectContaining({
+      event: "correlation_ambiguous", session_label: session.label, reason: "cancelled_after_receipt", affected_scope: "session"
+    }));
+    const check = validateDiagnosticEvidence(`${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+    expect(check).toEqual({ valid: true, record_count: rows.length, invalidated_session_labels: [session.label] });
+    if (!check.valid) throw new Error(check.reason);
+    const eligible = sent.filter((row) => !check.invalidated_session_labels.includes(String(row.session_label)));
+    expect(eligible.map((row) => row.receipt_id)).toEqual([sentReceipts[1]]);
   });
 
   test("stops at the monotonic deadline and records one terminal marker", () => {
@@ -311,7 +381,8 @@ describe("MCP session diagnostics", () => {
     expect(complete.at(-1)).toMatchObject({ event: "collection_stopped" });
     expect(validateDiagnosticEvidence(`${complete.map((record) => JSON.stringify(record)).join("\n")}\n`)).toMatchObject({
       valid: true,
-      record_count: complete.length
+      record_count: complete.length,
+      invalidated_session_labels: [session.label]
     });
 
     const withoutInvalidation = complete.filter(({ event }) => event !== "correlation_ambiguous");
@@ -319,6 +390,26 @@ describe("MCP session diagnostics", () => {
     expect(withoutInvalidation.some(({ event }) => event === "tool_receipt")).toBe(true);
     expect(withoutInvalidation.at(-1)).toMatchObject({ event: "collection_stopped" });
     expect(validateDiagnosticEvidence(incomplete)).toEqual({ valid: false, reason: "invalid_record" });
+  });
+
+  test("rejects evidence when the deadline prevents recording a detected collision", () => {
+    const now = vi.fn(() => 0);
+    const lines: string[] = [];
+    const diagnostics = createSessionDiagnostics({ enabled: true, now, write: (line) => lines.push(line) })!;
+    const session = diagnostics.createTransport();
+    const context = { request_id: randomUUID() };
+    session.admitRequest([toolCall(1), rpcRequest(2, "ping")], context, 1);
+    const earlier = session.prepareResponse(toolResult(1), context);
+    session.responseSent(earlier, context);
+
+    const deadline = 30 * 60 * 1000;
+    now.mockImplementationOnce(() => deadline - 1).mockReturnValue(deadline);
+    session.admitRequest(toolCall(1), { request_id: randomUUID() }, 1);
+    diagnostics.dispose();
+    const rows = parseRecords(lines);
+    expect(rows.some(({ event }) => event === "tool_receipt")).toBe(true);
+    expect(rows.at(-1)).toMatchObject({ event: "collection_stopped", record_count: rows.length });
+    expect(validateDiagnosticEvidence(lines.join("\n") + "\n")).toEqual({ valid: false, reason: "collection_incomplete" });
   });
 
   test("rejects evidence when a sink failure loses a correlation invalidation", () => {
@@ -356,6 +447,26 @@ describe("MCP session diagnostics", () => {
       reason: "collection_incomplete"
     });
     diagnostics.dispose();
+  });
+
+  test("rejects a visible receipt when the sink silently drops its preparation", () => {
+    const lines: string[] = [];
+    const diagnostics = createSessionDiagnostics({
+      enabled: true,
+      write(line) {
+        if (JSON.parse(line).event !== "tool_receipt_prepared") lines.push(line);
+      }
+    })!;
+    const session = diagnostics.createTransport();
+    const context = { request_id: randomUUID() };
+    session.admitRequest(toolCall(1), context, 0);
+    const response = session.prepareResponse(toolResult(1), context);
+    session.responseSent(response, context);
+    diagnostics.dispose();
+
+    expect(receiptFromJsonRpcResult(resultOf(response))).toBe(context.request_id);
+    expect(parseRecords(lines).map(({ event }) => event)).toEqual(["process_started", "tool_receipt", "collection_stopped"]);
+    expect(validateDiagnosticEvidence(lines.join("\n") + "\n")).toEqual({ valid: false, reason: "invalid_record" });
   });
 
   test("rejects duplicated, truncated, or unterminated evidence records", () => {
@@ -597,6 +708,9 @@ describe("MCP session diagnostics", () => {
       releaseZero.resolve();
       const zeroResponse = await zeroPending;
       expect(resultMessage(zeroResponse.body)?.result).toMatchObject({ structuredContent: { value: "zero" } });
+      expect(receiptFromJsonRpcResult(resultMessage(zeroResponse.body)?.result)).toBeUndefined();
+      const zeroReuse = await fixture.post(toolCall(0, "zero-reused"));
+      expect(receiptFromJsonRpcResult(resultMessage(zeroReuse.body)?.result)).toBeDefined();
 
       const nonzeroPending = fixture.post(toolCall(1, "cancel-me"), { signal: nonzeroAbort.signal }).catch(() => undefined);
       const nonzeroSignal = await nonzeroStarted.promise;
@@ -607,6 +721,7 @@ describe("MCP session diagnostics", () => {
       });
       expect(cancellation.status).toBe(202);
       expect(nonzeroSignal.aborted).toBe(true);
+      expect(fixture.records().filter(({ event }) => event === "cancellation_observed")).toHaveLength(2);
       nonzeroAbort.abort();
       await nonzeroPending;
 
@@ -1011,12 +1126,21 @@ describe("MCP session diagnostics", () => {
     expect(diagnosticRecords.filter(({ event }) => event === "delete_validated").length).toBe(2);
     expect(diagnosticRecords.some(({ event, reason }) => event === "collection_stopped" && reason === "disabled")).toBe(true);
     const ordinaryRecordCount = diagnosticRecords.filter(({ event }) => event !== "collection_stopped").length;
-    expect(ordinaryRecordCount).toBe(35);
+    const selections = diagnosticRecords.filter(({ event }) => event === "registered_transport_selected");
+    expect(selections).toHaveLength(17);
+    for (const receipt of diagnosticRecords.filter(({ event }) => event === "tool_receipt")) {
+      const admissions = selections.filter((row) =>
+        row.session_label === receipt.session_label && row.request_id === receipt.request_id);
+      expect(admissions).toHaveLength(1);
+      expect(admissions[0].sequence).toBeLessThan(Number(receipt.sequence));
+    }
+    expect(ordinaryRecordCount).toBe(52);
     expect(ordinaryRecordCount).toBeLessThanOrEqual(127);
     const diagnosticEvidence = `${diagnosticRecords.map((record) => JSON.stringify(record)).join("\n")}\n`;
     expect(validateDiagnosticEvidence(diagnosticEvidence)).toMatchObject({
       valid: true,
-      record_count: diagnosticRecords.length
+      record_count: 53,
+      invalidated_session_labels: []
     });
   });
 
@@ -1115,7 +1239,7 @@ describe("MCP session diagnostics", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation((...args) => {
       lines.push(args.map(String).join(" "));
     });
-    const admitted = deferred<number>();
+    const admitted = deferred<{ generation: number; requestId: string }>();
     const release = deferred<void>();
     let holdNextRead = true;
     const httpApp = createMcpHttpApp({
@@ -1130,7 +1254,7 @@ describe("MCP session diagnostics", () => {
         if (holdNextRead && body.method === "tools/call" &&
           body.params?.name === "repo_fetch_file" && body.params.arguments?.path === "marker.txt") {
           holdNextRead = false;
-          admitted.resolve(revision.generation);
+          admitted.resolve({ generation: revision.generation, requestId: getRequestTelemetry()!.request_id });
           await release.promise;
         }
       }
@@ -1145,7 +1269,11 @@ describe("MCP session diagnostics", () => {
       await client.connect(transport);
       const admittedGeneration = fixture.store.capture().generation;
       const pendingRead = callTool(client, "repo_fetch_file", { repo_id: "fixture", path: "marker.txt" });
-      await expect(admitted.promise).resolves.toBe(admittedGeneration);
+      const pendingAdmission = await admitted.promise;
+      expect(pendingAdmission.generation).toBe(admittedGeneration);
+      expect(parseRecords(lines)).toContainEqual(expect.objectContaining({
+        event: "registered_transport_selected", request_id: pendingAdmission.requestId
+      }));
 
       await fixture.writeCandidate(fixture.replacementRoot);
       await httpApp.reloadConfiguration();
@@ -1163,6 +1291,7 @@ describe("MCP session diagnostics", () => {
       const receiptRecords = parseRecords(lines).filter(({ event }) => event === "tool_receipt");
       const oldRecord = receiptRecords.find(({ receipt_id }) => receipt_id === oldReceipt);
       const newRecord = receiptRecords.find(({ receipt_id }) => receipt_id === newReceipt);
+      expect(oldRecord?.request_id).toBe(pendingAdmission.requestId);
       expect(oldRecord?.generation).toBe(admittedGeneration);
       expect(newRecord?.generation).toBe(replacementGeneration);
       expect(oldRecord?.session_label).toBe(newRecord?.session_label);
@@ -1177,8 +1306,82 @@ describe("MCP session diagnostics", () => {
     }
   });
 
-  test("preserves rejected DELETE behavior with diagnostics enabled and disabled", async () => {
-    const runRejectedDelete = async (enabled: boolean) => {
+  test("reserves overlapping IDs before the SDK dispatches a registered POST", async () => {
+    const fixture = await createHttpFixture();
+    vi.stubEnv("GPT_REPO_MCP_SESSION_DIAGNOSTICS", "1");
+    const lines: string[] = [];
+    const logger = vi.spyOn(console, "error").mockImplementation((line) => { lines.push(String(line)); });
+    const app = createMcpHttpApp({ revisionStore: fixture.store, maxSessions: 4, sessionIdleTtlMs: 60_000 });
+    const server = createServer(app.app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`);
+    const client = new Client({ name: "overlap-test", version: "1" });
+    const transport = new StreamableHTTPClientTransport(url);
+    const firstSend = deferred<void>();
+    const finishFirst = deferred<void>();
+    const secondAtSdk = deferred<void>();
+    const dispatchSecond = deferred<void>();
+    const originalSend = DiagnosticStreamableHTTPServerTransport.prototype.send;
+    const originalPost = StreamableHTTPServerTransport.prototype.handleRequest;
+    let posts = 0;
+    const send = vi.spyOn(DiagnosticStreamableHTTPServerTransport.prototype, "send").mockImplementation(async function (this: DiagnosticStreamableHTTPServerTransport, message, options) {
+      if ("id" in message && message.id === "overlap" && posts === 1) {
+        firstSend.resolve();
+        await finishFirst.promise;
+      }
+      return originalSend.call(this, message, options);
+    });
+    const handle = vi.spyOn(StreamableHTTPServerTransport.prototype, "handleRequest").mockImplementation(async function (this: StreamableHTTPServerTransport, req, res, body) {
+      if (body && typeof body === "object" && "id" in body && body.id === "overlap" && ++posts === 2) {
+        secondAtSdk.resolve();
+        await dispatchSecond.promise;
+      }
+      return originalPost.call(this, req, res, body);
+    });
+    try {
+      await client.connect(transport);
+      const headers = { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-session-id": transport.sessionId! };
+      const call = () => fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...rpcRequest("overlap", "tools/call"), params: { name: "repo_list_roots", arguments: {} } })
+      }).then((response) => response.text());
+      const first = call();
+      await firstSend.promise;
+      const rejectedCancellation = await fetch(url, {
+        method: "POST", headers: { ...headers, "mcp-protocol-version": "unsupported" },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "overlap" } })
+      });
+      expect(rejectedCancellation.status).toBe(400);
+      await rejectedCancellation.text();
+      expect(parseRecords(lines).some(({ event }) => event === "cancellation_observed")).toBe(false);
+      const second = call();
+      await secondAtSdk.promise;
+      finishFirst.resolve();
+      const earlier = await first;
+      dispatchSecond.resolve();
+      const later = await second;
+      expect([earlier, later].every((result) => result.includes('"structuredContent"'))).toBe(true);
+      expect([earlier, later].some((result) => result.includes("MCP session diagnostic receipt: "))).toBe(false);
+      expect(parseRecords(lines)).toContainEqual(expect.objectContaining({
+        event: "correlation_ambiguous", reason: "duplicate_request_id"
+      }));
+    } finally {
+      finishFirst.resolve();
+      dispatchSecond.resolve();
+      send.mockRestore();
+      handle.mockRestore();
+      await transport.terminateSession().catch(() => undefined);
+      await client.close();
+      await app.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      logger.mockRestore();
+      await rm(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  test("records registered transport selection before SDK rejection on POST, GET and DELETE", async () => {
+    const runRejections = async (enabled: boolean) => {
       const fixture = await createHttpFixture();
       vi.stubEnv("GPT_REPO_MCP_SESSION_DIAGNOSTICS", enabled ? "1" : "0");
       vi.stubEnv("GPT_REPO_LOG_FORMAT", "json");
@@ -1195,30 +1398,45 @@ describe("MCP session diagnostics", () => {
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const address = server.address() as AddressInfo;
       const url = new URL(`http://127.0.0.1:${address.port}/mcp`);
-      const transport = new StreamableHTTPClientTransport(url);
-      const client = new Client({ name: "session-diagnostics-delete-test", version: "1" });
-
       try {
-        await client.connect(transport);
-        const sessionId = transport.sessionId;
-        expect(sessionId).toBeDefined();
-        const rejectedDelete = await fetch(url, {
-          method: "DELETE",
-          headers: {
-            "mcp-session-id": sessionId!,
-            "mcp-protocol-version": "unsupported"
-          }
+        const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+        const init = await fetch(url, {
+          method: "POST", headers,
+          body: JSON.stringify({ ...rpcRequest(1, "initialize"), params: {
+            protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "admission-test", version: "1" }
+          } })
         });
-        await rejectedDelete.body?.cancel();
+        await init.text();
+        expect(init.status).toBe(200);
+        const sessionId = init.headers.get("mcp-session-id")!;
+        expect(sessionId).toBeTruthy();
+        const statuses: number[] = [];
+        for (const method of ["POST", "GET", "DELETE"]) {
+          const rejection = await fetch(url, {
+            method, headers: { ...headers, "mcp-session-id": sessionId, "mcp-protocol-version": "unsupported" },
+            ...(method === "POST" ? { body: JSON.stringify(rpcRequest(2, "ping")) } : {})
+          });
+          statuses.push(rejection.status);
+          await rejection.text();
+          if (method === "POST") {
+            const retry = await fetch(url, {
+              method: "POST", headers: { ...headers, "mcp-session-id": sessionId },
+              body: JSON.stringify({ ...rpcRequest(2, "tools/call"), params: { name: "repo_list_roots", arguments: {} } })
+            });
+            expect(retry.status).toBe(200);
+            const result = await retry.text();
+            expect(result).toContain('"structuredContent"');
+            expect(result.includes("MCP session diagnostic receipt: ")).toBe(enabled);
+          }
+        }
         const probe = await fetch(url, {
           method: "POST",
-          headers: { "content-type": "application/json", "mcp-session-id": sessionId! },
+          headers: { ...headers, "mcp-session-id": sessionId },
           body: JSON.stringify({ jsonrpc: "2.0", method: "ping", id: "after-delete" })
         });
         await probe.body?.cancel();
-        return { deleteStatus: rejectedDelete.status, probeStatus: probe.status, sessionId, lines };
+        return { statuses, probeStatus: probe.status, sessionId, lines };
       } finally {
-        await client.close().catch(() => undefined);
         await httpApp.dispose();
         await new Promise<void>((resolve) => server.close(() => resolve()));
         errorSpy.mockRestore();
@@ -1226,15 +1444,25 @@ describe("MCP session diagnostics", () => {
       }
     };
 
-    const enabled = await runRejectedDelete(true);
+    const enabled = await runRejections(true);
     vi.unstubAllEnvs();
-    const disabled = await runRejectedDelete(false);
+    const disabled = await runRejections(false);
 
-    expect(enabled.deleteStatus).toBe(400);
+    expect(enabled.statuses).toEqual([400, 400, 400]);
     expect(enabled.probeStatus).toBe(400);
-    expect(disabled.deleteStatus).toBe(enabled.deleteStatus);
+    expect(disabled.statuses).toEqual(enabled.statuses);
     expect(disabled.probeStatus).toBe(enabled.probeStatus);
     const enabledRecords = parseRecords(enabled.lines);
+    const init = enabledRecords.filter(({ event }) => event === "session_admitted");
+    const selections = enabledRecords.filter(({ event }) => event === "registered_transport_selected");
+    expect(init).toHaveLength(1);
+    expect(selections).toHaveLength(4);
+    expect(new Set(selections.map((row) => row.session_label))).toEqual(new Set([init[0].session_label]));
+    expect(new Set([...init, ...selections].map((row) => row.request_id)).size).toBe(5);
+    expect(enabledRecords.filter(({ event }) => event === "tool_receipt")).toHaveLength(1);
+    expect(selections.every((row) => row.request_id && !("generation" in row))).toBe(true);
+    expect(validateDiagnosticEvidence(`${enabledRecords.map((row) => JSON.stringify(row)).join("\n")}\n`))
+      .toMatchObject({ valid: true, invalidated_session_labels: [] });
     expect(enabledRecords.some(({ event }) => event === "delete_validated")).toBe(false);
     expect(JSON.stringify(enabledRecords)).not.toContain(enabled.sessionId);
     expect(parseRecords(disabled.lines)).toEqual([]);
@@ -1395,6 +1623,7 @@ function createHarness() {
             }
           }
           transport.admitRequest(body, context, generation);
+          transport.observeDispatchedNotifications(body);
         },
         prepareResponse(message: unknown) {
           return transport.prepareResponse(message, contextFor(message));
@@ -1476,7 +1705,7 @@ async function createSdkDiagnosticFixture(options: SdkDiagnosticFixtureOptions =
   })!;
   const diagnosticTransport = diagnostics.createTransport();
   const mcpServer = new McpServer(
-    { name: "issue-81-sdk-fixture", version: "1" },
+    { name: "session-diagnostics-sdk-fixture", version: "1" },
     { capabilities: { tools: {} } }
   );
   mcpServer.registerTool(
@@ -1532,6 +1761,7 @@ async function createSdkDiagnosticFixture(options: SdkDiagnosticFixtureOptions =
       ...(method ? { mcp_method: method } : {})
     };
     diagnosticTransport.admitRequest(body, context, 7);
+    diagnosticTransport.observeDispatchedNotifications(body);
     const modeHeader = req.headers["x-test-context-mode"];
     const mode = Array.isArray(modeHeader) ? modeHeader[0] : modeHeader;
     try {
@@ -1590,7 +1820,7 @@ async function createSdkDiagnosticFixture(options: SdkDiagnosticFixtureOptions =
         params: {
           protocolVersion: "2025-11-25",
           capabilities: {},
-          clientInfo: { name: "issue-81-test-client", version: "1" }
+          clientInfo: { name: "session-diagnostics-sdk-client", version: "1" }
         }
       });
       await post({ jsonrpc: "2.0", method: "notifications/initialized" });

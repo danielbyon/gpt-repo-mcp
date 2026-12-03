@@ -48,6 +48,8 @@ export type McpHttpApp = Readonly<{
   reloadConfiguration: () => Promise<ConfigurationRevisionState>;
 }>;
 
+type McpHttpRequestContext = RequestTelemetryContext & { observeFirstDispatch?: () => void };
+
 export class DiagnosticStreamableHTTPServerTransport extends StreamableHTTPServerTransport {
   constructor(
     options: ConstructorParameters<typeof StreamableHTTPServerTransport>[0],
@@ -115,7 +117,7 @@ export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
     res.json({ ok: true, name: "gpt-repo-mcp" });
   });
 
-  function createMcpRequestContext(req: Request, abortSignal?: AbortSignal): RequestTelemetryContext {
+  function createMcpRequestContext(req: Request, abortSignal?: AbortSignal): McpHttpRequestContext {
     const method = typeof req.body?.method === "string" ? req.body.method : undefined;
     const tool = method === "tools/call" && typeof req.body?.params?.name === "string"
       ? req.body.params.name
@@ -207,6 +209,12 @@ export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
             : new StreamableHTTPServerTransport(transportOptions);
           if (diagnosticTransport) {
             transportDiagnostics.set(transport, diagnosticTransport);
+            // The SDK chains an existing onmessage observer before its protocol handler.
+            transport.onmessage = () => {
+              const context: McpHttpRequestContext | undefined = getRequestTelemetry();
+              if (context) context.observeFirstDispatch?.();
+              else sessionDiagnostics?.reportFailure();
+            };
           }
           errorCategory = "server_initialization";
           transport.onclose = () => {
@@ -239,16 +247,36 @@ export function createMcpHttpApp(options: McpHttpAppOptions): McpHttpApp {
         const revision = options.revisionStore.capture();
         await runWithAdmittedRuntimeContext(revision.runtimeContext, async () => {
           await options.afterAdmission?.(revision, req);
-          try {
-            transportDiagnostics.get(transport!)?.admitRequest(
-              req.body,
-              requestContext,
-              revision.generation
-            );
-          } catch {
-            sessionDiagnostics?.reportFailure();
+          const diagnostic = transportDiagnostics.get(transport!);
+          if (diagnostic) {
+            try {
+              diagnostic.admitRequest(req.body, requestContext, revision.generation);
+              requestContext.observeFirstDispatch = () => {
+                delete requestContext.observeFirstDispatch;
+                try {
+                  diagnostic.observeDispatchedNotifications(req.body);
+                } catch {
+                  sessionDiagnostics?.reportFailure();
+                }
+              };
+            } catch {
+              sessionDiagnostics?.reportFailure();
+            }
           }
-          await transport!.handleRequest(req, res, req.body);
+          try {
+            await transport!.handleRequest(req, res, req.body);
+          } finally {
+            // An HTTP completion alone cannot retire SDK routing state. The untouched
+            // observer and a client-error response together identify a rejected POST.
+            if (requestContext.observeFirstDispatch && res.statusCode >= 400 && res.statusCode < 500) {
+              try {
+                diagnostic?.discardUndispatchedRequest(requestContext);
+              } catch {
+                sessionDiagnostics?.reportFailure();
+              }
+            }
+            delete requestContext.observeFirstDispatch;
+          }
         });
       } catch {
         reservation?.release();
@@ -359,6 +387,9 @@ function recordSessionStoreLifecycle(
 
   const requestId = getRequestTelemetry()?.request_id;
   switch (event.type) {
+    case "selected":
+      transportDiagnosticsForSession.recordLifecycle("registered_transport_selected", requestId);
+      return;
     case "registered":
       transportDiagnosticsForSession.recordLifecycle("transport_registered", requestId);
       return;
