@@ -58,6 +58,11 @@ export const FileContentSchema = z.object({
   warnings: z.array(z.string()).default([])
 });
 
+export const FetchFileResultSchema = FileContentSchema.extend({
+  diagnostic_receipt: z.string().uuid().optional()
+    .describe("Receipt UUID included when the diagnostic recorder accepts the prepared receipt for this call.")
+});
+
 export const ReadManyResultSchema = z.object({
   files: z.array(FileContentSchema),
   skipped: z.array(z.object({

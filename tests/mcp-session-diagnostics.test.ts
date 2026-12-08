@@ -19,6 +19,7 @@ import {
 import type { RequestTelemetryContext } from "../src/runtime/telemetry.js";
 import { getRequestTelemetry, withRequestTelemetry } from "../src/runtime/telemetry.js";
 import { ConfigurationRevisionStore, prepareConfigurationCandidate } from "../src/services/configuration-revision-store.js";
+import { toolContracts } from "../src/tools/contracts.js";
 
 type DiagnosticRecord = Record<string, unknown>;
 
@@ -56,7 +57,7 @@ describe("MCP session diagnostics", () => {
     })).toThrow(/must be unset, 0, or 1/);
   });
 
-  test("adds a receipt in tool-result text and records the admitted generation", () => {
+  test("adds the accepted receipt to an approved structured result and its text", () => {
     const { diagnostics, records } = createHarness();
     const session = diagnostics.createTransport();
     const requestId = randomUUID();
@@ -66,14 +67,18 @@ describe("MCP session diagnostics", () => {
     const prepared = session.prepareResponse(response);
 
     expect(prepared).not.toBe(response);
-    expect(resultOf(prepared).structuredContent).toEqual({ ok: true });
+    const structuredReceipt = structuredReceiptFromJsonRpcResult(resultOf(prepared));
+    expect(structuredReceipt).toMatch(/^[0-9a-f-]{36}$/);
+    expect(resultOf(prepared).structuredContent).toEqual({ ok: true, diagnostic_receipt: structuredReceipt });
     expect(resultOf(prepared).content).toHaveLength(2);
     expect(resultOf(prepared).content[1]).toMatchObject({ type: "text" });
     expect(resultOf(prepared).content[1]?.text).toMatch(/^MCP session diagnostic receipt: [0-9a-f-]{36}$/);
+    expect(receiptFromJsonRpcResult(resultOf(prepared))).toBe(structuredReceipt);
 
     session.responseSent(prepared);
     const receipt = records().find(({ event }) => event === "tool_receipt");
     expect(receipt).toMatchObject({
+      receipt_id: structuredReceipt,
       request_id: requestId,
       generation: 7,
       process_label: expect.any(String),
@@ -81,6 +86,12 @@ describe("MCP session diagnostics", () => {
       call_index: 1
     });
     expect(receipt?.receipt_id).toBe(requestId);
+    expect(records().find(({ event }) => event === "tool_receipt_prepared")).toMatchObject({
+      receipt_id: structuredReceipt,
+      request_id: requestId,
+      generation: 7,
+      call_index: 1
+    });
     expect(receipt).not.toHaveProperty("jsonrpc_id");
     expect(JSON.stringify(receipt)).not.toContain("repo_list_roots");
     expect(JSON.stringify(receipt)).not.toContain("single-call");
@@ -245,7 +256,9 @@ describe("MCP session diagnostics", () => {
     expect(records().some(({ event, session_label }) =>
       event === "correlation_ambiguous" && session_label === session.label
     )).toBe(true);
-    expect(resultOf(session.prepareResponse(toolResult("pending"))).content).toHaveLength(1);
+    const cancelledResponse = session.prepareResponse(toolResult("pending"));
+    expect(resultOf(cancelledResponse).content).toHaveLength(1);
+    expect(structuredReceiptFromJsonRpcResult(resultOf(cancelledResponse))).toBeUndefined();
   });
 
   test("allows equal JSON-RPC IDs on independent sessions and labels them separately", () => {
@@ -276,12 +289,14 @@ describe("MCP session diagnostics", () => {
     const cancelled = session.prepareResponse(toolResult(0));
     const other = session.prepareResponse(toolResult("0"));
     expect(receiptFromJsonRpcResult(resultOf(cancelled))).toBeUndefined();
+    expect(structuredReceiptFromJsonRpcResult(resultOf(cancelled))).toBeUndefined();
     expect(receiptFromJsonRpcResult(resultOf(other))).toBeDefined();
     session.responseSent(cancelled);
     session.responseSent(other);
     session.admitRequest(toolCall(0), randomUUID(), 9);
     const reused = session.prepareResponse(toolResult(0));
     expect(receiptFromJsonRpcResult(resultOf(reused))).toBeDefined();
+    expect(structuredReceiptFromJsonRpcResult(resultOf(reused))).toBe(receiptFromJsonRpcResult(resultOf(reused)));
     session.responseSent(reused);
     diagnostics.dispose();
 
@@ -344,6 +359,7 @@ describe("MCP session diagnostics", () => {
     const response = toolResult("expired");
 
     expect(session.prepareResponse(response)).toBe(response);
+    expect(structuredReceiptFromJsonRpcResult(resultOf(response))).toBeUndefined();
     expect(parseRecords(writes).at(-1)).toMatchObject({
       event: "collection_stopped",
       reason: "deadline"
@@ -480,6 +496,40 @@ describe("MCP session diagnostics", () => {
     expect(validateDiagnosticEvidence(`${writes[0]}\n${writes[0]}\n${writes.at(-1)}\n`).valid).toBe(false);
     expect(validateDiagnosticEvidence(`${writes[0].slice(0, -1)}\n${writes.at(-1)}\n`).valid).toBe(false);
     expect(validateDiagnosticEvidence(complete.trimEnd()).valid).toBe(false);
+  });
+
+  test("declares optional receipt fields only on approved top-level result schemas", () => {
+    const receipt = randomUUID();
+    const fileContent = {
+      path: "marker.txt",
+      size_bytes: 7,
+      sha256: "a".repeat(64),
+      total_lines: 1,
+      start_line: 1,
+      end_line: 1,
+      truncated: false,
+      text: "marker\n",
+      warnings: []
+    };
+
+    expect(toolContracts.repo_list_roots.output.parse({ repos: [], diagnostic_receipt: receipt })).toEqual({
+      repos: [],
+      diagnostic_receipt: receipt
+    });
+    expect(toolContracts.repo_list_roots.output.parse({ repos: [] })).not.toHaveProperty("diagnostic_receipt");
+    expect(toolContracts.repo_fetch_file.output.parse({ ...fileContent, diagnostic_receipt: receipt })).toMatchObject({
+      diagnostic_receipt: receipt
+    });
+    expect(toolContracts.repo_fetch_file.output.parse(fileContent)).not.toHaveProperty("diagnostic_receipt");
+
+    const readMany = toolContracts.repo_read_many.output.parse({
+      files: [{ ...fileContent, diagnostic_receipt: receipt }],
+      skipped: [],
+      matched_count: 1,
+      returned_count: 1,
+      truncated: false
+    });
+    expect(readMany.files[0]).not.toHaveProperty("diagnostic_receipt");
   });
 
   test("requires a first process record and event-specific fields", () => {
@@ -752,6 +802,7 @@ describe("MCP session diagnostics", () => {
         expect(response.status).toBe(200);
         expect(result).toMatchObject({ structuredContent: { value: contextMode } });
         expect(receiptFromJsonRpcResult(result)).toBeUndefined();
+        expect(structuredReceiptFromJsonRpcResult(result)).toBeUndefined();
         expect(fixture.records()).toContainEqual(expect.objectContaining({
           event: "correlation_ambiguous",
           reason: "request_context_mismatch",
@@ -895,6 +946,7 @@ describe("MCP session diagnostics", () => {
       expect(response.status).toBe(200);
       expect(result).toMatchObject({ structuredContent: { value: "preserved" } });
       expect(receiptFromJsonRpcResult(result)).toBeUndefined();
+      expect(structuredReceiptFromJsonRpcResult(result)).toBeUndefined();
       expect(parseRecords(lines)).toContainEqual(expect.objectContaining({
         event: "collection_stopped",
         reason: "sink_failure"
@@ -916,6 +968,9 @@ describe("MCP session diagnostics", () => {
     const records = parseRecords(writes);
     expect(records).toHaveLength(256);
     expect(records.at(-1)).toMatchObject({ event: "collection_stopped", reason: "record_limit" });
+    const response = toolResult("after-limit");
+    expect(session.prepareResponse(response)).toBe(response);
+    expect(structuredReceiptFromJsonRpcResult(resultOf(response))).toBeUndefined();
   });
 
   test("serializes deadline and budget exhaustion to one terminal record", async () => {
@@ -953,6 +1008,7 @@ describe("MCP session diagnostics", () => {
     });
     const response = toolResult(0);
     expect(session.prepareResponse(response)).toBe(response);
+    expect(structuredReceiptFromJsonRpcResult(resultOf(response))).toBeUndefined();
   });
 
   test("retains only transports with active correlation state", () => {
@@ -999,7 +1055,9 @@ describe("MCP session diagnostics", () => {
     const response = toolResult("sink");
 
     expect(() => session.prepareResponse(response, context)).not.toThrow();
-    expect(session.prepareResponse(response, context)).toBe(response);
+    const prepared = session.prepareResponse(response, context);
+    expect(prepared).toBe(response);
+    expect(structuredReceiptFromJsonRpcResult(resultOf(prepared))).toBeUndefined();
     expect(parseRecords(writes).at(-1)).toMatchObject({
       event: "collection_stopped",
       reason: "sink_failure"
@@ -1032,9 +1090,19 @@ describe("MCP session diagnostics", () => {
     try {
       await firstClient.connect(firstTransport);
       rawSessionIds.push(firstTransport.sessionId!);
+      const listedTools = (await firstClient.listTools()).tools;
+      const outputSchema = (name: string) => listedTools.find(({ name: toolName }) => toolName === name)?.outputSchema as
+        { properties?: Record<string, unknown>; required?: string[] } | undefined;
+      for (const name of ["repo_list_roots", "repo_fetch_file"]) {
+        const schema = outputSchema(name);
+        expect(schema?.properties?.diagnostic_receipt).toMatchObject({ type: "string", format: "uuid" });
+        expect(schema?.required ?? []).not.toContain("diagnostic_receipt");
+      }
+      expect(outputSchema("repo_read_many")?.properties).not.toHaveProperty("diagnostic_receipt");
       const generation = fixture.store.capture().generation;
       const roots = await callTool(firstClient, "repo_list_roots", {});
       const file = await callTool(firstClient, "repo_fetch_file", { repo_id: "fixture", path: "marker.txt" });
+      const unrelated = await callTool(firstClient, "repo_read_many", { repo_id: "fixture", paths: ["marker.txt"] });
       const unknown = await callTool(firstClient, "repo_fetch_file", { repo_id: "missing", path: "marker.txt" });
       const rootsAgain = await callTool(firstClient, "repo_list_roots", {});
       const initialGeneration = generation;
@@ -1062,6 +1130,12 @@ describe("MCP session diagnostics", () => {
         repos: [{ repo_id: "fixture", root: await realpath(fixture.root) }]
       });
       expect(file.structuredContent).toMatchObject({ text: "diagnostic fixture marker" });
+      expect(unrelated.isError).not.toBe(true);
+      expect(unrelated.structuredContent).toHaveProperty("files.0.path", "marker.txt");
+      expect(structuredReceiptFromResult(unrelated)).toBeUndefined();
+      expect(receiptFromResult(unrelated)).toMatch(/^[0-9a-f-]{36}$/);
+      expect((unrelated.structuredContent as { files: Array<Record<string, unknown>> }).files[0])
+        .not.toHaveProperty("diagnostic_receipt");
       expect(unknown.isError).toBe(true);
       expect(unknown.structuredContent).toMatchObject({ ok: false, error: { code: "UNKNOWN_REPO" } });
       expect(rootsAgain.isError).not.toBe(true);
@@ -1082,22 +1156,40 @@ describe("MCP session diagnostics", () => {
       expect(restoredFile.structuredContent).toMatchObject({ text: "diagnostic fixture marker" });
 
       const firstSessionResults = [
-        roots, file, unknown, rootsAgain, activatedRoots, activatedFile,
+        roots, file, unrelated, unknown, rootsAgain, activatedRoots, activatedFile,
         absentRoots, freshUnknown, restoredRoots, restoredFile
       ];
       const results = [...firstSessionResults, separateRoots];
       const receiptIds = results.map(receiptFromResult);
       expect(receiptIds.every((id): id is string => id !== undefined)).toBe(true);
       expect(new Set(receiptIds).size).toBe(results.length);
+      const approvedResults = [
+        roots, file, unknown, rootsAgain, activatedRoots, activatedFile,
+        absentRoots, freshUnknown, restoredRoots, restoredFile, separateRoots
+      ];
+      expect(approvedResults.map(structuredReceiptFromResult)).toEqual(approvedResults.map(receiptFromResult));
+      expect(structuredReceiptFromResult(unrelated)).toBeUndefined();
 
-      const receiptRecords = parseRecords(lines).filter(({ event }) => event === "tool_receipt");
+      const diagnosticRecords = parseRecords(lines);
+      const preparedRecords = diagnosticRecords.filter(({ event }) => event === "tool_receipt_prepared");
+      const receiptRecords = diagnosticRecords.filter(({ event }) => event === "tool_receipt");
+      expect(preparedRecords).toHaveLength(results.length);
       expect(receiptRecords).toHaveLength(results.length);
       const byReceipt = new Map(receiptRecords.map((record) => [record.receipt_id, record]));
+      const preparedByReceipt = new Map(preparedRecords.map((record) => [record.receipt_id, record]));
+      for (const receipt of receiptRecords) {
+        expect(preparedByReceipt.get(receipt.receipt_id)).toMatchObject({
+          request_id: receipt.request_id,
+          session_label: receipt.session_label,
+          generation: receipt.generation,
+          call_index: receipt.call_index
+        });
+      }
       const firstSessionLabels = receiptIds.slice(0, firstSessionResults.length).map((id) => byReceipt.get(id)?.session_label);
       expect(new Set(firstSessionLabels).size).toBe(1);
       expect(byReceipt.get(receiptIds.at(-1)!)?.session_label).not.toBe(firstSessionLabels[0]);
       const expectedGenerations = [
-        initialGeneration, initialGeneration, initialGeneration, initialGeneration,
+        initialGeneration, initialGeneration, initialGeneration, initialGeneration, initialGeneration,
         activatedRevision.effectiveHotRevision.generation, activatedRevision.effectiveHotRevision.generation,
         revokedRevision.effectiveHotRevision.generation, revokedRevision.effectiveHotRevision.generation,
         restoredRevision.effectiveHotRevision.generation, restoredRevision.effectiveHotRevision.generation,
@@ -1127,19 +1219,19 @@ describe("MCP session diagnostics", () => {
     expect(diagnosticRecords.some(({ event, reason }) => event === "collection_stopped" && reason === "disabled")).toBe(true);
     const ordinaryRecordCount = diagnosticRecords.filter(({ event }) => event !== "collection_stopped").length;
     const selections = diagnosticRecords.filter(({ event }) => event === "registered_transport_selected");
-    expect(selections).toHaveLength(17);
+    expect(selections).toHaveLength(19);
     for (const receipt of diagnosticRecords.filter(({ event }) => event === "tool_receipt")) {
       const admissions = selections.filter((row) =>
         row.session_label === receipt.session_label && row.request_id === receipt.request_id);
       expect(admissions).toHaveLength(1);
       expect(admissions[0].sequence).toBeLessThan(Number(receipt.sequence));
     }
-    expect(ordinaryRecordCount).toBe(52);
+    expect(ordinaryRecordCount).toBe(56);
     expect(ordinaryRecordCount).toBeLessThanOrEqual(127);
     const diagnosticEvidence = `${diagnosticRecords.map((record) => JSON.stringify(record)).join("\n")}\n`;
     expect(validateDiagnosticEvidence(diagnosticEvidence)).toMatchObject({
       valid: true,
-      record_count: 53,
+      record_count: 57,
       invalidated_session_labels: []
     });
   });
@@ -1217,6 +1309,7 @@ describe("MCP session diagnostics", () => {
       expect(result.isError).not.toBe(true);
       expect(JSON.stringify(result.structuredContent)).toContain("fixture");
       expect(receiptFromResult(result)).toBeUndefined();
+      expect(structuredReceiptFromResult(result)).toBeUndefined();
       expect(parseRecords(lines)).toContainEqual(expect.objectContaining({
         event: "collection_stopped",
         reason: "sink_failure"
@@ -1427,6 +1520,14 @@ describe("MCP session diagnostics", () => {
             const result = await retry.text();
             expect(result).toContain('"structuredContent"');
             expect(result.includes("MCP session diagnostic receipt: ")).toBe(enabled);
+            const data = result.split(/\r?\n/).find((line) => line.startsWith("data: "))?.slice("data: ".length);
+            const rpcResult = data ? resultMessage(JSON.parse(data))?.result : undefined;
+            if (enabled) {
+              expect(structuredReceiptFromJsonRpcResult(rpcResult)).toBe(receiptFromJsonRpcResult(rpcResult));
+            } else {
+              expect(structuredReceiptFromJsonRpcResult(rpcResult)).toBeUndefined();
+              expect(receiptFromJsonRpcResult(rpcResult)).toBeUndefined();
+            }
           }
         }
         const probe = await fetch(url, {
@@ -1857,6 +1958,18 @@ function responseMessages(body: unknown): Array<{ result?: unknown; error?: unkn
 function receiptFromJsonRpcResult(value: unknown): string | undefined {
   if (value === null || typeof value !== "object" || !("content" in value)) return undefined;
   return receiptFromResult(value as { content: Array<{ type: string; text?: string }> });
+}
+
+function structuredReceiptFromJsonRpcResult(value: unknown): string | undefined {
+  if (value === null || typeof value !== "object" || !("structuredContent" in value)) return undefined;
+  const content = (value as { structuredContent?: unknown }).structuredContent;
+  if (content === null || typeof content !== "object" || Array.isArray(content)) return undefined;
+  const receipt = (content as Record<string, unknown>).diagnostic_receipt;
+  return typeof receipt === "string" ? receipt : undefined;
+}
+
+function structuredReceiptFromResult(result: { structuredContent?: unknown }): string | undefined {
+  return structuredReceiptFromJsonRpcResult(result);
 }
 
 function resultOf(message: unknown): { content: Array<{ text?: string }>; structuredContent?: unknown } {

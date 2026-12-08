@@ -101,6 +101,7 @@ describe("MCP contract", () => {
             "inputKeys": [],
             "name": "repo_list_roots",
             "outputKeys": [
+              "diagnostic_receipt",
               "repos",
             ],
             "title": "List approved repositories",
@@ -255,6 +256,7 @@ describe("MCP contract", () => {
             ],
             "name": "repo_fetch_file",
             "outputKeys": [
+              "diagnostic_receipt",
               "end_line",
               "language",
               "path",

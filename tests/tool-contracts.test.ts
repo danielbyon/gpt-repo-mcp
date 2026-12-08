@@ -1170,6 +1170,7 @@ describe("tool catalog contracts", () => {
           "inputKeys": [],
           "name": "repo_list_roots",
           "outputKeys": [
+            "diagnostic_receipt",
             "repos",
           ],
           "title": "List approved repositories",
@@ -1324,6 +1325,7 @@ describe("tool catalog contracts", () => {
           ],
           "name": "repo_fetch_file",
           "outputKeys": [
+            "diagnostic_receipt",
             "end_line",
             "language",
             "path",

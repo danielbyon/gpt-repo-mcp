@@ -22,5 +22,7 @@ export const RepoSummarySchema = z.object({
 });
 
 export const RepoListResultSchema = z.object({
-  repos: z.array(RepoSummarySchema)
+  repos: z.array(RepoSummarySchema),
+  diagnostic_receipt: z.string().uuid().optional()
+    .describe("Receipt UUID included when the diagnostic recorder accepts the prepared receipt for this call.")
 });
