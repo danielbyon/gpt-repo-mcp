@@ -80,4 +80,84 @@ describe("TransportSessionStore", () => {
     expect(first.closeCalls).toBe(1);
     expect(second.closeCalls).toBe(1);
   });
+
+  test("observes registration, removal, and close failure without changing close behavior", async () => {
+    const events: string[] = [];
+    const store = new TransportSessionStore<{ close(): Promise<void> }>({
+      maxSessions: 2,
+      idleTtlMs: 60_000,
+      onLifecycle: ({ type, cause }) => events.push(`${type}:${cause}`)
+    });
+    const good = new TestTransport();
+    const failing = {
+      async close(): Promise<void> {
+        throw new Error("close failed");
+      }
+    };
+    (await store.reserve())?.commit("safe-session-a", good);
+    (await store.reserve())?.commit("safe-session-b", failing);
+
+    expect(store.get("safe-session-a")).toBe(good);
+    expect(store.get("missing")).toBeUndefined();
+    expect(store.get("safe-session-a")).toBe(good);
+    await expect(store.close("safe-session-a")).resolves.toBe(true);
+    expect(store.get("safe-session-a")).toBeUndefined();
+    await expect(store.close("safe-session-b", "request_failure_close")).rejects.toThrow("close failed");
+    expect(events).toEqual([
+      "registered:reservation_commit",
+      "registered:reservation_commit",
+      "selected:registered_lookup",
+      "selected:registered_lookup",
+      "removed:post_dispatch_close",
+      "closed:post_dispatch_close",
+      "removed:request_failure_close",
+      "close_failed:request_failure_close"
+    ]);
+    expect(store.size).toBe(0);
+  });
+
+  test("observes expiry and shutdown boundaries", async () => {
+    let now = 1_000;
+    const events: string[] = [];
+    const store = new TransportSessionStore<TestTransport>({
+      maxSessions: 2,
+      idleTtlMs: 10,
+      now: () => now,
+      onLifecycle: ({ type, cause }) => events.push(`${type}:${cause}`)
+    });
+    (await store.reserve())?.commit("idle-session", new TestTransport());
+    now = 1_011;
+
+    await expect(store.sweepExpired()).resolves.toEqual({ expired: 1, close_failures: 0 });
+    expect(events).toEqual([
+      "registered:reservation_commit",
+      "expired:idle_expiration",
+      "closed:idle_expiration"
+    ]);
+
+    now = 1_020;
+    (await store.reserve())?.commit("shutdown-session", new TestTransport());
+    await expect(store.closeAll()).resolves.toEqual({ closed: 1, close_failures: 0 });
+    expect(events.slice(-3)).toEqual([
+      "registered:reservation_commit",
+      "removed:shutdown",
+      "closed:shutdown"
+    ]);
+  });
+
+  test("ignores lifecycle observer failures", async () => {
+    const store = new TransportSessionStore<TestTransport>({
+      maxSessions: 1,
+      idleTtlMs: 60_000,
+      onLifecycle: () => { throw new Error("observer failed"); }
+    });
+    const transport = new TestTransport();
+    const reservation = await store.reserve();
+
+    expect(() => reservation?.commit("session", transport)).not.toThrow();
+    expect(store.get("session")).toBe(transport);
+    await expect(store.close("session")).resolves.toBe(true);
+    expect(store.size).toBe(0);
+    expect(transport.closeCalls).toBe(1);
+  });
 });
