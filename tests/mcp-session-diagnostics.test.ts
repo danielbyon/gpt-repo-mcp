@@ -1660,11 +1660,22 @@ describe("MCP session diagnostics", () => {
       if (record?.event === "session_expired") expired.resolve();
       if (record?.event === "transport_close_failed") closeFailed.resolve();
     });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const scheduleInterval = globalThis.setInterval;
+    let sweep: (() => void) | undefined;
+    let sweepInterval: number | undefined;
+    const interval = vi.spyOn(globalThis, "setInterval").mockImplementationOnce((callback, delay, ...args) => {
+      sweep = () => { Reflect.apply(callback, undefined, args); };
+      sweepInterval = delay;
+      return scheduleInterval(() => undefined, delay);
+    });
     const httpApp = createMcpHttpApp({
       revisionStore: fixture.store,
       maxSessions: 2,
       sessionIdleTtlMs: 250
     });
+    interval.mockRestore();
     const server = createServer(httpApp.app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address() as AddressInfo;
@@ -1676,13 +1687,25 @@ describe("MCP session diagnostics", () => {
       const closeSpy = vi.spyOn(StreamableHTTPServerTransport.prototype, "close")
         .mockRejectedValueOnce(new Error("fixture close failure"));
       try {
+        expect(sweepInterval).toBe(250);
+        if (!sweep) throw new Error("The session cleanup interval was not scheduled.");
+        now += 249;
+        sweep();
+        expect(closeSpy).not.toHaveBeenCalled();
+        now += 1;
+        sweep();
+        expect(closeSpy).toHaveBeenCalledTimes(1);
         await Promise.all([expired.promise, closeFailed.promise]);
       } finally {
         closeSpy.mockRestore();
       }
     } finally {
       await client.close().catch(() => undefined);
-      await httpApp.dispose();
+      try {
+        await httpApp.dispose();
+      } finally {
+        clock.mockRestore();
+      }
       await new Promise<void>((resolve) => server.close(() => resolve()));
       errorSpy.mockRestore();
       await rm(fixture.directory, { recursive: true, force: true });

@@ -95,6 +95,16 @@ Use the candidate's base commit for the diff check so it includes committed and 
 
 CI runs the full Vitest suite on Linux with Node 20 and 22. On Windows Server 2025, both Node versions run the scoped process, server, contract, receipt, and package cases. Each Windows job builds the production and fault-injection helpers once, then checks the packed archive against the production helper digest. The Windows network tests start the built server. The issue-readiness CLI tests run on Node 20 on each OS.
 
+Linux CI builds the production configuration publisher during distribution
+verification. The archive check compares the packed binary with that build.
+The focused publisher suite builds the fault-enabled binary separately. The
+full suite uses both binaries from the same job, with checksums checked before
+and after it runs. Standalone `npm test` still builds its own prerequisites.
+
+The Windows admin coverage step runs the protocol, client, controller, and CLI
+suites. The broader Windows step covers the native helper, startup, and process
+integration on the same job.
+
 ## Release Readiness Checklist
 
 - README describes the current tool surface and disabled-by-default mutating tools.

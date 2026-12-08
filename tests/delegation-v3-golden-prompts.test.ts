@@ -144,32 +144,6 @@ describe("Delegation v3 golden prompt matrix", () => {
     expect(prompt.indexOf("## Product or Operational Frame")).toBeLessThan(prompt.indexOf("## Lineage"));
     expect(prompt.indexOf("## Lineage")).toBeLessThan(prompt.indexOf("## Assignment"));
   });
-
-  test("does not render a golden prompt for enforce-mode missing product grounding", () => {
-    const task = normalizeDelegationTaskV3(productTaskInput());
-    const audit = auditDelegationTaskV3(task, { kind: "not_required" }, "enforce");
-    const prompt = audit.verdict === "blocked" ? null : renderDelegationPromptV3({
-      task,
-      runId: task.run_id!,
-      paths: { resultJsonPath: RESULT_JSON_PATH },
-      productBinding: { kind: "not_required" },
-      effectiveForbiddenPaths: effectiveForbiddenPatterns(task.forbidden_paths),
-      audit
-    });
-
-    expect({ audit, prompt }).toEqual({
-      audit: {
-        verdict: "blocked",
-        mode: "enforce",
-        product_grounding: "missing",
-        closed_world_risk: "low",
-        overspecification_risk: "low",
-        signals: [],
-        warnings: ["DELEGATION_PRODUCT_GROUNDING_MISSING"]
-      },
-      prompt: null
-    });
-  });
 });
 
 function renderCase(input: ReturnType<typeof productTaskInput> | ReturnType<typeof technicalTaskInput> | ReturnType<typeof securityTaskInput>) {

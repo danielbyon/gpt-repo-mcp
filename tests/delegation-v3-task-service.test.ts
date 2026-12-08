@@ -249,6 +249,10 @@ describe("DelegationV3TaskService", () => {
     await expect(service.prepare(productTask())).rejects.toMatchObject({
       code: "PRODUCT_CONTRACT_MISSING"
     });
+    await expect(service.write(productTask())).rejects.toMatchObject({
+      code: "PRODUCT_CONTRACT_MISSING"
+    });
+    await expect(access(join(fixture.root, ".chatgpt", "codex-runs"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("persists advisory overspecification warnings through output, manifest, and prompt", async () => {

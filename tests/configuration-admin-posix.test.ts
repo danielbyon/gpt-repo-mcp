@@ -5,6 +5,26 @@ import { describe, expect, test, vi } from "vitest";
 import type { ConfigurationRevisionState } from "../src/services/configuration-revision-store.js";
 import { encodeAdminFrame, type ConfigurationAdminResponse } from "../src/runtime/configuration-admin-protocol.js";
 
+const socketObservers = vi.hoisted(() => ({
+  client: undefined as ((socket: Socket) => void) | undefined,
+  server: undefined as ((socket: Socket) => void) | undefined
+}));
+
+vi.mock("node:net", async (importOriginal) => {
+  const net = await importOriginal<typeof import("node:net")>();
+  const connect = ((...args: Parameters<typeof net.createConnection>) => {
+    const socket = net.createConnection(...args);
+    socketObservers.client?.(socket);
+    return socket;
+  }) as typeof net.createConnection;
+  const listen = ((...args: Parameters<typeof net.createServer>) => {
+    const server = net.createServer(...args);
+    if (socketObservers.server) server.on("connection", socketObservers.server);
+    return server;
+  }) as typeof net.createServer;
+  return { ...net, createConnection: connect, createServer: listen };
+});
+
 const sourceIdentity = {
   status: "available",
   platform: "posix",
@@ -431,63 +451,77 @@ describe.skipIf(process.platform === "win32")("owner-local POSIX configuration I
     }
   });
 
-  test("expires a probe by elapsed time while the endpoint continues sending data", async () => {
+  test.each([
+    { operation: "probe", deadline: 2_000, phase: "pre-dispatch", trigger: "timer" },
+    { operation: "reload", deadline: 30_000, phase: "indeterminate", trigger: "timer" },
+    { operation: "reload", deadline: 30_000, phase: "indeterminate", trigger: "late response" }
+  ] as const)("expires a $operation response despite partial traffic ($trigger)", async ({ operation, deadline, phase, trigger }) => {
     const ipc = await import("../src/runtime/configuration-admin-posix.js");
     const directory = await createPrivateDirectory();
     const endpointPath = join(directory, `instance-${instanceId}.sock`);
-    const writeIntervals = new Set<ReturnType<typeof setInterval>>();
-    const serverSockets = new Set<Socket>();
-    const server = createServer({ allowHalfOpen: true }, (socket) => {
-      serverSockets.add(socket);
-      const interval = setInterval(() => socket.write(Buffer.from([0])), 100);
-      writeIntervals.add(interval);
-      socket.once("close", () => {
-        clearInterval(interval);
-        writeIntervals.delete(interval);
-        serverSockets.delete(socket);
+    const server = createServer({ allowHalfOpen: true });
+    let peer: Socket | undefined;
+    const requestReceived = new Promise<Socket>((resolve) => {
+      server.once("connection", (socket: Socket) => {
+        peer = socket;
+        socket.on("error", () => undefined);
+        socket.once("end", () => resolve(socket));
+        socket.resume();
       });
-      socket.on("error", () => undefined);
     });
-
+    const time = controlDeadlineTime();
+    const traffic = observePartialTraffic("client");
     try {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
         server.listen(endpointPath, resolve);
       });
       await chmod(endpointPath, 0o600);
-      const startedAt = Date.now();
-      const request = ipc.requestPosixConfigurationAdmin({
-        protocol_version: 1,
-        server_pid: process.pid,
-        instance_id: instanceId,
-        endpoint: endpointPath
-      }, {
-        protocol_version: 1,
-        request_id: "44444444-4444-4444-8444-444444444444",
-        operation: "probe"
-      });
-      const outcome = request.then(
-        (response) => ({ kind: "response" as const, response }),
-        (error: unknown) => ({ kind: "error" as const, error })
+      const requestId = "55555555-5555-4555-8555-555555555555";
+      const record = { protocol_version: 1, server_pid: process.pid, instance_id: instanceId, endpoint: endpointPath } as const;
+      const request = operation === "probe"
+        ? { protocol_version: 1, request_id: requestId, operation } as const
+        : {
+          protocol_version: 1, request_id: requestId, operation,
+          expected_server_pid: process.pid, expected_instance_id: instanceId, expected_source_identity: sourceIdentity
+        } as const;
+      let outcome: unknown;
+      const settled = ipc.requestPosixConfigurationAdmin(record, request).then(
+        (response) => { outcome = { response }; },
+        (error: unknown) => { outcome = error; }
       );
-      let elapsedTimer: ReturnType<typeof setTimeout> | undefined;
-      const result = await Promise.race([
-        outcome,
-        new Promise<{ kind: "elapsed" }>((resolve) => {
-          elapsedTimer = setTimeout(() => resolve({ kind: "elapsed" }), 3_000);
-        })
-      ]);
-      if (elapsedTimer) clearTimeout(elapsedTimer);
-
-      expect(result.kind).toBe("error");
-      if (result.kind === "error") {
-        expect(result.error).toMatchObject({ code: "IPC_TIMEOUT", phase: "pre-dispatch" });
+      // Distinguish request entry from dispatch while filesystem validation is pending.
+      if (operation === "reload") time.jumpClockBy(250);
+      const socket = await withRealDeadline(requestReceived);
+      const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+      const response = probeResponse({ request_id: requestId });
+      const reply = encodeAdminFrame(operation === "probe" ? response : {
+        ...response, operation: "reload_result", outcome: "published"
+      });
+      await time.advanceTo(100);
+      await traffic.send(socket, reply.subarray(0, 2));
+      await time.advanceTo(deadline - 2);
+      await traffic.send(socket, reply.subarray(2, 8));
+      await time.advanceTo(deadline - 1);
+      expect(outcome).toBeUndefined();
+      if (trigger === "timer") {
+        await time.advanceTo(deadline);
+        expect(outcome).toMatchObject({ code: "IPC_TIMEOUT", phase });
+        socket.end(reply.subarray(8));
+      } else {
+        // The monotonic deadline has passed while the timer callback is still pending.
+        time.jumpClockBy(1);
+        await traffic.send(socket, reply.subarray(8));
+        expect(outcome).toMatchObject({ code: "IPC_TIMEOUT", phase });
+        socket.end();
       }
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_800);
-      expect(Date.now() - startedAt).toBeLessThan(3_000);
+      await withRealDeadline(closed);
+      await settled;
+      expect(outcome).toMatchObject({ code: "IPC_TIMEOUT", phase });
     } finally {
-      for (const interval of writeIntervals) clearInterval(interval);
-      for (const socket of serverSockets) socket.destroy();
+      traffic.restore();
+      time.restore();
+      peer?.destroy();
       try {
         if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
       } finally {
@@ -496,139 +530,48 @@ describe.skipIf(process.platform === "win32")("owner-local POSIX configuration I
     }
   }, 4_000);
 
-  test("expires a reload acknowledgement by elapsed time despite response activity", async () => {
-    const ipc = await import("../src/runtime/configuration-admin-posix.js");
-    const directory = await createPrivateDirectory();
-    const endpointPath = join(directory, `instance-${instanceId}.sock`);
-    const writeIntervals = new Set<ReturnType<typeof setInterval>>();
-    const serverSockets = new Set<Socket>();
-    const server = createServer({ allowHalfOpen: true }, (socket) => {
-      serverSockets.add(socket);
-      socket.on("data", () => {
-        const interval = setInterval(() => socket.write(Buffer.from([0])), 40);
-        writeIntervals.add(interval);
-        socket.once("close", () => {
-          clearInterval(interval);
-          writeIntervals.delete(interval);
-          serverSockets.delete(socket);
-        });
-      });
-      socket.on("error", () => undefined);
-    });
-
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(endpointPath, resolve);
-      });
-      await chmod(endpointPath, 0o600);
-      const request = ipc.requestPosixConfigurationAdmin({
-        protocol_version: 1,
-        server_pid: process.pid,
-        instance_id: instanceId,
-        endpoint: endpointPath
-      }, {
-        protocol_version: 1,
-        request_id: "55555555-5555-4555-8555-555555555555",
-        operation: "reload",
-        expected_server_pid: process.pid,
-        expected_instance_id: instanceId,
-        expected_source_identity: sourceIdentity
-      });
-      const startedAt = Date.now();
-      const outcome = request.then(
-        (response) => ({ kind: "response" as const, response }),
-        (error: unknown) => ({ kind: "error" as const, error })
-      );
-      let elapsedTimer: ReturnType<typeof setTimeout> | undefined;
-      const result = await Promise.race([
-        outcome,
-        new Promise<{ kind: "elapsed" }>((resolve) => {
-          elapsedTimer = setTimeout(() => resolve({ kind: "elapsed" }), 33_000);
-        })
-      ]);
-      if (elapsedTimer) clearTimeout(elapsedTimer);
-
-      expect(result.kind).toBe("error");
-      if (result.kind === "error") {
-        const error = result.error as { code?: string; phase?: string };
-        expect(error.code).toBe("IPC_TIMEOUT");
-        expect(error.phase).toBe("indeterminate");
-      }
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(29_500);
-      expect(Date.now() - startedAt).toBeLessThan(33_000);
-    } finally {
-      for (const interval of writeIntervals) clearInterval(interval);
-      for (const socket of serverSockets) socket.destroy();
-      try {
-        if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    }
-  }, 35_000);
-
-  test("bounds request framing by elapsed time while the client sends data", async () => {
+  test("bounds request framing despite partial traffic", async () => {
     const ipc = await import("../src/runtime/configuration-admin-posix.js");
     const directory = await createPrivateDirectory();
     const handler = vi.fn(async (request: unknown) => probeResponse(request));
     let closeEndpoint: (() => Promise<void>) | undefined;
-    let socket: ReturnType<typeof createConnection> | undefined;
-    let progressInterval: ReturnType<typeof setInterval> | undefined;
-    let socketErrorCode: string | undefined;
-    const partialFrame = Buffer.concat([Buffer.from([0, 0, 0, 100]), Buffer.alloc(100)]);
-    let nextByte = 0;
-
+    let socket: Socket | undefined;
+    const time = controlDeadlineTime();
+    const traffic = observePartialTraffic("server");
     try {
       const endpoint = await ipc.startPosixConfigurationAdminServer({
-        directory,
-        serverPid: process.pid,
-        instanceId,
-        handle: handler
+        directory, serverPid: process.pid, instanceId, handle: handler
       });
       closeEndpoint = endpoint.close;
       socket = createConnection({ path: endpoint.record.endpoint });
-      const stopProgress = (): void => {
-        if (progressInterval) {
-          clearInterval(progressInterval);
-          progressInterval = undefined;
-        }
-      };
-      socket.on("error", (error: NodeJS.ErrnoException) => {
-        socketErrorCode = error.code;
-        stopProgress();
-      });
-      const closed = new Promise<void>((resolve) => socket?.once("close", () => {
-        stopProgress();
+      let closed = false;
+      let socketErrorCode: string | undefined;
+      socket.on("error", (error: NodeJS.ErrnoException) => { socketErrorCode = error.code; });
+      const closure = new Promise<void>((resolve) => socket!.once("close", () => {
+        closed = true;
         resolve();
       }));
-      progressInterval = setInterval(() => {
-        const byte = partialFrame.subarray(nextByte, nextByte + 1);
-        if (byte.byteLength > 0) {
-          socket?.write(byte);
-          nextByte += 1;
-        }
-      }, 100);
-      const startedAt = Date.now();
-      let elapsedTimer: ReturnType<typeof setTimeout> | undefined;
-      const result = await Promise.race([
-        closed.then(() => "closed" as const),
-        new Promise<"elapsed">((resolve) => {
-          elapsedTimer = setTimeout(() => resolve("elapsed"), 3_000);
-        })
-      ]);
-      if (elapsedTimer) clearTimeout(elapsedTimer);
-
-      expect(result).toBe("closed");
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_800);
-      expect(Date.now() - startedAt).toBeLessThan(3_000);
+      await withRealDeadline(new Promise<void>((resolve) => socket!.once("connect", () => resolve())));
+      await traffic.send(socket, Buffer.from([0, 0, 0, 100, 0x41]));
+      await time.advanceTo(1_998);
+      await traffic.send(socket, Buffer.from([0x42, 0x43]));
+      await time.advanceTo(1_999);
+      expect(closed).toBe(false);
+      expect(traffic.receiverDestroyed()).toBe(false);
+      await time.advanceTo(2_000);
+      expect(traffic.receiverDestroyed()).toBe(true);
+      await withRealDeadline(closure);
       expect([undefined, "EPIPE", "ECONNRESET"]).toContain(socketErrorCode);
       expect(handler).not.toHaveBeenCalled();
     } finally {
-      if (progressInterval) clearInterval(progressInterval);
+      traffic.restore();
+      time.restore();
       socket?.destroy();
-      await closeEndpoint?.();
-      await rm(directory, { recursive: true, force: true });
+      try {
+        await closeEndpoint?.();
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
     }
   }, 4_000);
 
@@ -774,6 +717,85 @@ describe.skipIf(process.platform === "win32")("owner-local POSIX configuration I
     }
   }, 4_000);
 });
+
+const realSetTimeout = setTimeout;
+const realClearTimeout = clearTimeout;
+
+async function withRealDeadline<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = realSetTimeout(() => reject(new Error("Socket fixture did not reach its expected milestone.")), 1_000);
+      })
+    ]);
+  } finally {
+    if (timer) realClearTimeout(timer);
+  }
+}
+
+function controlDeadlineTime() {
+  let now = 0;
+  let clockOffset = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now + clockOffset);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  return {
+    async advanceTo(next: number) {
+      const elapsed = next - now;
+      now = next;
+      await vi.advanceTimersByTimeAsync(elapsed);
+    },
+    jumpClockBy(offset: number) {
+      clockOffset += offset;
+    },
+    restore() {
+      vi.useRealTimers();
+      clock.mockRestore();
+    }
+  };
+}
+
+function observePartialTraffic(side: "client" | "server") {
+  let receiver: Socket | undefined;
+  let receive: ((chunk: Buffer) => void) | undefined;
+  function onData(chunk: Buffer): void {
+    // Wait for every synchronous production listener on this socket to return.
+    queueMicrotask(() => receive?.(chunk));
+  }
+  socketObservers[side] = (socket) => {
+    receiver = socket;
+    receiver.on("data", onData);
+  };
+
+  return {
+    async send(sender: Socket, bytes: Buffer) {
+      let matched = 0;
+      try {
+        const received = new Promise<void>((resolve, reject) => {
+          receive = (chunk) => {
+            const length = Math.min(chunk.length, bytes.length - matched);
+            if (!chunk.subarray(0, length).equals(bytes.subarray(matched, matched + length))) {
+              reject(new Error("The socket received unexpected fixture bytes."));
+              return;
+            }
+            matched += length;
+            if (matched === bytes.length) resolve();
+          };
+        });
+        sender.write(bytes);
+        await withRealDeadline(received);
+      } finally {
+        receive = undefined;
+      }
+    },
+    receiverDestroyed: () => receiver?.destroyed,
+    restore() {
+      socketObservers[side] = undefined;
+      receiver?.off("data", onData);
+    }
+  };
+}
 
 async function createPrivateDirectory(): Promise<string> {
   const directory = await mkdtemp(join("/tmp", "gpt-repo-admin-test-"));
