@@ -14,7 +14,7 @@ import {
 } from "../contracts/delegation-v3.contract.js";
 import { ContextMapInputSchema, ContextMapResultSchema } from "../contracts/context-map.contract.js";
 import { DecisionLogInputSchema, DecisionLogResultSchema } from "../contracts/decision.contract.js";
-import { FetchFileInputSchema, FileContentSchema, ReadManyInputSchema, ReadManyResultSchema } from "../contracts/file.contract.js";
+import { FetchFileInputSchema, FetchFileResultSchema, ReadManyInputSchema, ReadManyResultSchema } from "../contracts/file.contract.js";
 import { FailureDiagnoseInputSchema, FailureDiagnoseResultSchema } from "../contracts/failure-diagnose.contract.js";
 import { GitCommitInputSchema, GitCommitResultSchema, GitRecoverInputSchema, GitRecoverResultSchema, GitRestorePathsInputSchema, GitRestorePathsResultSchema, GitStageCommitInputSchema, GitStageCommitResultSchema, GitStageInputSchema, GitStageResultSchema, GitUnstageInputSchema, GitUnstageResultSchema } from "../contracts/git-operations.contract.js";
 import { GitDiffInputSchema, GitDiffResultSchema, GitStatusInputSchema, GitStatusResultSchema } from "../contracts/git.contract.js";
@@ -69,7 +69,7 @@ export const toolContracts = {
   },
   repo_fetch_file: {
     input: FetchFileInputSchema,
-    output: FileContentSchema
+    output: FetchFileResultSchema
   },
   repo_read_many: {
     input: ReadManyInputSchema,

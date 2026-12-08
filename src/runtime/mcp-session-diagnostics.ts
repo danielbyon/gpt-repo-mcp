@@ -6,6 +6,7 @@ const COLLECTION_DURATION_MS = 30 * 60 * 1000;
 const MAX_RECORDS = 256;
 const MAX_ACTIVE_ENTRIES = 255;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const STRUCTURED_RECEIPT_TOOLS = new Set(["repo_list_roots", "repo_fetch_file"]);
 
 export type SessionDiagnosticLifecycleEvent =
   | "process_started"
@@ -101,6 +102,7 @@ type RequestEntry = {
   readonly requestId: string;
   readonly generation: number;
   readonly method: string;
+  readonly includeStructuredReceipt: boolean;
   readonly batch: RequestBatch;
   readonly callIndex?: number;
   readonly reuseRequestIdForReceipt: boolean;
@@ -117,6 +119,7 @@ type RequestBatch = {
 type AdmittedRequest = Readonly<{
   id: RpcId;
   method: string;
+  includeStructuredReceipt: boolean;
 }>;
 
 /** Creates a bounded, opt-in recorder for one MCP server process. */
@@ -443,6 +446,7 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
         requestId,
         generation,
         method: request.method,
+        includeStructuredReceipt: request.includeStructuredReceipt,
         batch,
         ...(request.method === "tools/call" ? { callIndex } : {}),
         reuseRequestIdForReceipt: request.method === "tools/call" && toolCallCount === 1
@@ -514,6 +518,14 @@ class SessionDiagnosticTransportRecorder implements SessionDiagnosticTransport {
         ...response.message,
         result: {
           ...response.result,
+          ...(entry.includeStructuredReceipt && isObject(response.result.structuredContent)
+            ? {
+                structuredContent: {
+                  ...response.result.structuredContent,
+                  diagnostic_receipt: receiptId
+                }
+              }
+            : {}),
           content: [
             ...response.result.content,
             { type: "text", text: `MCP session diagnostic receipt: ${receiptId}` }
@@ -639,7 +651,14 @@ function getAdmittedRequests(messages: readonly unknown[]): AdmittedRequest[] {
   for (const value of messages) {
     if (!isObject(value) || value.jsonrpc !== "2.0" || typeof value.method !== "string") continue;
     if (!Object.hasOwn(value, "id") || !isRpcId(value.id)) continue;
-    requests.push({ id: value.id, method: value.method });
+    const toolName = value.method === "tools/call" && isObject(value.params) && typeof value.params.name === "string"
+      ? value.params.name
+      : undefined;
+    requests.push({
+      id: value.id,
+      method: value.method,
+      includeStructuredReceipt: STRUCTURED_RECEIPT_TOOLS.has(toolName ?? "")
+    });
   }
   return requests;
 }
