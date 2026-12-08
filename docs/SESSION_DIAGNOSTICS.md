@@ -4,15 +4,15 @@ Set `GPT_REPO_MCP_SESSION_DIAGNOSTICS=1` before the server starts to collect tem
 
 ## Receipts and records
 
-When the server can correlate a `tools/call` result, it appends a receipt to the existing `content` array.
+When the server can correlate a `tools/call` result and the diagnostic recorder accepts the receipt, it appends the receipt to the existing `content` array.
 
 ```text
 MCP session diagnostic receipt: <UUID>
 ```
 
-The result keeps its structured content and schema. A single tool call uses the server-generated request UUID as its receipt. Each call in a batch gets a distinct UUID and a one-based `call_index`. The SDK may return tool validation failures as results with `isError: true`; these remain tool results and can carry receipts. JSON-RPC error responses do not carry receipts.
+The same UUID is also exposed as an optional top-level `diagnostic_receipt` field in the structured results for `repo_list_roots` and `repo_fetch_file`. The field is included in structured `repo_fetch_file` errors, including `UNKNOWN_REPO`. It is omitted for other tools, when diagnostics are disabled, or when the recorder does not accept a receipt. The existing text receipt remains unchanged. JSON-RPC error responses do not carry receipts.
 
-The recorder submits a `tool_receipt_prepared` record to stderr before adding the receipt to the response. It submits the matching `tool_receipt` record after the SDK send call completes. Stderr can lose a write after the recorder accepts it. A visible receipt qualifies only when both records appear in the complete retained capture.
+The recorder writes `tool_receipt_prepared` to stderr before adding the receipt to the response. It writes the matching `tool_receipt` after the SDK send call completes. Stderr can lose a line after the recorder accepts it, so a visible receipt qualifies only when both records appear in the complete retained capture.
 
 Records include a process label, a transport label, the server request UUID, admitted configuration generation, and fixed lifecycle fields. JSON-RPC IDs are held in memory for collision detection and never written. Records omit raw MCP session IDs, tool names, arguments, file paths, results, credentials, and error text. Existing audit records retain their current format.
 
@@ -56,12 +56,12 @@ Restrict collector access, retain records for no more than 24 hours, and hash th
 
 ## Qualification procedure
 
-1. Set the environment value to `1` for the approved server process before startup. Use an isolated, owner-controlled ChatGPT connection.
+1. Set `GPT_REPO_MCP_SESSION_DIAGNOSTICS=1` for the approved server process before startup. Use the existing owner-controlled ChatGPT connection.
 2. Confirm the collector accepts only the diagnostic record stream, preserves complete lines, restricts access, and removes records within 24 hours.
-3. List the baseline roots, read the known fixture marker, and make a call expected to return `UNKNOWN_REPO`. Activate the approved fixture configuration, list the enrolled root, and read its marker.
-4. Revoke the fixture registration, confirm the root is absent, and make a fresh read that returns `UNKNOWN_REPO`. Restore the approved configuration and confirm the expected root and marker are available again.
-5. Save each receipt returned by ChatGPT beside its matching `tool_receipt` record. Run the completeness check on the captured diagnostic lines. Confirm session labels, process label, generations, and lifecycle records match the intended connection and activation steps.
-6. Leave the result `NOT_RUN` if a receipt is missing, a join is ambiguous, the capture fails validation, the terminal record is missing, retention is incomplete, or a collection limit is reached. Local HTTP fixtures verify server behavior; they do not establish receipt visibility in ChatGPT or identify an account-side route or poller.
+3. Before any registry mutation, use the existing ChatGPT connection for C1: call `repo_list_roots` and confirm that the actual tool result shows `structuredContent.diagnostic_receipt`. Save that UUID and provisionally match it to exactly one accepted `tool_receipt_prepared` / `tool_receipt` pair. Do not require the terminal collection record during this active-window check. If the structured receipt is missing or the match is ambiguous, stop before changing the registry.
+4. Continue the original five-call canary: enroll the fixture, use C2 to list the enrolled root and C3 to read its marker, revoke the fixture, then use C4 to verify the root is absent and C5 to confirm a fresh `repo_fetch_file` call returns `UNKNOWN_REPO`. Restore the approved registry state under the owner-controlled operations procedure after the canary.
+5. Save each of the five ChatGPT receipt UUIDs beside its matching `tool_receipt` record. After collection stops, run the completeness check on the captured diagnostic lines. Confirm session labels, process label, generations, and lifecycle records match the intended connection and activation steps.
+6. Leave the result `NOT_RUN` if a receipt is missing, a join is ambiguous, the capture fails validation, the terminal record is missing, retention is incomplete, or a collection limit is reached. C1 is provisional; only the complete retained capture can establish the final evidence result. Local HTTP fixtures verify server behavior; they do not establish receipt visibility in ChatGPT or identify an account-side route or poller.
 
 The locked MCP SDK 1.32.1 ignores a cancellation notification with numeric request ID `0`, so the pending handler can still return its result. Diagnostics suppress the matching receipt for numeric zero as they do for any other active ID. A nonzero cancellation can abort the SDK handler.
 
