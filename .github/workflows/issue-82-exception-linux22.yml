@@ -1,0 +1,69 @@
+name: Issue 82 exception qualification
+on:
+  push:
+    branches:
+      - codex/issue-82-exception-linux22
+permissions:
+  contents: read
+jobs:
+  qualify:
+    name: Focused Linux Node 22 and replacement checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 6b02e374938d3a9e90208b51dc7ae998efa836a5
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify approved source
+        run: |
+          git show -s --format='%H %T %P' HEAD
+          test "$(git rev-parse HEAD)" = 6b02e374938d3a9e90208b51dc7ae998efa836a5
+          test "$(git rev-parse 'HEAD^{tree}')" = 3b81e94fe609a24024bde706786017b95d0f704c
+          test "$(git rev-parse 'HEAD^1')" = 1235063a543ec8d7fee25ac91122a1a640b4eb39
+          test "$(git rev-parse 'HEAD^2')" = e25c0b62045d2106ecb9825e82b4c910ea222eed
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+      - name: Install the CI prerequisites
+        run: |
+          uname -sm
+          node --version
+          git --version
+          npm ci
+          sudo apt-get update && sudo apt-get install --yes acl libacl1-dev
+      - name: Build and smoke the distribution
+        run: npm run verify:dist
+      - name: Bind production publisher to the package archive
+        run: |
+          sha256sum "dist/configuration-publisher/config-publisher-linux-$(node -p 'process.arch')" | tee "$RUNNER_TEMP/issue82-publishers.sha256"
+          npm run verify:package-archive
+          sha256sum --check "$RUNNER_TEMP/issue82-publishers.sha256"
+      - name: Qualify both native publishers and record the fault-enabled identity
+        run: |
+          npm run test:configuration-publisher
+          sha256sum --check "$RUNNER_TEMP/issue82-publishers.sha256"
+          sha256sum "tests/.native/config-publisher-linux-$(node -p 'process.arch').test" | tee -a "$RUNNER_TEMP/issue82-publishers.sha256"
+      - name: Run both provenance cases once with the built server
+        env:
+          GPT_REPO_TEST_BUILT_SERVER: '1'
+        run: |
+          sha256sum --check "$RUNNER_TEMP/issue82-publishers.sha256"
+          node node_modules/vitest/vitest.mjs run tests/git-ignore-provenance.test.ts --reporter=verbose -t 'tampered or malformed (PROMPT[.]md|run[.]json) keeps verification blocked'
+      - name: Verify publisher continuity after the focused execution
+        run: sha256sum --check "$RUNNER_TEMP/issue82-publishers.sha256"
+      - name: Lint
+        run: npm run lint
+      - name: Public hygiene
+        run: npm run check:public
+      - name: POSIX distinct UID enforcement
+        env:
+          GPT_REPO_REQUIRE_SECURITY_FIXTURES: '1'
+        run: node node_modules/vitest/vitest.mjs run tests/configuration-admin-posix-security.test.ts --reporter=verbose
+      - name: Verify both publisher identities at job completion
+        run: |
+          cat "$RUNNER_TEMP/issue82-publishers.sha256"
+          sha256sum --check "$RUNNER_TEMP/issue82-publishers.sha256"
