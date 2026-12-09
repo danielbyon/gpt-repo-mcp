@@ -470,7 +470,11 @@ describe.skipIf(process.platform === "win32")("owner-local POSIX configuration I
       });
     });
     const time = controlDeadlineTime();
-    const traffic = observePartialTraffic("client");
+    const traffic = observePartialTraffic("client", (socket) => {
+      if (operation !== "reload") return;
+      // Advance after socket creation and before production handles the connection.
+      socket.prependOnceListener("connect", () => time.jumpClockBy(250));
+    });
     try {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
@@ -501,6 +505,7 @@ describe.skipIf(process.platform === "win32")("owner-local POSIX configuration I
       await time.advanceTo(100);
       await traffic.send(socket, reply.subarray(0, 2));
       await time.advanceTo(deadline - 2);
+      expect(outcome).toBeUndefined();
       await traffic.send(socket, reply.subarray(2, 8));
       await time.advanceTo(deadline - 1);
       expect(outcome).toBeUndefined();
@@ -756,7 +761,7 @@ function controlDeadlineTime() {
   };
 }
 
-function observePartialTraffic(side: "client" | "server") {
+function observePartialTraffic(side: "client" | "server", onSocket?: (socket: Socket) => void) {
   let receiver: Socket | undefined;
   let receive: ((chunk: Buffer) => void) | undefined;
   function onData(chunk: Buffer): void {
@@ -766,6 +771,7 @@ function observePartialTraffic(side: "client" | "server") {
   socketObservers[side] = (socket) => {
     receiver = socket;
     receiver.on("data", onData);
+    onSocket?.(receiver);
   };
 
   return {
