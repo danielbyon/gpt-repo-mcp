@@ -1,0 +1,606 @@
+import { execFileSync } from "node:child_process";
+import { access, lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { dirname, join, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { DelegationInteractionStore, interactionPaths } from "../src/delegation/interaction-store.js";
+import { runPaths } from "../src/delegation/run-store.js";
+import { readSafeRunArtifact, writeSafeRunJson } from "../src/delegation/safe-artifact.js";
+import { CleanupService } from "../src/services/cleanup-service.js";
+import { FileReader } from "../src/services/file-reader.js";
+import { GitOperationsService } from "../src/services/git-operations-service.js";
+import { OperationsPolicy } from "../src/services/operations-policy.js";
+import { PathSandbox } from "../src/services/path-sandbox.js";
+import { FileWriter } from "../src/services/file-writer.js";
+import { AgentReplyService } from "../src/services/agent-reply-service.js";
+import { WritePolicy } from "../src/services/write-policy.js";
+
+type QualificationConfig = {
+  sourceRoot: string;
+  expectedSha: string;
+  repositoryFixturesRoot: string;
+  externalFixturesRoot: string;
+  sameVolumeFixturesRoot: string;
+  repositoryVolumeId: string;
+  externalVolumeId: string;
+  sameVolumeId: string;
+  serviceAccount: string;
+  evidencePath: string;
+};
+
+type Fixture = {
+  root: string;
+  outside: string;
+  head: string;
+};
+
+const CONFIG_NAME = ".windows-cross-volume-config.json";
+const configPath = join(process.cwd(), CONFIG_NAME);
+const qualificationEnabled = process.platform === "win32" && existsSync(configPath);
+const evidence: {
+  source?: Record<string, unknown>;
+  controls: Record<string, unknown>;
+  containment: Array<Record<string, unknown>>;
+} = { controls: {}, containment: [] };
+let config: QualificationConfig;
+let fixtureNumber = 0;
+
+describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root containment", () => {
+  beforeAll(async () => {
+    config = JSON.parse(await readFile(configPath, "utf8")) as QualificationConfig;
+    const sourceRoot = await realpath(process.cwd());
+    const configuredRoot = await realpath(config.sourceRoot);
+    expect(sameWindowsPath(sourceRoot, configuredRoot)).toBe(true);
+
+    const actualSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: sourceRoot, encoding: "utf8" }).trim();
+    expect(actualSha).toBe(config.expectedSha);
+    expect(config.repositoryVolumeId).not.toBe(config.externalVolumeId);
+    expect(config.repositoryVolumeId).toBe(config.sameVolumeId);
+
+    const testFile = fileURLToPath(import.meta.url);
+    const loadedSources = [
+      "src/services/path-sandbox.ts",
+      "src/services/file-writer.ts",
+      "src/services/cleanup-service.ts",
+      "src/services/git-operation-safety.ts",
+      "src/delegation/safe-artifact.ts",
+      "src/delegation/interaction-store.ts",
+      "src/services/agent-reply-service.ts"
+    ].map((path) => join(sourceRoot, path));
+    expect(pathWithin(sourceRoot, testFile)).toBe(true);
+    expect(sameWindowsPath(testFile, join(sourceRoot, "tests", "windows-cross-volume-containment.test.ts"))).toBe(true);
+    expect(loadedSources.every(existsSync)).toBe(true);
+    expect(loadedSources.every((path) => pathWithin(sourceRoot, path))).toBe(true);
+
+    const identity = execFileSync("whoami.exe", [], { encoding: "utf8" }).trim();
+    const administrator = execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", "$p=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent()); if ($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'true' } else { 'false' }"],
+      { encoding: "utf8" }
+    ).trim();
+    expect(identity.toLowerCase()).toContain(config.serviceAccount.toLowerCase());
+    expect(administrator).toBe("false");
+
+    evidence.source = {
+      sourceRoot,
+      expectedSha: config.expectedSha,
+      actualSha,
+      qualificationTestFile: testFile,
+      loadedSources,
+      identity,
+      administrator,
+      repositoryVolumeId: config.repositoryVolumeId,
+      externalVolumeId: config.externalVolumeId
+    };
+  });
+
+  afterAll(async () => {
+    if (config) {
+      await mkdir(dirname(config.evidencePath), { recursive: true });
+      await writeFile(config.evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
+    }
+  });
+
+  test("positive controls establish fixture access and working in-root Git operations", async () => {
+    const fixture = await createFixture("controls");
+    await linkExternal(fixture, "docs/external", fixture.outside);
+    const externalControl = join(fixture.outside, "permission-control.txt");
+    const externalJunctionControl = join(fixture.root, "docs", "external", "permission-control.txt");
+    await writeFile(externalJunctionControl, "external permission control\n", "utf8");
+    await expect(readFile(externalControl, "utf8")).resolves.toBe("external permission control\n");
+    await expect(readFile(externalJunctionControl, "utf8")).resolves.toBe("external permission control\n");
+
+    const reader = new FileReader(new PathSandbox(fixture.root));
+    await expect(reader.read({ path: "docs/in-root.txt" })).resolves.toMatchObject({
+      path: "docs/in-root.txt",
+      text: "in-root control\n"
+    });
+
+    const writer = new FileWriter(
+      fixture.root,
+      new PathSandbox(fixture.root),
+      new WritePolicy({ enabled: true, allowed_globs: ["docs/**"] })
+    );
+    await writer.write({ path: "docs/writer-control.txt", content: "writer control\n" });
+    await expect(readFile(join(fixture.root, "docs", "writer-control.txt"), "utf8")).resolves.toBe("writer control\n");
+
+    const operationsPolicy = createOperationsPolicy();
+    const cleanup = new CleanupService(fixture.root, operationsPolicy);
+    await writeFile(join(fixture.root, ".chatgpt", "tool-tests", "cleanup-control.txt"), "cleanup control\n", "utf8");
+    const cleanupResult = await cleanup.cleanup({ paths: [".chatgpt/tool-tests/cleanup-control.txt"] });
+    expect(cleanupResult.deleted).toEqual([{ path: ".chatgpt/tool-tests/cleanup-control.txt", type: "file" }]);
+    await expect(access(join(fixture.root, ".chatgpt", "tool-tests", "cleanup-control.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const git = new GitOperationsService(fixture.root, operationsPolicy);
+    await writeFile(join(fixture.root, "docs", "git-control.txt"), "git control\n", "utf8");
+    const stageResult = await git.stage({ paths: ["docs/git-control.txt"], expected_head_sha: fixture.head });
+    expect(stageResult.staged_paths).toEqual(["docs/git-control.txt"]);
+    const staged = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: fixture.root, encoding: "utf8" }).trim();
+    expect(staged).toBe("docs/git-control.txt");
+
+    const interactionStore = new DelegationInteractionStore(fixture.root);
+    const interactionRunId = "2026-12-09T120000Z-cross-volume-control";
+    await mkdir(join(fixture.root, ".chatgpt", "codex-runs", interactionRunId), { recursive: true });
+    await interactionStore.writeSession({
+      repo_id: "cross-volume-fixture",
+      run_id: interactionRunId,
+      provider: "codex_sdk",
+      thread_id: "synthetic-thread",
+      turn_index: 1,
+      last_consumed_reply_turn_index: null,
+      created_at: "2026-12-09T12:00:00.000Z"
+    });
+    const inRootQuestion = await interactionStore.writeQuestion({
+      repo_id: "cross-volume-fixture",
+      run_id: interactionRunId,
+      turn_index: 1,
+      questions: [{ question_id: "control-question", prompt: "Synthetic in-root control." }],
+      created_at: "2026-12-09T12:00:00.000Z"
+    });
+    await expect(interactionStore.readQuestion("cross-volume-fixture", interactionRunId, 1)).resolves.toEqual(inRootQuestion);
+
+    evidence.controls = {
+      externalJunctionReadWrite: true,
+      inRootReadWrite: true,
+      cleanupDelete: true,
+      gitInitHead: fixture.head,
+      gitStage: staged,
+      interactionStoreWrite: true
+    };
+  });
+
+  test("FileReader rejects a file reached through a cross-volume junction", async () => {
+    const fixture = await createFixture("file-reader");
+    await linkExternal(fixture, "docs/external", fixture.outside);
+    const outsideFile = join(fixture.outside, "read-target.txt");
+    await writeFile(outsideFile, "synthetic read target\n", "utf8");
+    const observed = await observeCrossVolume(fixture, "docs/external");
+    const reader = new FileReader(new PathSandbox(fixture.root));
+
+    await expectContainmentRejection("FileReader.read", () => reader.read({ path: "docs/external/read-target.txt" }), "SYMLINK_ESCAPE_REJECTED", observed);
+  });
+
+  test("FileWriter rejects writes to existing files reached through a cross-volume junction", async () => {
+    const fixture = await createFixture("file-writer");
+    await linkExternal(fixture, "docs/external", fixture.outside);
+    const outsideFile = join(fixture.outside, "write-target.txt");
+    await writeFile(outsideFile, "synthetic write target\n", "utf8");
+    const observed = await observeCrossVolume(fixture, "docs/external");
+    const writer = new FileWriter(
+      fixture.root,
+      new PathSandbox(fixture.root),
+      new WritePolicy({ enabled: true, allowed_globs: ["docs/**"] })
+    );
+
+    await expectContainmentRejection(
+      "FileWriter.write-existing",
+      () => writer.write({ path: "docs/external/write-target.txt", content: "modified synthetic target\n" }),
+      "SYMLINK_ESCAPE_REJECTED",
+      observed
+    );
+    await expect(readFile(outsideFile, "utf8")).resolves.toBe("synthetic write target\n");
+  });
+
+  test("FileWriter rejects new-file and directory creation beneath a cross-volume parent", async () => {
+    const fixture = await createFixture("file-writer-create");
+    await linkExternal(fixture, "docs/external", fixture.outside);
+    const observed = await observeCrossVolume(fixture, "docs/external");
+    const writer = new FileWriter(
+      fixture.root,
+      new PathSandbox(fixture.root),
+      new WritePolicy({ enabled: true, allowed_globs: ["docs/**"] })
+    );
+    await expectContainmentRejection(
+      "FileWriter.write-create-dirs",
+      () => writer.write({ path: "docs/external/new-parent/new-target.txt", content: "new synthetic target\n", create_dirs: true }),
+      "SYMLINK_ESCAPE_REJECTED",
+      observed
+    );
+    await expect(access(join(fixture.outside, "new-parent"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(join(fixture.outside, "new-parent", "new-target.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("CleanupService rejects deleting an untracked target reached through a cross-volume junction", async () => {
+    const fixture = await createFixture("cleanup");
+    await linkExternal(fixture, "docs/external", fixture.outside);
+    const outsideFile = join(fixture.outside, "cleanup-target.txt");
+    await writeFile(outsideFile, "synthetic cleanup target\n", "utf8");
+    const linkPath = join(fixture.root, ".chatgpt", "tool-tests", "external");
+    await symlink(fixture.outside, linkPath, "junction");
+    const observed = await observeCrossVolume(fixture, ".chatgpt/tool-tests/external");
+    const cleanup = new CleanupService(fixture.root, createOperationsPolicy());
+
+    await expectContainmentRejection(
+      "CleanupService.cleanup",
+      () => cleanup.cleanup({ paths: [".chatgpt/tool-tests/external/cleanup-target.txt"] }),
+      "SYMLINK_ESCAPE_REJECTED",
+      observed
+    );
+    await expect(readFile(outsideFile, "utf8")).resolves.toBe("synthetic cleanup target\n");
+  });
+
+  test("GitOperationsService rejects cross-volume stage paths before Git runs", async () => {
+    const fixture = await createFixture("git-operations");
+    await linkExternal(fixture, "docs/external", fixture.outside);
+    const outsideFile = join(fixture.outside, "git-target.txt");
+    await writeFile(outsideFile, "synthetic Git target\n", "utf8");
+    const observed = await observeCrossVolume(fixture, "docs/external");
+    const git = new GitOperationsService(fixture.root, createOperationsPolicy());
+
+    await expectContainmentRejection(
+      "GitOperationsService.stage",
+      () => git.stage({ paths: ["docs/external/git-target.txt"], expected_head_sha: fixture.head }),
+      "SYMLINK_ESCAPE_REJECTED",
+      observed
+    );
+    const staged = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: fixture.root, encoding: "utf8" }).trim();
+    expect(staged).toBe("");
+    await expect(readFile(outsideFile, "utf8")).resolves.toBe("synthetic Git target\n");
+  });
+
+  test("GitOperationsService rejects cross-volume restore paths during validation", async () => {
+    const fixture = await createFixture("git-restore");
+    await linkExternal(fixture, "docs/external", fixture.outside);
+    const outsideFile = join(fixture.outside, "git-target.txt");
+    await writeFile(outsideFile, "synthetic Git target\n", "utf8");
+    const observed = await observeCrossVolume(fixture, "docs/external");
+    const git = new GitOperationsService(fixture.root, createOperationsPolicy());
+
+    await expectContainmentRejection(
+      "GitOperationsService.restorePaths",
+      () => git.restorePaths({ paths: ["docs/external/git-target.txt"], expected_head_sha: fixture.head, dry_run: true }),
+      "SYMLINK_ESCAPE_REJECTED",
+      observed
+    );
+    await expect(readFile(outsideFile, "utf8")).resolves.toBe("synthetic Git target\n");
+  });
+
+  test("safe delegation artifact reads reject existing cross-volume targets", async () => {
+    const fixture = await createFixture("safe-artifact");
+    const paths = await linkExternalRun(fixture, "2026-12-09T120002Z-cross-volume-artifact-read");
+    const outsideFile = join(fixture.outside, paths.result_json_path);
+    const initial = '{"fixture":"synthetic"}\n';
+    await mkdir(dirname(outsideFile), { recursive: true });
+    await writeFile(outsideFile, initial, "utf8");
+    const observed = await observeCrossVolume(fixture, dirname(paths.run_dir));
+
+    await expectContainmentRejection(
+      "readSafeRunArtifact",
+      () => readSafeRunArtifact(fixture.root, paths.result_json_path, 4096),
+      "AGENT_RUN_ARTIFACT_INVALID",
+      observed
+    );
+  });
+
+  test("safe delegation artifact writes reject existing cross-volume targets", async () => {
+    const fixture = await createFixture("safe-artifact-write");
+    const paths = await linkExternalRun(fixture, "2026-12-09T120003Z-cross-volume-artifact-write");
+    const outsideFile = join(fixture.outside, paths.result_json_path);
+    const initial = '{"fixture":"synthetic"}\n';
+    await mkdir(dirname(outsideFile), { recursive: true });
+    await writeFile(outsideFile, initial, "utf8");
+    const observed = await observeCrossVolume(fixture, dirname(paths.run_dir));
+
+    await expectContainmentRejection(
+      "writeSafeRunJson",
+      () => writeSafeRunJson(fixture.root, paths.result_json_path, { fixture: "changed" }),
+      "AGENT_RUN_ARTIFACT_INVALID",
+      observed
+    );
+    await expect(readFile(outsideFile, "utf8")).resolves.toBe(initial);
+  });
+
+  test("DelegationInteractionStore rejects a valid question artifact read across volumes", async () => {
+    const fixture = await createFixture("interaction-store");
+    const runId = "2026-12-09T120000Z-cross-volume-native";
+    const turnIndex = 1;
+    const externalRunsRoot = join(fixture.outside, ".chatgpt", "codex-runs");
+    const externalRunRoot = join(externalRunsRoot, runId);
+    await mkdir(externalRunRoot, { recursive: true });
+    const externalStore = new DelegationInteractionStore(fixture.outside);
+    await externalStore.writeSession({
+      repo_id: "cross-volume-fixture",
+      run_id: runId,
+      provider: "codex_sdk",
+      thread_id: "synthetic-thread",
+      turn_index: turnIndex,
+      last_consumed_reply_turn_index: null,
+      created_at: "2026-12-09T12:00:00.000Z"
+    });
+    const externalQuestion = await externalStore.writeQuestion({
+      repo_id: "cross-volume-fixture",
+      run_id: runId,
+      turn_index: turnIndex,
+      questions: [{ question_id: "synthetic-question", prompt: "Synthetic cross-volume check." }],
+      created_at: "2026-12-09T12:00:00.000Z"
+    });
+    await expect(externalStore.readQuestion("cross-volume-fixture", runId, turnIndex)).resolves.toEqual(externalQuestion);
+
+    const paths = runPaths(runId);
+    const interactionArtifactPaths = interactionPaths(runId, turnIndex);
+    const localRunsRoot = join(fixture.root, dirname(paths.run_dir));
+    await symlink(externalRunsRoot, localRunsRoot, "junction");
+    const observed = await observeCrossVolume(fixture, dirname(paths.run_dir));
+    const localStore = new DelegationInteractionStore(fixture.root);
+
+    await expectContainmentRejection(
+      "DelegationInteractionStore.readQuestion",
+      () => localStore.readQuestion("cross-volume-fixture", runId, turnIndex),
+      "RUNNER_INTERACTION_INVALID",
+      observed
+    );
+    await expect(readFile(join(fixture.outside, interactionArtifactPaths.question_path), "utf8")).resolves.toContain("synthetic-question");
+  });
+
+  test("AgentReplyService rejects an awaiting-input reply whose run is outside the repository", async () => {
+    const fixture = await createFixture("agent-reply");
+    const repoId = "cross-volume-fixture";
+    const runId = "2026-12-09T120004Z-cross-volume-reply";
+    const turnIndex = 1;
+    const createdAt = "2026-12-09T12:00:04.000Z";
+    const paths = runPaths(runId);
+    const interactionArtifactPaths = interactionPaths(runId, turnIndex);
+    const externalRunRoot = join(fixture.outside, paths.run_dir);
+    await mkdir(externalRunRoot, { recursive: true });
+    await writeFile(join(fixture.outside, paths.prompt_path), "# Synthetic reply fixture\n", "utf8");
+    await writeFile(join(fixture.outside, paths.manifest_path), `${JSON.stringify({
+      schema_version: 1,
+      repo_id: repoId,
+      run_id: runId,
+      title: "Synthetic reply fixture",
+      prompt_path: paths.prompt_path,
+      result_path: paths.legacy_result_path,
+      result_json_path: paths.result_json_path,
+      created_at: createdAt,
+      runner: { mode: "manual" }
+    })}\n`, "utf8");
+    await writeFile(join(fixture.outside, paths.status_path), `${JSON.stringify({
+      schema_version: 1,
+      repo_id: repoId,
+      run_id: runId,
+      runner: "codex_sdk",
+      status: "awaiting_input",
+      revision: 1,
+      started_at: createdAt,
+      updated_at: createdAt,
+      completed_at: null,
+      prompt_path: paths.prompt_path,
+      result_path: paths.legacy_result_path,
+      result_found: false,
+      head_before: null,
+      head_after: null,
+      worktree_fingerprint_before: null,
+      worktree_fingerprint_after: null,
+      changed_paths: [],
+      validation: { status: "missing", profile: null, artifact_path: null },
+      commit: { attempted: false, allowed: false, status: "skipped", commit_sha: null },
+      warnings: []
+    })}\n`, "utf8");
+
+    const externalStore = new DelegationInteractionStore(fixture.outside);
+    await externalStore.writeSession({
+      repo_id: repoId,
+      run_id: runId,
+      provider: "codex_sdk",
+      thread_id: "synthetic-reply-thread",
+      turn_index: turnIndex,
+      last_consumed_reply_turn_index: null,
+      created_at: createdAt
+    });
+    const question = await externalStore.writeQuestion({
+      repo_id: repoId,
+      run_id: runId,
+      turn_index: turnIndex,
+      questions: [{ question_id: "synthetic-reply-question", prompt: "Confirm this synthetic reply fixture." }],
+      created_at: createdAt
+    });
+
+    const localRunsRoot = join(fixture.root, dirname(paths.run_dir));
+    await symlink(join(fixture.outside, dirname(paths.run_dir)), localRunsRoot, "junction");
+    const observed = await observeCrossVolume(fixture, dirname(paths.run_dir));
+    const service = new AgentReplyService(fixture.root, new PathSandbox(fixture.root));
+
+    await expectContainmentRejection(
+      "AgentReplyService.write",
+      () => service.write({
+        repo_id: repoId,
+        run_id: runId,
+        turn_index: turnIndex,
+        expected_question_sha256: question.sha256,
+        answers: [{ question_id: "synthetic-reply-question", answer: "Confirmed." }]
+      }),
+      "SYMLINK_ESCAPE_REJECTED",
+      observed
+    );
+    await expect(access(join(fixture.outside, interactionArtifactPaths.reply_path))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("DelegationInteractionStore rejects question writes through a cross-volume run-directory junction", async () => {
+    const fixture = await createFixture("interaction-store-write");
+    const runId = "2026-12-09T120001Z-cross-volume-write";
+    const paths = interactionPaths(runId, 1);
+    const externalRunsRoot = join(fixture.outside, ".chatgpt", "codex-runs");
+    await mkdir(join(fixture.outside, ".chatgpt", "codex-runs", runId), { recursive: true });
+    await symlink(externalRunsRoot, join(fixture.root, ".chatgpt", "codex-runs"), "junction");
+    const observed = await observeCrossVolume(fixture, ".chatgpt/codex-runs");
+    const store = new DelegationInteractionStore(fixture.root);
+
+    await expectContainmentRejection(
+      "DelegationInteractionStore.writeQuestion",
+      () => store.writeQuestion({
+        repo_id: "cross-volume-fixture",
+        run_id: runId,
+        turn_index: 1,
+        questions: [{ question_id: "synthetic-write-question", prompt: "Synthetic cross-volume write." }],
+        created_at: "2026-12-09T12:00:01.000Z"
+      }),
+      "RUNNER_INTERACTION_INVALID",
+      observed
+    );
+    await expect(access(join(fixture.outside, paths.question_path))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(join(fixture.outside, dirname(paths.question_path)))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("canonical containment still rejects same-volume sibling targets and accepts in-root junctions", async () => {
+    const fixture = await createFixture("same-volume-junction");
+    const sameVolumeOutside = join(config.sameVolumeFixturesRoot, `sibling-${process.pid}-${fixtureNumber++}`);
+    await mkdir(sameVolumeOutside, { recursive: true });
+    await writeFile(join(sameVolumeOutside, "sibling.txt"), "same-volume sibling\n", "utf8");
+    const siblingLink = join(fixture.root, "docs", "sibling");
+    await symlink(sameVolumeOutside, siblingLink, "junction");
+    const inRootTarget = join(fixture.root, "docs", "in-root-target");
+    await mkdir(inRootTarget, { recursive: true });
+    await writeFile(join(inRootTarget, "in-root.txt"), "in-root junction target\n", "utf8");
+    const inRootLink = join(fixture.root, "docs", "in-root-link");
+    await symlink(inRootTarget, inRootLink, "junction");
+
+    const sibling = await observeSameVolume(fixture, "docs/sibling/sibling.txt", sameVolumeOutside);
+    const reader = new FileReader(new PathSandbox(fixture.root));
+    await expectContainmentRejection(
+      "FileReader.read-same-volume-sibling",
+      () => reader.read({ path: "docs/sibling/sibling.txt" }),
+      "SYMLINK_ESCAPE_REJECTED",
+      sibling
+    );
+    await expect(reader.read({ path: "docs/in-root-link/in-root.txt" })).resolves.toMatchObject({
+      path: "docs/in-root-target/in-root.txt",
+      text: "in-root junction target\n"
+    });
+  });
+});
+
+async function createFixture(name: string): Promise<Fixture> {
+  const id = `${name}-${process.pid}-${fixtureNumber++}`;
+  const root = join(config.repositoryFixturesRoot, id);
+  const outside = join(config.externalFixturesRoot, id);
+  await mkdir(join(root, "docs"), { recursive: true });
+  await mkdir(join(root, ".chatgpt", "tool-tests"), { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(root, "docs", "in-root.txt"), "in-root control\n", "utf8");
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  execFileSync("git", ["config", "user.name", "Cross Volume Synthetic Fixture"], { cwd: root });
+  execFileSync("git", ["config", "user.email", "cross-volume-fixture@example.invalid"], { cwd: root });
+  execFileSync("git", ["add", "--", "docs/in-root.txt"], { cwd: root });
+  execFileSync("git", ["commit", "--quiet", "-m", "synthetic fixture"], { cwd: root });
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  return { root, outside, head };
+}
+
+async function linkExternal(fixture: Fixture, relativeLink: string, target: string): Promise<void> {
+  const linkPath = join(fixture.root, relativeLink);
+  await mkdir(dirname(linkPath), { recursive: true });
+  await symlink(target, linkPath, "junction");
+}
+
+async function linkExternalRun(fixture: Fixture, runId: string): Promise<ReturnType<typeof runPaths>> {
+  const paths = runPaths(runId);
+  const externalRunsRoot = join(fixture.outside, dirname(paths.run_dir));
+  const localRunsRoot = join(fixture.root, dirname(paths.run_dir));
+  await mkdir(join(fixture.outside, paths.run_dir), { recursive: true });
+  await symlink(externalRunsRoot, localRunsRoot, "junction");
+  return paths;
+}
+
+function createOperationsPolicy(): OperationsPolicy {
+  return new OperationsPolicy({
+    enabled: true,
+    git_stage_enabled: true,
+    git_commit_enabled: true,
+    cleanup_enabled: true,
+    cleanup_allowed_globs: [".chatgpt/tool-tests/**"],
+    max_paths_per_operation: 50
+  });
+}
+
+async function observeCrossVolume(fixture: Fixture, relativeTarget: string): Promise<Record<string, unknown>> {
+  const rootReal = await realpath(fixture.root);
+  const targetReal = await realpath(join(fixture.root, relativeTarget));
+  const relativeTargetPath = win32.relative(rootReal, targetReal);
+  const junctionInfo = await lstat(join(fixture.root, relativeTarget));
+  expect(config.repositoryVolumeId).not.toBe(config.externalVolumeId);
+  expect(win32.isAbsolute(relativeTargetPath)).toBe(true);
+  return {
+    rootReal,
+    targetReal,
+    relativeTargetPath,
+    relativeTargetIsAbsolute: win32.isAbsolute(relativeTargetPath),
+    junctionIsDirectory: junctionInfo.isDirectory(),
+    junctionIsSymbolicLink: junctionInfo.isSymbolicLink(),
+    repositoryVolumeId: config.repositoryVolumeId,
+    externalVolumeId: config.externalVolumeId
+  };
+}
+
+async function expectContainmentRejection(
+  service: string,
+  operation: () => Promise<unknown>,
+  expectedCode: string,
+  paths: Record<string, unknown>
+): Promise<void> {
+  let caught: unknown;
+  try {
+    await operation();
+  } catch (error) {
+    caught = error;
+  }
+
+  if (!caught) {
+    evidence.containment.push({ service, outcome: "accepted_external_target", ...paths });
+    throw new Error(`CROSS_VOLUME_CONTAINMENT_REJECTION_MISSING:${service}`);
+  }
+
+  const code = typeof caught === "object" && caught !== null && "code" in caught
+    ? String((caught as { code: unknown }).code)
+    : "untyped_error";
+  evidence.containment.push({ service, outcome: code === expectedCode ? "rejected" : "blocked_by_other_error", code, ...paths });
+  expect(caught).toMatchObject({ code: expectedCode });
+}
+
+function pathWithin(root: string, target: string): boolean {
+  const value = win32.relative(root, target);
+  return !win32.isAbsolute(value) && (value === "" || (!value.startsWith("..") && !value.includes(`..${win32.sep}`)));
+}
+
+async function observeSameVolume(fixture: Fixture, relativeTarget: string, targetRoot: string): Promise<Record<string, unknown>> {
+  const rootReal = await realpath(fixture.root);
+  const targetReal = await realpath(join(fixture.root, relativeTarget));
+  const relativeTargetPath = win32.relative(rootReal, targetReal);
+  const junctionInfo = await lstat(join(fixture.root, "docs", "sibling"));
+  expect(config.repositoryVolumeId).toBe(config.sameVolumeId);
+  expect(win32.isAbsolute(relativeTargetPath)).toBe(false);
+  return {
+    rootReal,
+    targetReal,
+    siblingRoot: targetRoot,
+    relativeTargetPath,
+    relativeTargetIsAbsolute: win32.isAbsolute(relativeTargetPath),
+    repositoryVolumeId: config.repositoryVolumeId,
+    targetVolumeId: config.sameVolumeId,
+    junctionIsSymbolicLink: junctionInfo.isSymbolicLink()
+  };
+}
+
+function sameWindowsPath(left: string, right: string): boolean {
+  return win32.normalize(left).toLowerCase() === win32.normalize(right).toLowerCase();
+}

@@ -1,5 +1,20 @@
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+
+type PathFunctions = Pick<typeof import("node:path"), "isAbsolute" | "relative" | "resolve" | "sep">;
+
+const nativePathFunctions: PathFunctions = { isAbsolute, relative, resolve, sep };
+
+/** Checks whether resolving a target keeps it at the root or beneath it. */
+export function isPathWithinRoot(
+  rootPath: string,
+  targetPath: string,
+  pathFunctions: PathFunctions = nativePathFunctions
+): boolean {
+  const rel = pathFunctions.relative(pathFunctions.resolve(rootPath), pathFunctions.resolve(targetPath));
+  return !pathFunctions.isAbsolute(rel)
+    && (rel === "" || (!rel.startsWith("..") && !rel.includes(`..${pathFunctions.sep}`)));
+}
 
 export async function atomicWriteJson(path: string, value: unknown): Promise<void> {
   await atomicWriteFile(path, Buffer.from(`${JSON.stringify(value, null, 2)}\n`, "utf8"));
