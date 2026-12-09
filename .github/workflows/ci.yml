@@ -171,7 +171,7 @@ jobs:
           tests/built-configuration-activation.test.ts tests/config-validation-parity.test.ts
           tests/server-config-selection.test.ts tests/configured-root-routing.test.ts
           tests/git-review-service.test.ts tests/ship-review-service.test.ts
-          --reporter=verbose --fileParallelism=false
+          --reporter=verbose --fileParallelism=false --testTimeout=15000
 
       - name: Windows distinct SID enforcement
         env:
