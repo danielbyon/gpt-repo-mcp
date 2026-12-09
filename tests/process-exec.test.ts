@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 import { runProcessWithTail } from "../src/services/process-exec.js";
@@ -569,6 +569,7 @@ describe("runProcessWithTail", () => {
       GPT_REPO_PROCESS_HOST_TEST_FAULT: "job-terminate"
     }, true);
     let pids: { leader: number; descendant: number } | undefined;
+    const errors: unknown[] = [];
     try {
       pids = await waitForWindowsDescendantSpawn(invocation, pidPath);
       await waitForWindowsDescendantReady(invocation, pids, readyPath);
@@ -578,13 +579,21 @@ describe("runProcessWithTail", () => {
 
       expect(result).toMatchObject({ cancelled: true, cleanup_confirmed: false, signal: "SIGKILL" });
       await expectProcessGone(pids.descendant);
-    } finally {
-      try {
-        await cleanupWindowsInvocation(invocation, pidPath, readyPath, pids);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+    } catch (error) {
+      errors.push(error);
     }
+    try {
+      await cleanupWindowsInvocation(invocation, pidPath, readyPath, pids);
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await rm(root, { recursive: true, force: true });
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, "Windows process assertions and teardown reported multiple failures.");
   }, 7_000);
 
   posixTest("kills only the process group belonging to the cancelled invocation", async () => {
@@ -679,7 +688,9 @@ function startWindowsLeaderExitTree(
     ...baseInput,
     executable: process.execPath,
     args: ["-e", leaderScript],
-    cwd: root,
+    // All marker paths are absolute. Keep the process tree's working directory
+    // outside the disposable marker directory so it cannot hold that directory open.
+    cwd: dirname(root),
     timeout_ms: timeoutMs,
     signal: controller.signal,
     env
@@ -795,6 +806,7 @@ async function cleanupWindowsInvocation(
 
   await writeFile(cleanupPathFor(readyPath), "stop");
   await waitForFile(exitPathFor(readyPath), PROCESS_GONE_TIMEOUT_MS);
+  await expectProcessGone(pids.descendant);
 }
 
 function cleanupPathFor(readyPath: string): string {

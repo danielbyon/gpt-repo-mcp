@@ -14,6 +14,8 @@ const MAX_GIT_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_GIT_ERROR_BYTES = 16 * 1024;
 const GIT_COMMAND_TIMEOUT_MS = 15_000;
 const MAX_EXECUTABLE_BYTES = 128 * 1024 * 1024;
+const MAX_POSIX_NODE_RUNTIME_BYTES = 160 * 1024 * 1024;
+const EXECUTABLE_HASH_CHUNK_BYTES = 1024 * 1024;
 
 export type ValidationIndexEntry = {
   path: string;
@@ -243,11 +245,36 @@ export async function readContainedRegularFile(root: string, relativePath: strin
 }
 
 /** Resolves and hashes the executable that a validation command will find on its PATH. */
-export async function captureExecutableIdentity(
+export function captureExecutableIdentity(
   root: string,
   executable: string,
   pathValue: string,
   platform: NodeJS.Platform = process.platform
+): Promise<ValidationExecutableIdentity> {
+  return captureBoundedExecutableIdentity(root, executable, pathValue, platform, MAX_EXECUTABLE_BYTES);
+}
+
+/** Captures the selected runtime for a validation command and its receipt. */
+export function captureValidationRuntimeIdentity(
+  root: string,
+  commandExecutable: string,
+  executable: string,
+  pathValue: string,
+  platform: NodeJS.Platform = process.platform
+): Promise<ValidationExecutableIdentity> {
+  // POSIX npm validation uses the fixed npm command with a separately selected Node runtime.
+  const maxBytes = platform !== "win32" && commandExecutable === "npm"
+    ? MAX_POSIX_NODE_RUNTIME_BYTES
+    : MAX_EXECUTABLE_BYTES;
+  return captureBoundedExecutableIdentity(root, executable, pathValue, platform, maxBytes);
+}
+
+async function captureBoundedExecutableIdentity(
+  root: string,
+  executable: string,
+  pathValue: string,
+  platform: NodeJS.Platform,
+  maxBytes: number
 ): Promise<ValidationExecutableIdentity> {
   const candidates = executable.includes("/") || executable.includes("\\")
     ? [isAbsolute(executable) ? executable : resolve(root, executable)]
@@ -266,22 +293,33 @@ export async function captureExecutableIdentity(
       realPath = await realpath(candidate);
       handle = await open(realPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
       const before = await handle.stat();
-      if (!before.isFile() || (platform !== "win32" && (before.mode & 0o111) === 0) || before.size > MAX_EXECUTABLE_BYTES) {
+      if (!before.isFile() || (platform !== "win32" && (before.mode & 0o111) === 0) || before.size > maxBytes) {
         throw new Error("unbounded or non-executable file");
       }
       if (platform !== "win32") await access(realPath, fsConstants.X_OK);
-      const bytes = await handle.readFile();
+      const hash = createHash("sha256");
+      const buffer = Buffer.allocUnsafe(Math.min(EXECUTABLE_HASH_CHUNK_BYTES, before.size + 1));
+      let bytesHashed = 0;
+      for (;;) {
+        // Probe for EOF without hashing any bytes past the original size.
+        const length = Math.min(buffer.length, before.size - bytesHashed + 1);
+        const { bytesRead } = await handle.read(buffer, 0, length, bytesHashed);
+        if (bytesRead === 0) break;
+        bytesHashed += bytesRead;
+        if (bytesHashed > before.size || bytesHashed > maxBytes) throw new Error("executable grew while being read");
+        hash.update(buffer.subarray(0, bytesRead));
+      }
       const after = await handle.stat();
       const pathAfter = await lstat(candidate);
-      if (!sameIdentity(before, after) || !sameIdentity(pathInfo, pathAfter) || bytes.length !== after.size || pathInfo.isSymbolicLink() && await realpath(candidate) !== realPath) {
+      if (!sameIdentity(before, after) || !sameIdentity(pathInfo, pathAfter) || bytesHashed !== after.size || pathInfo.isSymbolicLink() && await realpath(candidate) !== realPath) {
         throw new Error("executable changed while being read");
       }
       return {
         path_sha256: createHash("sha256").update(resolve(candidate)).digest("hex"),
         real_path_sha256: createHash("sha256").update(realPath).digest("hex"),
-        size_bytes: bytes.length,
+        size_bytes: bytesHashed,
         mode_bits: after.mode & 0o7777,
-        sha256: createHash("sha256").update(bytes).digest("hex")
+        sha256: hash.digest("hex")
       };
     } catch {
       throw unverified("A validation executable changed or could not be verified.");

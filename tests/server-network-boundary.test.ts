@@ -5,6 +5,7 @@ import { request } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import { redactSensitiveText } from "../src/runtime/result-envelope.js";
 
@@ -350,9 +351,25 @@ async function startServer(extraEnv: Record<string, string> = {}): Promise<Start
   let output = "";
   const outputEvents = new EventEmitter();
   // Windows CI builds the server before this suite. Reuse it to keep TypeScript loading outside each listener deadline.
-  const serverArgs = process.env.GPT_REPO_TEST_BUILT_SERVER === "1"
-    ? ["dist/server.js"]
-    : ["--import", "tsx", "src/server.ts"];
+  const built = process.env.GPT_REPO_TEST_BUILT_SERVER === "1";
+  const entrypoint = built ? "dist/server.js" : "src/server.ts";
+  const loaderArgs = built ? [] : ["--import", "tsx"];
+  // Windows terminates the child for SIGTERM. Use an IPC message to exercise
+  // the server's shutdown handler and let it close the native IPC helper.
+  const windows = process.platform === "win32";
+  const serverArgs = windows ? [
+    ...loaderArgs, "--input-type=module", "-e",
+    [
+      "const startup = import(process.argv[1]);",
+      "process.once('message', async () => {",
+      "  await startup;",
+      "  process.disconnect();",
+      "  process.emit('SIGTERM');",
+      "});",
+      "await startup;"
+    ].join("\n"),
+    pathToFileURL(join(process.cwd(), entrypoint)).href
+  ] : [...loaderArgs, entrypoint];
   const child = spawn(process.execPath, serverArgs, {
     cwd: process.cwd(),
     env: {
@@ -364,14 +381,14 @@ async function startServer(extraEnv: Record<string, string> = {}): Promise<Start
       PORT: String(port),
       ...extraEnv
     },
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: windows ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"]
   });
   const recordOutput = (chunk: Buffer): void => {
     output += chunk.toString();
     outputEvents.emit("change");
   };
-  child.stdout.on("data", recordOutput);
-  child.stderr.on("data", recordOutput);
+  child.stdout?.on("data", recordOutput);
+  child.stderr?.on("data", recordOutput);
   let resolveClosed!: () => void;
   let rejectClosed!: (error: unknown) => void;
   const closed = new Promise<void>((resolve, reject) => {
@@ -771,11 +788,17 @@ async function stopChild(server: StartedServer): Promise<void> {
     await server.closed;
     return;
   }
-  child.kill("SIGTERM");
-  // Allow the two-second IPC startup and shutdown bounds to finish before force-stopping the fixture server.
-  if (!await waitForExit(child, 5_000)) {
+  const windows = process.platform === "win32";
+  if (windows) child.send("shutdown");
+  else child.kill("SIGTERM");
+  // Allow the existing IPC startup and shutdown bounds to finish before stopping the fixture.
+  const exited = await waitForExit(child, 5_000);
+  if (!exited) {
     child.kill("SIGKILL");
     if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
   }
   await server.closed;
+  if (windows && (!exited || child.exitCode !== 0 || server.output().includes("administrative IPC cleanup was incomplete"))) {
+    throw new Error(`Windows server fixture did not shut down cleanly.\n${server.output()}`);
+  }
 }

@@ -4,7 +4,10 @@ This guide gets a local GPT Repo MCP (`gpt-repo-mcp`) server configured for appr
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 26 LTS (26.x) with its bundled npm. Check `node --version` and
+  `npm --version` in the shell or service account that launches GPT Repo MCP.
+  See [Migration](MIGRATION.md#upgrade-the-server-runtime-to-nodejs-26) for
+  an existing installation.
 - npm
 - git
 - On Windows, Visual Studio C++ build tools for the installed Node architecture

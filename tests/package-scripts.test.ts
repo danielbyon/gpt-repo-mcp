@@ -13,7 +13,7 @@ describe("package startup scripts", () => {
 
     expect(pkg.bin?.["gpt-repo"]).toBe("dist/cli/connect-gpt.js");
     expect(pkg.bin?.["connect-gpt"]).toBe("dist/cli/connect-gpt.js");
-    expect(pkg.engines?.node).toBe(">=20");
+    expect(pkg.engines?.node).toBe(">=26 <27");
     expect(pkg.scripts?.mcp).toBe("GPT_REPO_CONFIG=./config.local.json PORT=8787 npm run dev");
     expect(pkg.scripts?.tunnel).toContain("--log=stdout");
     expect(pkg.scripts?.connect).toBe("node scripts/connect-dev.mjs");

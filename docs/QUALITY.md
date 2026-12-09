@@ -80,7 +80,7 @@ selecting another issue; cached status is not authoritative. See
 
 ## Required Verification
 
-Install dependencies with `npm ci`. Run the tests for the code you changed, then run the routine checks:
+Install dependencies with `npm ci --engine-strict`. Run the tests for the code you changed, then run the routine checks:
 
 ```bash
 npm run typecheck
@@ -93,7 +93,16 @@ git diff --check "$(git merge-base HEAD origin/main)"
 
 Use the candidate's base commit for the diff check so it includes committed and uncommitted tracked changes.
 
-CI runs the full Vitest suite on Linux with Node 20 and 22. On Windows Server 2025, both Node versions run the scoped process, server, contract, receipt, and package cases. Each Windows job builds the production and fault-injection helpers once, then checks the packed archive against the production helper digest. The Windows network tests start the built server. The issue-readiness CLI tests run on Node 20 on each OS.
+CI uses Node 26 on Ubuntu, Windows Server 2025, and macOS 15 Intel. Ubuntu
+runs the full Vitest suite. Windows and macOS run their platform-specific
+selections. The issue-readiness CLI tests run on Ubuntu and Windows.
+
+Windows verifies the packed archive against the production helper digests,
+then installs that same archive in a temporary directory for the CLI and
+server smoke. Both the Windows network tests and the configuration integration
+tests use the built server. The Windows validation suite also runs an approved
+repository fixture through its own pinned Node and bundled npm while the test
+harness runs on Node 26.
 
 Linux CI builds the production configuration publisher during distribution
 verification. The archive check compares the packed binary with that build.

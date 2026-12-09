@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import process from "node:process";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -53,7 +53,7 @@ export function verifyPackageArchiveInventory(entries, platform = process.platfo
   }
 }
 
-async function verifyPackageArchive() {
+async function verifyPackageArchive(installSmoke) {
   const npmCliPath = process.env.npm_execpath;
   if (!npmCliPath || !isAbsolute(npmCliPath) || basename(npmCliPath).toLowerCase() !== "npm-cli.js") {
     throw new Error("Run this check as an npm script so it can use the active Node executable and npm CLI.");
@@ -157,8 +157,10 @@ async function verifyPackageArchive() {
     process.stdout.write([
       `Verified ${packageMetadata.name}@${packageMetadata.version}:`,
       `  files: ${packageFiles.join(", ")}`,
-      ...helperDigests.map((digest) => `  ${digest}`)
+      ...helperDigests.map((digest) => `  ${digest}`),
+      `  archive: SHA-256 ${sha256(archive)}`
     ].join("\n") + "\n");
+    if (installSmoke) await smokeVerifiedArchive(packageDirectory, archivePath, npmCliPath);
   } catch (error) {
     verificationError = error;
   }
@@ -173,6 +175,38 @@ async function verifyPackageArchive() {
   }
 
   if (verificationError) throw verificationError;
+}
+
+/** Installs the same archive whose entries and native digests passed verification. */
+async function smokeVerifiedArchive(packageDirectory, archivePath, npmCliPath) {
+  const installDirectory = join(await realpath(packageDirectory), "install");
+  const configPath = join(packageDirectory, "config.json");
+  await mkdir(installDirectory);
+  await writeFile(configPath, JSON.stringify({ repos: [], limits: {} }), "utf8");
+  const commandOptions = {
+    cwd: installDirectory,
+    encoding: "utf8",
+    timeout: COMMAND_TIMEOUT_MS,
+    maxBuffer: OUTPUT_LIMIT_BYTES,
+    windowsHide: true
+  };
+
+  await execFileAsync(process.execPath, [
+    npmCliPath, "install", "--omit=dev", "--engine-strict",
+    "--no-audit", "--no-fund", await realpath(archivePath)
+  ], commandOptions);
+  const installedPackage = join(installDirectory, "node_modules", "gpt-repo-mcp");
+  const { stdout: tree } = await execFileAsync(process.execPath, [
+    npmCliPath, "ls", "--omit=dev", "--all"
+  ], commandOptions);
+  const installedOptions = { ...commandOptions, cwd: installedPackage };
+  const { stdout: cli } = await execFileAsync(process.execPath, [
+    "dist/cli/connect-gpt.js", "check", "--config", configPath
+  ], installedOptions);
+  const { stdout: smoke } = await execFileAsync(process.execPath, [
+    join(projectRoot, "scripts", "smoke-dist-server.mjs")
+  ], installedOptions);
+  process.stdout.write(tree + cli + smoke);
 }
 
 function readTarGzip(compressedArchive) {
@@ -233,7 +267,12 @@ function sha256(bytes) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  await verifyPackageArchive().catch((error) => {
+  const args = process.argv.slice(2);
+  const installSmoke = args.length === 1 && args[0] === "--install-smoke";
+  await Promise.resolve().then(() => {
+    if (args.length && !installSmoke) throw new Error("Usage: npm run verify:package-archive -- [--install-smoke]");
+    return verifyPackageArchive(installSmoke);
+  }).catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;
   });

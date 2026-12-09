@@ -9,7 +9,7 @@ import { GitService } from "./git-service.js";
 import { OperationsPolicy } from "./operations-policy.js";
 import { validateRepoPath } from "./path-sandbox.js";
 import { DelegationGateService } from "./delegation-gate-service.js";
-import { canonicalSha256, captureExecutableIdentity, readContainedRegularFile, ValidationEvidenceService } from "./validation-evidence.js";
+import { canonicalSha256, captureExecutableIdentity, captureValidationRuntimeIdentity, readContainedRegularFile, ValidationEvidenceService } from "./validation-evidence.js";
 import { RustRuntimeResolver } from "./rust-runtime-resolver.js";
 import { NodeRuntimeResolver } from "./node-runtime-resolver.js";
 
@@ -585,7 +585,9 @@ export class GitReviewService {
           const runtimeExecutable = command.runtime?.name === "node" && selectedNode
             ? join(selectedNode.bin_directory, process.platform === "win32" ? "node.exe" : "node")
             : "node";
-          const currentRuntimeIdentity = await captureExecutableIdentity(this.root, runtimeExecutable, currentPath);
+          const currentRuntimeIdentity = await captureValidationRuntimeIdentity(
+            this.root, command.executable, runtimeExecutable, currentPath
+          );
           if (canonicalSha256(currentRuntimeIdentity) !== canonicalSha256(command.runtime_executable_identity)) {
             ineligibleReasons.push("RUNTIME_CHANGED_AFTER_VALIDATION");
           }

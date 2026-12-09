@@ -4,10 +4,32 @@ Version 0.2.0 expands the public capability set and removes five overlapping
 tool names. Existing repository configuration remains supported, but unknown
 configuration fields are now rejected.
 
+## Upgrade the server runtime to Node.js 26
+
+GPT Repo MCP's server and development tools require Node.js 26.x. A managed
+repository can still select a different exact Node version for validation.
+
+1. Identify the launcher, service account, working directory, config path, and
+   connector profile. Keep the previous installation and launch settings
+   available for rollback.
+2. Stage Node.js 26 LTS for the host OS and architecture. Configure the launcher
+   so both Node and npm resolve to that installation. Confirm the versions in
+   the launch environment.
+3. For a source installation, run `npm ci --engine-strict`, then `npm run build`.
+   Install the platform tools listed in [Setup](SETUP.md) before building the
+   native helpers. For a package installation, use a verified archive built
+   for the host OS and architecture.
+4. Run the CLI config check and smoke-test a disposable instance on loopback.
+   During the deployment window, the service owner switches the launcher and
+   verifies `/health`, MCP initialization, and a read-only tool call through the
+   configured connection. Check local administration if the deployment uses it.
+5. If verification fails, restore the previous launcher and installation, then
+   repeat the health and MCP checks.
+
 ## Before upgrading
 
 1. Keep a copy of your current `config.local.json`.
-2. Update the checkout and run `npm ci`.
+2. Select Node 26 for the updated checkout and run `npm ci --engine-strict`.
 3. Run `npm run build`.
 4. Run `npm run check:config` and remove any unsupported configuration fields
    it reports.
