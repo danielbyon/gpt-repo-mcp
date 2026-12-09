@@ -1,0 +1,1428 @@
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when listing approved repositories. It does not read repository contents.",
+    "inputKeys": [],
+    "name": "repo_list_roots",
+    "outputKeys": [
+      "diagnostic_receipt",
+      "repos"
+    ],
+    "title": "List approved repositories"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when repository access is blocked or policy capabilities are unclear. It explains effective read, write, cleanup, validation, and Git-operation policy without mutation.",
+    "inputKeys": [
+      "operation",
+      "path",
+      "repo_id"
+    ],
+    "name": "repo_policy_explain",
+    "outputKeys": [
+      "cleanup",
+      "effective_policy",
+      "guidance",
+      "ok",
+      "operations",
+      "path",
+      "read",
+      "repo_id",
+      "requested_operation",
+      "summary",
+      "validation",
+      "write"
+    ],
+    "title": "Explain repository policy"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when resuming after a write or checking what the latest write changed. It returns safe receipt metadata only.",
+    "inputKeys": [
+      "repo_id"
+    ],
+    "name": "repo_last_write",
+    "outputKeys": [
+      "found",
+      "next_tool_payloads",
+      "ok",
+      "receipt",
+      "warnings"
+    ],
+    "title": "Read last write receipt"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when inspecting bounded historical write and operation receipts. Prefer repo_last_write for only the latest operation.",
+    "inputKeys": [
+      "after_operation_id",
+      "cursor",
+      "limit",
+      "repo_id"
+    ],
+    "name": "repo_operation_ledger",
+    "outputKeys": [
+      "events",
+      "next_cursor",
+      "ok",
+      "repo_id",
+      "warnings"
+    ],
+    "title": "Read operation ledger"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when locating directories and likely files by repository structure. Use repo_fetch_file to read contents.",
+    "inputKeys": [
+      "cursor",
+      "include_dependencies",
+      "include_files",
+      "include_generated",
+      "max_depth",
+      "page_size",
+      "path",
+      "repo_id",
+      "respect_default_excludes"
+    ],
+    "name": "repo_tree",
+    "outputKeys": [
+      "entries",
+      "excluded_summary",
+      "next_cursor",
+      "truncated"
+    ],
+    "title": "Inspect repository tree"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when locating code, text, usages, or likely files. Prefer it before reading multiple files.",
+    "inputKeys": [
+      "context_lines",
+      "cursor",
+      "exclude_globs",
+      "include_globs",
+      "max_results",
+      "mode",
+      "query",
+      "repo_id"
+    ],
+    "name": "repo_search",
+    "outputKeys": [
+      "matched_count",
+      "next_cursor",
+      "results",
+      "returned_count",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Search repository text"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when reading one known file or line range. Do not use it for broad repository review.",
+    "inputKeys": [
+      "end_line",
+      "max_bytes",
+      "override_default_excludes",
+      "path",
+      "repo_id",
+      "start_line"
+    ],
+    "name": "repo_fetch_file",
+    "outputKeys": [
+      "diagnostic_receipt",
+      "end_line",
+      "language",
+      "path",
+      "sha256",
+      "size_bytes",
+      "start_line",
+      "text",
+      "total_lines",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Fetch one file"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when reading a bounded known set of files or globs. Do not use it to read an entire repository.",
+    "inputKeys": [
+      "cursor",
+      "exclude_globs",
+      "include_globs",
+      "max_bytes_per_file",
+      "max_files",
+      "max_total_bytes",
+      "paths",
+      "repo_id"
+    ],
+    "name": "repo_read_many",
+    "outputKeys": [
+      "files",
+      "matched_count",
+      "next_cursor",
+      "returned_count",
+      "skipped",
+      "truncated"
+    ],
+    "title": "Read bounded files"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when mapping file-level impact, imports, dependents, entrypoints, routes, components, or affected tests. Use repo_symbol_context for symbol-level evidence.",
+    "inputKeys": [
+      "focus_paths",
+      "goal",
+      "max_files",
+      "repo_id"
+    ],
+    "name": "repo_context_map",
+    "outputKeys": [
+      "affected_tests",
+      "component_signals",
+      "dependency_paths",
+      "entrypoints",
+      "framework_signals",
+      "generated_paths",
+      "import_edges",
+      "reverse_dependents",
+      "route_signals",
+      "scanned_file_count",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Map repository context"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when gathering symbol-level evidence for definitions, references, calls, implementations, reverse dependents, or affected tests. Ask before starting an optional index.",
+    "inputKeys": [
+      "depth",
+      "direction",
+      "max_files",
+      "max_relations",
+      "max_symbols",
+      "paths",
+      "repo_id",
+      "symbols"
+    ],
+    "name": "repo_symbol_context",
+    "outputKeys": [
+      "affected_tests",
+      "cache",
+      "calls",
+      "confidence",
+      "definitions",
+      "exports",
+      "implementations",
+      "imports",
+      "ok",
+      "provider",
+      "references",
+      "repo_id",
+      "reverse_dependents",
+      "scanned_file_count",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Inspect symbol context"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when checking or managing the optional Codebase Memory index. Before action=start, explicitly ask the user; status is safe to inspect without approval.",
+    "inputKeys": [
+      "action",
+      "repo_id"
+    ],
+    "name": "repo_code_index",
+    "outputKeys": [
+      "action",
+      "events",
+      "finished_at",
+      "ok",
+      "provider",
+      "repo_id",
+      "started_at",
+      "status",
+      "warnings"
+    ],
+    "title": "Manage optional code graph index"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when saved validation evidence needs normalized diagnostics and deterministic correlation. It does not run commands or claim an LLM root cause.",
+    "inputKeys": [
+      "max_candidates",
+      "max_diagnostics",
+      "repo_id",
+      "scope_paths",
+      "validation_id"
+    ],
+    "name": "repo_failure_diagnose",
+    "outputKeys": [
+      "candidates",
+      "correlations",
+      "diagnostics",
+      "next_tool_payloads",
+      "ok",
+      "repo_id",
+      "truncated",
+      "validation",
+      "warnings"
+    ],
+    "title": "Diagnose repository failure evidence"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when current changes need standalone evidence-based semantic risk review. Use repo_ship_review for combined final readiness.",
+    "inputKeys": [
+      "categories",
+      "max_files",
+      "max_findings",
+      "paths",
+      "repo_id"
+    ],
+    "name": "repo_semantic_review",
+    "outputKeys": [
+      "findings",
+      "next_tool_payloads",
+      "ok",
+      "repo_id",
+      "reviewed_paths",
+      "ship_readiness",
+      "summary",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Review semantic change risks"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when combined final readiness across Git, validation, semantic, and delegation gates is needed before ship. Compact is default; detail=full adds granular expert evidence and payloads.",
+    "inputKeys": [
+      "categories",
+      "detail",
+      "max_files",
+      "max_findings",
+      "paths",
+      "repo_id",
+      "run_id"
+    ],
+    "name": "repo_ship_review",
+    "outputKeys": [
+      "delegation_gate",
+      "detail",
+      "failure_diagnosis",
+      "git_review",
+      "next_tool_payloads",
+      "ok",
+      "repo_id",
+      "review_loop",
+      "run_id",
+      "semantic_review",
+      "ship_readiness",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Review ship readiness"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when checking branch, HEAD, cleanliness, or changed-file status. It does not read file contents.",
+    "inputKeys": [
+      "repo_id"
+    ],
+    "name": "repo_git_status",
+    "outputKeys": [
+      "branch",
+      "clean",
+      "counts",
+      "files",
+      "head_sha"
+    ],
+    "title": "Read git status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when raw Git diff content is requested. Default first call should pass only repo_id; add filters only for a second pass.",
+    "inputKeys": [
+      "base",
+      "compare",
+      "context_lines",
+      "max_bytes",
+      "max_files",
+      "paths",
+      "repo_id",
+      "staged",
+      "unstaged"
+    ],
+    "name": "repo_git_diff",
+    "outputKeys": [
+      "base",
+      "compare",
+      "files",
+      "staged",
+      "total_file_count",
+      "truncated",
+      "truncation_reason",
+      "unstaged",
+      "warnings"
+    ],
+    "title": "Read git diff"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when reviewing current Git state or planning commit and recovery without mutation. Compact is default; detail=full adds granular and dry-run payloads.",
+    "inputKeys": [
+      "detail",
+      "max_files",
+      "mode",
+      "paths",
+      "repo_id"
+    ],
+    "name": "repo_git_review",
+    "outputKeys": [
+      "branch",
+      "changed_paths",
+      "clean",
+      "delegation_gate",
+      "detail",
+      "diff_summary",
+      "head_sha",
+      "next_tool_payloads",
+      "ok",
+      "recommendation",
+      "ship_readiness"
+    ],
+    "title": "Plan git review"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when explicitly restoring reviewed unstaged tracked paths. Prefer repo_write_recover for normal composite recovery.",
+    "inputKeys": [
+      "dry_run",
+      "expected_head_sha",
+      "paths",
+      "reason",
+      "repo_id"
+    ],
+    "name": "repo_git_restore_paths",
+    "outputKeys": [
+      "dry_run",
+      "head_sha",
+      "ok",
+      "restored_paths",
+      "skipped",
+      "warnings"
+    ],
+    "title": "Restore explicit worktree paths"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when reviewed paths must be staged separately. Prefer the composite stage-and-commit payload when available.",
+    "inputKeys": [
+      "dry_run",
+      "expected_head_sha",
+      "paths",
+      "reason",
+      "repo_id"
+    ],
+    "name": "repo_write_stage",
+    "outputKeys": [
+      "dry_run",
+      "head_sha",
+      "ok",
+      "skipped",
+      "staged_paths",
+      "warnings"
+    ],
+    "title": "Stage reviewed paths"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when reviewed paths must be unstaged separately. Prefer repo_write_recover for normal composite recovery.",
+    "inputKeys": [
+      "dry_run",
+      "expected_head_sha",
+      "paths",
+      "reason",
+      "repo_id"
+    ],
+    "name": "repo_write_unstage",
+    "outputKeys": [
+      "dry_run",
+      "head_sha",
+      "ok",
+      "skipped",
+      "unstaged_paths",
+      "warnings"
+    ],
+    "title": "Unstage reviewed paths"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when committing an exact already-staged path set locally. It verifies HEAD and staged paths and never pushes.",
+    "inputKeys": [
+      "dry_run",
+      "expected_head_sha",
+      "expected_staged_paths",
+      "message",
+      "reason",
+      "repo_id"
+    ],
+    "name": "repo_write_commit",
+    "outputKeys": [
+      "commit_sha",
+      "committed_paths",
+      "dry_run",
+      "head_after",
+      "head_before",
+      "ok",
+      "warnings"
+    ],
+    "title": "Create reviewed local commit"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when review returns the canonical stage-and-commit payload. Normal review supplies explicit paths; multi-run integration supplies only its opaque review_pathset_id. The server rechecks exact HEAD, bytes, paths, gates, and staged set, creates one local commit, and never pushes.",
+    "inputKeys": [
+      "dry_run",
+      "expected_head_sha",
+      "message",
+      "paths",
+      "reason",
+      "repo_id",
+      "review_pathset_id"
+    ],
+    "name": "repo_write_stage_commit",
+    "outputKeys": [
+      "clean_after",
+      "commit_sha",
+      "committed_paths",
+      "dry_run",
+      "head_after",
+      "head_before",
+      "ok",
+      "remaining_changes",
+      "review_pathset_id",
+      "staged_paths",
+      "warnings"
+    ],
+    "title": "Stage and commit reviewed paths"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when review returns canonical composite recovery for explicit unstage, restore, cleanup, or discard paths. It never resets, stashes, pushes, or runs a shell.",
+    "inputKeys": [
+      "cleanup_paths",
+      "discard_paths",
+      "dry_run",
+      "expected_head_sha",
+      "reason",
+      "repo_id",
+      "restore_paths",
+      "unstage_paths"
+    ],
+    "name": "repo_write_recover",
+    "outputKeys": [
+      "clean_after",
+      "deleted",
+      "discarded",
+      "dry_run",
+      "head_sha",
+      "ok",
+      "remaining_changes",
+      "restored_paths",
+      "skipped",
+      "unstaged_paths",
+      "warnings"
+    ],
+    "title": "Recover reviewed paths"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when separately deleting reviewed untracked generated or local artifacts allowed by cleanup policy. Prefer composite recovery when available.",
+    "inputKeys": [
+      "dry_run",
+      "paths",
+      "reason",
+      "repo_id"
+    ],
+    "name": "repo_cleanup_paths",
+    "outputKeys": [
+      "deleted",
+      "dry_run",
+      "ok",
+      "skipped",
+      "warnings"
+    ],
+    "title": "Clean up generated paths"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when onboarding into or summarizing a repository. It returns repository-owned product context before technical metadata and never chooses the next goal.",
+    "inputKeys": [
+      "include",
+      "repo_id"
+    ],
+    "name": "repo_project_brief",
+    "outputKeys": [
+      "entrypoint_signals",
+      "framework_signals",
+      "key_docs",
+      "languages",
+      "likely_entrypoints",
+      "package_managers",
+      "product_brief",
+      "project_type",
+      "repo",
+      "scripts",
+      "test_commands",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Create project brief"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when the user explicitly requests TODO, FIXME, checkbox, roadmap, or backlog evidence. It returns candidates, not priority.",
+    "inputKeys": [
+      "cursor",
+      "exclude_globs",
+      "include_globs",
+      "labels",
+      "max_results",
+      "repo_id"
+    ],
+    "name": "repo_task_inventory",
+    "outputKeys": [
+      "matched_count",
+      "next_cursor",
+      "returned_count",
+      "scan_complete",
+      "scanned_file_count",
+      "tasks",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Inventory repository tasks"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when architecture rationale, conventions, or historical decisions are requested. It is supporting evidence, not product or active-work authority.",
+    "inputKeys": [
+      "include_sources",
+      "repo_id"
+    ],
+    "name": "repo_decision_memory",
+    "outputKeys": [
+      "conventions",
+      "decisions",
+      "gaps",
+      "warnings"
+    ],
+    "title": "Extract decision memory"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when the user and ChatGPT have already chosen an implementation goal. It plans how to execute that goal but never selects alternative work.",
+    "inputKeys": [
+      "goal",
+      "include_globs",
+      "max_files_to_inspect",
+      "planning_depth",
+      "repo_id"
+    ],
+    "name": "repo_change_plan",
+    "outputKeys": [
+      "estimated_cost",
+      "goal",
+      "open_questions",
+      "proposed_steps",
+      "relevant_files",
+      "scan_complete",
+      "test_strategy",
+      "warnings"
+    ],
+    "title": "Plan repository change"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when previewing a product-grounded Delegation v3 task before writing it. Use complete review-provided payloads for lineage children.",
+    "inputKeys": [
+      "assignment",
+      "authorization_scope",
+      "explicit_exclusions",
+      "forbidden_paths",
+      "hard_constraints",
+      "lineage",
+      "must_preserve",
+      "outcome",
+      "product_alignment",
+      "relevant_context",
+      "repo_id",
+      "run_id",
+      "runner",
+      "security_context",
+      "starting_points",
+      "task_kind",
+      "technical_acceptance_criteria",
+      "technical_context",
+      "title",
+      "validation"
+    ],
+    "name": "repo_prepare_codex_task",
+    "outputKeys": [
+      "delegation_audit",
+      "lineage",
+      "manifest_path",
+      "ok",
+      "product_contract_sha256",
+      "prompt_path",
+      "repo_id",
+      "result_json_path",
+      "review_gate_path",
+      "review_requirement",
+      "run_id",
+      "schema_version",
+      "task_kind",
+      "warnings"
+    ],
+    "title": "Prepare Delegation v3 task"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when the user explicitly requests durable Codex or implementation-agent delegation. It writes bound Delegation v3 artifacts but never starts a runner, commits, or pushes.",
+    "inputKeys": [
+      "assignment",
+      "authorization_scope",
+      "dry_run",
+      "explicit_exclusions",
+      "forbidden_paths",
+      "hard_constraints",
+      "lineage",
+      "must_preserve",
+      "outcome",
+      "product_alignment",
+      "reason",
+      "relevant_context",
+      "repo_id",
+      "run_id",
+      "runner",
+      "security_context",
+      "starting_points",
+      "task_kind",
+      "technical_acceptance_criteria",
+      "technical_context",
+      "title",
+      "validation"
+    ],
+    "name": "repo_write_codex_task",
+    "outputKeys": [
+      "delegation_audit",
+      "dry_run",
+      "lineage",
+      "manifest_path",
+      "next_tool_payloads",
+      "ok",
+      "product_contract_sha256",
+      "prompt_path",
+      "repo_id",
+      "result_json_path",
+      "review_gate_path",
+      "review_requirement",
+      "run_id",
+      "schema_version",
+      "task_kind",
+      "warnings",
+      "written_paths"
+    ],
+    "title": "Write Delegation v3 task"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when inspecting agent lifecycle, runtime, questions, events, drift, or checkpoint state. It is read-only and never selects work.",
+    "inputKeys": [
+      "cursor",
+      "events_after",
+      "max_events",
+      "page_size",
+      "repo_id",
+      "run_id",
+      "statuses",
+      "wait_after_revision",
+      "wait_timeout_ms"
+    ],
+    "name": "repo_agent_runs",
+    "outputKeys": [
+      "drift_summary",
+      "matched_count",
+      "mode",
+      "next_cursor",
+      "next_tool_payloads",
+      "ok",
+      "repo_id",
+      "returned_count",
+      "revision",
+      "run",
+      "runs",
+      "supervisor",
+      "truncated",
+      "warnings"
+    ],
+    "title": "Inspect agent runs"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when answering the exact current structured questions for an awaiting-input run. It rejects stale or incomplete replies and only writes the reply artifact.",
+    "inputKeys": [
+      "answers",
+      "expected_question_sha256",
+      "repo_id",
+      "run_id",
+      "turn_index"
+    ],
+    "name": "repo_write_agent_reply",
+    "outputKeys": [
+      "agent_run",
+      "next_tool_payloads",
+      "ok",
+      "repo_id",
+      "run_id",
+      "turn_index",
+      "warnings",
+      "written_path"
+    ],
+    "title": "Reply to an agent run"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when an implementation agent has finished. It validates bound result, scope, Git state, TAC/PAC evidence, technical readiness, and product-review requirements without self-approving product claims.",
+    "inputKeys": [
+      "max_files",
+      "repo_id",
+      "run_id"
+    ],
+    "name": "repo_codex_review",
+    "outputKeys": [
+      "acceptance_evidence",
+      "codex_result",
+      "git_review",
+      "integrity",
+      "legacy_result_path",
+      "next_steps",
+      "next_tool_payloads",
+      "ok",
+      "product_acceptance_evidence",
+      "product_evidence",
+      "product_review",
+      "repo_id",
+      "result_found",
+      "result_json_path",
+      "result_source",
+      "review_attestation",
+      "review_loop",
+      "review_state",
+      "run_id",
+      "scope_evidence",
+      "technical_acceptance_evidence",
+      "technical_readiness",
+      "warnings"
+    ],
+    "title": "Review Codex result"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when recording the state-bound qualitative review returned by repo_codex_review. It validates the exact state and writes review evidence without staging or committing.",
+    "inputKeys": [
+      "dry_run",
+      "evidence",
+      "expected_review_state_sha256",
+      "product_verdict",
+      "rationale",
+      "reason",
+      "repo_id",
+      "run_id"
+    ],
+    "name": "repo_write_codex_review",
+    "outputKeys": [
+      "dry_run",
+      "next_steps",
+      "ok",
+      "product_verdict",
+      "repo_id",
+      "review_gate_path",
+      "review_gate_sha256",
+      "review_path",
+      "review_requirement",
+      "review_sha256",
+      "review_state_sha256",
+      "reviewed_at",
+      "run_id",
+      "technical_readiness_status",
+      "warnings",
+      "written_paths"
+    ],
+    "title": "Write state-bound Codex review"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when the owner explicitly approves integrating multiple currently attested Delegation v3 runs in one worktree, and only for that integration case. It requires exact run, HEAD, pathset, validation, product-verdict, semantic, scope, and content state, then writes an opaque pathset for one atomic local commit; it is not a force or skip-review path.",
+    "inputKeys": [
+      "commit_message",
+      "dry_run",
+      "expected_head_sha",
+      "reason",
+      "repo_id",
+      "run_ids",
+      "validation_id"
+    ],
+    "name": "repo_write_integration_review",
+    "outputKeys": [
+      "dry_run",
+      "head_sha",
+      "integration_id",
+      "integration_path",
+      "next_tool_payloads",
+      "ok",
+      "path_count",
+      "pathset_fingerprint",
+      "repo_id",
+      "review_pathset_id",
+      "reviewed_paths",
+      "run_ids",
+      "validation_id",
+      "warnings",
+      "written_paths"
+    ],
+    "title": "Write multi-run integration review"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when preparing an atomic create, modify, edit, delete, or rename patchset. It writes only local manifest metadata, not target files.",
+    "inputKeys": [
+      "base_head_sha",
+      "files",
+      "intent",
+      "repo_id",
+      "work_session_id"
+    ],
+    "name": "repo_prepare_patchset",
+    "outputKeys": [
+      "affected_paths",
+      "manifest",
+      "manifest_path",
+      "next_tool_payloads",
+      "ok",
+      "patchset_id",
+      "warnings"
+    ],
+    "title": "Prepare patchset"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when applying a prepared patchset atomically with stale-state guards. A HEAD-bound apply returns first-class rollback guidance.",
+    "inputKeys": [
+      "dry_run",
+      "expected_head_sha",
+      "patchset_id",
+      "repo_id"
+    ],
+    "name": "repo_apply_patchset",
+    "outputKeys": [
+      "changed_paths",
+      "counts",
+      "created_paths",
+      "deleted_paths",
+      "dry_run",
+      "hunk_diagnostics",
+      "modified_paths",
+      "next_tool_payloads",
+      "ok",
+      "operation_id",
+      "operation_receipt",
+      "patchset_id",
+      "renamed_paths",
+      "rollback_hint",
+      "warnings"
+    ],
+    "title": "Apply patchset"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when reviewing a prepared or applied patchset and its ledger/Git state. It does not mutate files or Git.",
+    "inputKeys": [
+      "max_files",
+      "patchset_id",
+      "repo_id"
+    ],
+    "name": "repo_review_patchset",
+    "outputKeys": [
+      "applied",
+      "git_review",
+      "manifest",
+      "manifest_path",
+      "ok",
+      "patchset_id",
+      "rolled_back",
+      "warnings"
+    ],
+    "title": "Review patchset"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when the user explicitly approves rollback of an uncommitted, unchanged applied patchset. It requires the expected HEAD.",
+    "inputKeys": [
+      "dry_run",
+      "expected_head_sha",
+      "patchset_id",
+      "repo_id"
+    ],
+    "name": "repo_rollback_patchset",
+    "outputKeys": [
+      "counts",
+      "deleted_paths",
+      "dry_run",
+      "next_tool_payloads",
+      "ok",
+      "operation_id",
+      "operation_receipt",
+      "patchset_id",
+      "restored_paths",
+      "skipped",
+      "warnings"
+    ],
+    "title": "Rollback patchset"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when validating. Fixed Make/Just, npm, pytest profiles. Callers cannot choose commands, executables, or args. Windows uses absolute native paths and argv; npm uses selected node.exe plus bundled npm-cli.js. Shell executables and shims fail closed. test_paths are policy-checked. Repository scripts can start shells; the server neither inspects nor sandboxes them. Output is bounded.",
+    "inputKeys": [
+      "dry_run",
+      "profile",
+      "repo_id",
+      "test_paths",
+      "timeout_ms"
+    ],
+    "name": "repo_validate",
+    "outputKeys": [
+      "commands",
+      "counts",
+      "dry_run",
+      "focused",
+      "ok",
+      "profile",
+      "repo_id",
+      "status",
+      "test_paths",
+      "validation_artifact",
+      "validation_id",
+      "warnings"
+    ],
+    "title": "Validate repository"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when starting a focused multi-step slice that benefits from content-free local progress state.",
+    "inputKeys": [
+      "constraints",
+      "dry_run",
+      "files_inspected",
+      "next_action",
+      "objective",
+      "repo_id",
+      "title",
+      "touched_files",
+      "work_session_id"
+    ],
+    "name": "repo_start_work_session",
+    "outputKeys": [
+      "current_path",
+      "dry_run",
+      "next_tool_payloads",
+      "ok",
+      "session",
+      "session_path",
+      "warnings",
+      "work_session_id"
+    ],
+    "title": "Start work session"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when appending decisions, inspected or touched paths, validation refs, risks, status, or next action to a work session.",
+    "inputKeys": [
+      "append_assumptions",
+      "append_decisions",
+      "append_files_inspected",
+      "append_pending_patchsets",
+      "append_touched_files",
+      "append_unresolved_risks",
+      "append_validation_results",
+      "dry_run",
+      "next_action",
+      "repo_id",
+      "status",
+      "work_session_id"
+    ],
+    "name": "repo_update_work_session",
+    "outputKeys": [
+      "current_path",
+      "dry_run",
+      "next_tool_payloads",
+      "ok",
+      "session",
+      "session_path",
+      "warnings",
+      "work_session_id"
+    ],
+    "title": "Update work session"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Use this when resuming repository continuity. Current active or blocked work is full; completed history is compact unless work_session_id is supplied.",
+    "inputKeys": [
+      "repo_id",
+      "work_session_id"
+    ],
+    "name": "repo_current_work_session",
+    "outputKeys": [
+      "continuity_state",
+      "current_path",
+      "found",
+      "lookup_source",
+      "ok",
+      "repo_id",
+      "session",
+      "session_path",
+      "warnings",
+      "work_session_id"
+    ],
+    "title": "Read current work session"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when directly creating or precisely editing one allowed repository file. It supports stale-state guards and never runs Git, Codex, or a shell.",
+    "inputKeys": [
+      "action",
+      "content",
+      "create_dirs",
+      "dry_run",
+      "expected_head_sha",
+      "expected_missing",
+      "expected_old_sha256",
+      "find",
+      "path",
+      "reason",
+      "replace",
+      "repo_id"
+    ],
+    "name": "repo_write_file",
+    "outputKeys": [
+      "action",
+      "bytes_written",
+      "changed",
+      "created",
+      "dry_run",
+      "new_sha256",
+      "ok",
+      "old_sha256",
+      "operation_receipt",
+      "path",
+      "summary",
+      "warnings"
+    ],
+    "title": "Write one repository file"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when directly applying one cohesive multi-file write/edit pack. It supports stale-state guards and never stages, commits, restores, or runs a shell.",
+    "inputKeys": [
+      "changes",
+      "dry_run",
+      "expected_head_sha",
+      "reason",
+      "repo_id"
+    ],
+    "name": "repo_write_changes",
+    "outputKeys": [
+      "changed_paths",
+      "counts",
+      "dry_run",
+      "files",
+      "next_steps",
+      "ok",
+      "operation_receipt",
+      "summary",
+      "warnings"
+    ],
+    "title": "Apply repository edit pack"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Use this when the user asks for a local-only ChatGPT handoff: skapa handoff, create handoff, skriv handoff, session handoff, or resume note. It writes .chatgpt/handoffs/*.local.md and updates current.local.md without Git mutation.",
+    "inputKeys": [
+      "completed_work",
+      "constraints",
+      "current_state",
+      "current_track",
+      "decisions",
+      "dry_run",
+      "important_files",
+      "next_steps",
+      "open_questions",
+      "repo_id",
+      "risks",
+      "title",
+      "update_current",
+      "why",
+      "workflow"
+    ],
+    "name": "repo_write_handoff",
+    "outputKeys": [
+      "branch",
+      "clean",
+      "current_next_step",
+      "current_path",
+      "dry_run",
+      "handoff_path",
+      "head_sha",
+      "ok",
+      "startup_prompt",
+      "updated_current",
+      "warnings"
+    ],
+    "title": "Create ChatGPT handoff"
+  }
+]

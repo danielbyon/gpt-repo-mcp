@@ -6,25 +6,27 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
+import { clearTimeout as clearRealTimeout, setTimeout as setRealTimeout } from "node:timers";
 import { describe, expect, test, vi } from "vitest";
 import { requestWindowsConfigurationAdmin, startWindowsConfigurationAdminHost } from "../src/runtime/configuration-admin-windows.js";
 import type { ConfigurationSourceIdentity } from "../src/config/config-source-identity.js";
 import { parseAdminRequest, type ConfigurationAdminResponse } from "../src/runtime/configuration-admin-protocol.js";
 
-const startupAcknowledgmentCallback = vi.hoisted(() => ({
-  delayMs: 0,
-  delayed: false,
-  completed: false,
-  pendingTimers: new Set<ReturnType<typeof setTimeout>>()
+const acknowledgment = vi.hoisted(() => ({
+  hold: undefined as ((release: () => void) => void) | undefined,
+  helper: undefined as ChildProcess | undefined,
+  onWrite: undefined as (() => void) | undefined
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  const spawnWithDelayedAcknowledgment: typeof actual.spawn = ((...args: Parameters<typeof actual.spawn>) => {
+  const spawnWithHeldAcknowledgment: typeof actual.spawn = ((...args: Parameters<typeof actual.spawn>) => {
     const child = actual.spawn(...args);
+    const hold = acknowledgment.hold;
     const stdin = child.stdin;
-    if (!stdin) return child;
+    if (!hold || !stdin || args[1]?.[0] !== "serve") return child;
 
+    acknowledgment.helper = child;
     const originalWrite = stdin.write.bind(stdin);
     stdin.write = ((
       chunk: string | Uint8Array,
@@ -32,28 +34,19 @@ vi.mock("node:child_process", async (importOriginal) => {
       callback?: (error?: Error | null) => void
     ) => {
       const writeCallback = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-      const isStartupAcknowledgment = typeof chunk === "string" && chunk.startsWith("READY_ACCEPTED\t");
-      const delayMs = startupAcknowledgmentCallback.delayMs;
-      const delayedCallback = writeCallback && isStartupAcknowledgment && delayMs > 0
-        ? (error?: Error | null) => {
-          startupAcknowledgmentCallback.delayed = true;
-          const timer = setTimeout(() => {
-            startupAcknowledgmentCallback.pendingTimers.delete(timer);
-            startupAcknowledgmentCallback.completed = true;
-            writeCallback(error);
-          }, delayMs);
-          startupAcknowledgmentCallback.pendingTimers.add(timer);
-        }
+      const isAcknowledgment = typeof chunk === "string" && chunk.startsWith("READY_ACCEPTED\t");
+      if (writeCallback && isAcknowledgment) acknowledgment.onWrite?.();
+      const observedCallback = writeCallback && isAcknowledgment
+        ? (error?: Error | null) => hold(() => writeCallback(error))
         : writeCallback;
-
       return typeof encodingOrCallback === "string"
-        ? originalWrite(chunk, encodingOrCallback, delayedCallback)
-        : originalWrite(chunk, delayedCallback);
+        ? originalWrite(chunk, encodingOrCallback, observedCallback)
+        : originalWrite(chunk, observedCallback);
     }) as typeof stdin.write;
     return child;
   }) as typeof actual.spawn;
 
-  return { ...actual, spawn: spawnWithDelayedAcknowledgment };
+  return { ...actual, spawn: spawnWithHeldAcknowledgment };
 });
 
 const repoRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -137,9 +130,29 @@ describe.skipIf(process.platform !== "win32")("Windows administrative helper sta
     const localAppData = await createOwnerLocalAppData();
     vi.stubEnv("LOCALAPPDATA", localAppData);
     vi.stubEnv("GPT_REPO_ADMIN_TEST_HELPER", "1");
-    startupAcknowledgmentCallback.delayMs = 2_500;
-    startupAcknowledgmentCallback.delayed = false;
-    startupAcknowledgmentCallback.completed = false;
+    let markHeld: (callback: () => void) => void = () => undefined;
+    const held = new Promise<() => void>((resolve) => { markHeld = resolve; });
+    const recordPath = join(localAppData, "GPTRepoMCP", "admin", `server-${process.pid}-${instanceId}.record`);
+    let release: (() => void) | undefined;
+    let lastScheduled: { delay: number | undefined; fire: ReturnType<typeof vi.fn>; timer: NodeJS.Timeout } | undefined;
+    let deadline: typeof lastScheduled;
+    const schedule = globalThis.setTimeout;
+    let observingTimers = true;
+    const timerSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+      const fire = vi.fn(() => Reflect.apply(callback, undefined, args));
+      const timer = schedule(fire, delay);
+      lastScheduled = { fire, delay, timer };
+      return timer;
+    });
+    acknowledgment.hold = (callback) => {
+      release = callback;
+      markHeld(callback);
+    };
+    acknowledgment.onWrite = () => {
+      // Only the timer scheduled directly before this write is controlled.
+      deadline = lastScheduled;
+      if (deadline) clearRealTimeout(deadline.timer);
+    };
 
     const sourceIdentity: ConfigurationSourceIdentity = {
       status: "available",
@@ -149,7 +162,7 @@ describe.skipIf(process.platform !== "win32")("Windows administrative helper sta
     let host: Awaited<ReturnType<typeof startWindowsConfigurationAdminHost>> | undefined;
 
     try {
-      host = await startWindowsConfigurationAdminHost({
+      host = await waitForSignal(startWindowsConfigurationAdminHost({
         serverPid: process.pid,
         instanceId,
         handle: async (value): Promise<ConfigurationAdminResponse> => {
@@ -166,12 +179,23 @@ describe.skipIf(process.platform !== "win32")("Windows administrative helper sta
             pending_restart: false
           };
         }
-      });
-      expect(startupAcknowledgmentCallback.delayed).toBe(true);
-      expect(startupAcknowledgmentCallback.completed).toBe(false);
-
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 2_100));
-      expect(startupAcknowledgmentCallback.completed).toBe(false);
+      }), 5_000, "The native helper did not publish discovery.");
+      release = await waitForSignal(held, 1_000, "The native write callback was not captured.");
+      if (!deadline) throw new Error("The acknowledgment timer was not observed.");
+      expect(deadline.delay).toBe(2_000);
+      expect(await readFile(recordPath, "utf8")).toContain(`instance_id=${instanceId}`);
+      timerSpy.mockRestore();
+      observingTimers = false;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        setTimeout(deadline.fire, deadline.delay);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(deadline.fire).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(deadline.fire).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
       const response = await requestWindowsConfigurationAdmin(host.record, {
         protocol_version: 1,
         request_id: "56565656-5656-4656-8656-565656565656",
@@ -182,14 +206,27 @@ describe.skipIf(process.platform !== "win32")("Windows administrative helper sta
         operation: "probe_result"
       });
 
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
-      expect(startupAcknowledgmentCallback.completed).toBe(true);
+      release();
+      release = undefined;
+      const helper = acknowledgment.helper;
+      if (!helper) throw new Error("The native startup helper was not observed.");
+      await host.close();
+      expect(helper.exitCode).toBe(0);
+      await expect(access(recordPath)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
-      startupAcknowledgmentCallback.delayMs = 0;
-      for (const timer of startupAcknowledgmentCallback.pendingTimers) clearTimeout(timer);
-      startupAcknowledgmentCallback.pendingTimers.clear();
+      acknowledgment.hold = undefined;
+      acknowledgment.onWrite = undefined;
+      const helper = acknowledgment.helper;
+      acknowledgment.helper = undefined;
+      release?.();
+      if (observingTimers) timerSpy.mockRestore();
       try {
-        await cleanupHost(host);
+        if (host) await host.close();
+        else if (helper?.pid && helper.exitCode === null && helper.signalCode === null) {
+          const exited = once(helper, "exit");
+          helper.kill();
+          await waitForSignal(exited, 2_000, "The startup fixture helper did not stop.");
+        }
       } finally {
         try {
           await rm(localAppData, { recursive: true, force: true });
@@ -204,12 +241,6 @@ describe.skipIf(process.platform !== "win32")("Windows administrative helper sta
 async function createOwnerLocalAppData(): Promise<string> {
   if (!userProfileRoot) throw new Error("The Windows startup test requires a user profile directory.");
   return mkdtemp(join(userProfileRoot, "gpt-repo-admin-startup-owner-"));
-}
-
-async function cleanupHost(
-  host: Awaited<ReturnType<typeof startWindowsConfigurationAdminHost>> | undefined
-): Promise<void> {
-  if (host) await host.close();
 }
 
 async function readNativeControlLine(lines: AsyncIterator<string>, timeoutMs: number): Promise<string> {
@@ -229,16 +260,16 @@ async function readNativeControlLine(lines: AsyncIterator<string>, timeoutMs: nu
   }
 }
 
-async function waitForSignal(signal: Promise<void>, timeoutMs: number, message: string): Promise<void> {
+async function waitForSignal<T>(signal: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
+    return await Promise.race([
       signal,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+        timer = setRealTimeout(() => reject(new Error(message)), timeoutMs);
       })
     ]);
   } finally {
-    if (timer) clearTimeout(timer);
+    if (timer) clearRealTimeout(timer);
   }
 }

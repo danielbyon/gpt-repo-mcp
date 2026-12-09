@@ -15,7 +15,7 @@ describe("GitService", () => {
     const root = await createGitFixture();
     await rename(join(root, "src", "app.ts"), join(root, "src", "main.ts"));
     await git(root, ["add", "-A"]);
-    await writeFile(join(root, "src", "main.ts"), "export const app = 2;\n");
+    await writeFile(join(root, "src", "main.ts"), "export const app = 200;\n");
     await writeFile(join(root, "notes.md"), "# Notes\n");
 
     const result = await new GitService(root).status();
