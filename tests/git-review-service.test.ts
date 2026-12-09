@@ -625,44 +625,47 @@ describe("GitReviewService", () => {
     expect(result.recommendation.suggested_commit_message).toBe("Update docs");
   });
 
-  test("byte-truncated patches suppress stage and commit guidance but preserve recovery payloads", async () => {
-    for (const state of ["unstaged-only", "staged-only", "mixed"] as const) {
-      for (const detail of ["compact", "full"] as const) {
-        const fixture = await createGitFixture();
-        const largeContent = `${"x".repeat(20_000)}\n`;
-        await writeFile(join(fixture.root, "docs", "a.md"), largeContent);
-        if (state !== "unstaged-only") await git(fixture.root, ["add", "--", "docs/a.md"]);
-        if (state === "mixed") await writeFile(join(fixture.root, "docs", "b.md"), `${"y".repeat(20_000)}\n`);
+  test.each([
+    ["unstaged-only", "compact"],
+    ["unstaged-only", "full"],
+    ["staged-only", "compact"],
+    ["staged-only", "full"],
+    ["mixed", "compact"],
+    ["mixed", "full"]
+  ] as const)("byte-truncated %s patches (%s) suppress stage and commit guidance but preserve recovery payloads", async (state, detail) => {
+    const fixture = await createGitFixture();
+    const largeContent = `${"x".repeat(20_000)}\n`;
+    await writeFile(join(fixture.root, "docs", "a.md"), largeContent);
+    if (state !== "unstaged-only") await git(fixture.root, ["add", "--", "docs/a.md"]);
+    if (state === "mixed") await writeFile(join(fixture.root, "docs", "b.md"), `${"y".repeat(20_000)}\n`);
 
-        const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail }, 128);
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture", detail }, 128);
 
-        expect(result.diff_summary.truncated).toBe(true);
-        expect(result.recommendation.ready_to_stage).toBe(false);
-        expect(result.recommendation.recommended_stage_paths).toEqual([]);
-        expect(result.recommendation.suggested_commit_message)
-          .toBe("Unavailable until the complete diff is reviewed.");
-        expect(result.recommendation.warnings).toContain("DIFF_SUMMARY_TRUNCATED");
-        expect(result.recommendation.warnings).toContain("GIT_DIFF_BYTE_LIMIT_REACHED");
-        for (const key of [
-          "repo_write_stage_dry_run",
-          "repo_write_stage_actual",
-          "repo_write_stage_commit_dry_run",
-          "repo_write_stage_commit_actual",
-          "repo_write_stage_commit",
-          "repo_write_commit_dry_run",
-          "repo_write_commit"
-        ] as const) {
-          expect(result.next_tool_payloads[key]).toBeUndefined();
-        }
-        expect(detail === "compact"
-          ? result.next_tool_payloads.repo_write_recover
-          : result.next_tool_payloads.repo_write_recover_dry_run).toBeDefined();
-        if (state !== "unstaged-only") {
-          expect(result.recommendation.recovery_guidance?.join(" ")).not.toContain("repo_write_commit");
-        }
-      }
+    expect(result.diff_summary.truncated).toBe(true);
+    expect(result.recommendation.ready_to_stage).toBe(false);
+    expect(result.recommendation.recommended_stage_paths).toEqual([]);
+    expect(result.recommendation.suggested_commit_message)
+      .toBe("Unavailable until the complete diff is reviewed.");
+    expect(result.recommendation.warnings).toContain("DIFF_SUMMARY_TRUNCATED");
+    expect(result.recommendation.warnings).toContain("GIT_DIFF_BYTE_LIMIT_REACHED");
+    for (const key of [
+      "repo_write_stage_dry_run",
+      "repo_write_stage_actual",
+      "repo_write_stage_commit_dry_run",
+      "repo_write_stage_commit_actual",
+      "repo_write_stage_commit",
+      "repo_write_commit_dry_run",
+      "repo_write_commit"
+    ] as const) {
+      expect(result.next_tool_payloads[key]).toBeUndefined();
     }
-  });
+    expect(detail === "compact"
+      ? result.next_tool_payloads.repo_write_recover
+      : result.next_tool_payloads.repo_write_recover_dry_run).toBeDefined();
+    if (state !== "unstaged-only") {
+      expect(result.recommendation.recovery_guidance?.join(" ")).not.toContain("repo_write_commit");
+    }
+  }, 5_000);
 
   test("byte truncation remains scoped to the requested review paths", async () => {
     const fixture = await createGitFixture();

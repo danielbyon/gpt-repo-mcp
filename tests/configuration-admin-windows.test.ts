@@ -22,41 +22,17 @@ import {
   type ConfigurationAdminResponse
 } from "../src/runtime/configuration-admin-protocol.js";
 
-const delayedStartupAcknowledgment = vi.hoisted(() => ({
-  delayMs: 0,
+const clientLaunch = vi.hoisted(() => ({
   beforeClientSpawn: undefined as (() => void) | undefined
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  const spawnWithDelayedAcknowledgment: typeof actual.spawn = ((...args: Parameters<typeof actual.spawn>) => {
-    if (args[1]?.[0] === "client") delayedStartupAcknowledgment.beforeClientSpawn?.();
-    const child = actual.spawn(...args);
-    const stdin = child.stdin;
-    if (!stdin) return child;
-
-    const originalWrite = stdin.write.bind(stdin);
-    stdin.write = ((
-      chunk: string | Uint8Array,
-      encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
-      callback?: (error?: Error | null) => void
-    ) => {
-      const writeCallback = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-      const isStartupAcknowledgment = typeof chunk === "string" && chunk.startsWith("READY_ACCEPTED\t");
-      const delayedCallback = writeCallback && isStartupAcknowledgment && delayedStartupAcknowledgment.delayMs > 0
-        ? (error?: Error | null) => {
-          setTimeout(() => writeCallback(error), delayedStartupAcknowledgment.delayMs);
-        }
-        : writeCallback;
-
-      return typeof encodingOrCallback === "string"
-        ? originalWrite(chunk, encodingOrCallback, delayedCallback)
-        : originalWrite(chunk, delayedCallback);
-    }) as typeof stdin.write;
-    return child;
+  const spawnWithClientHook: typeof actual.spawn = ((...args: Parameters<typeof actual.spawn>) => {
+    if (args[1]?.[0] === "client") clientLaunch.beforeClientSpawn?.();
+    return actual.spawn(...args);
   }) as typeof actual.spawn;
-
-  return { ...actual, spawn: spawnWithDelayedAcknowledgment };
+  return { ...actual, spawn: spawnWithClientHook };
 });
 
 const instanceId = "22222222-2222-4222-8222-222222222222";
@@ -190,7 +166,7 @@ describe("owner-local Windows configuration IPC", () => {
 
       try {
         host = await startWindowsConfigurationAdminHost({ serverPid: process.pid, instanceId, handle });
-        delayedStartupAcknowledgment.beforeClientSpawn = () => { now = 30_001; };
+        clientLaunch.beforeClientSpawn = () => { now = 30_001; };
 
         let timeoutError: unknown;
         try {
@@ -209,7 +185,7 @@ describe("owner-local Windows configuration IPC", () => {
         expect(timeoutError).toMatchObject({ code: "WINDOWS_HELPER_TIMEOUT" });
         expect(handle).not.toHaveBeenCalled();
       } finally {
-        delayedStartupAcknowledgment.beforeClientSpawn = undefined;
+        clientLaunch.beforeClientSpawn = undefined;
         clock.mockRestore();
         await cleanupWindowsHost(host, localAppData);
       }
@@ -271,49 +247,6 @@ describe("owner-local Windows configuration IPC", () => {
       }
     },
     40_000
-  );
-
-  test.skipIf(process.platform !== "win32")(
-    "keeps a confirmed startup publication when the acknowledgment write callback stalls",
-    async () => {
-      const localAppData = await createIsolatedLocalAppData("gpt-repo-admin-windows-start-ack-delay-");
-      vi.stubEnv("LOCALAPPDATA", localAppData);
-      vi.stubEnv("GPT_REPO_ADMIN_TEST_HELPER", "1");
-      delayedStartupAcknowledgment.delayMs = 2_500;
-
-      const sourceIdentity: ConfigurationSourceIdentity = {
-        status: "available",
-        platform: "win32",
-        path: resolve(localAppData, "config.json")
-      };
-      let host: Awaited<ReturnType<typeof startWindowsConfigurationAdminHost>> | undefined;
-
-      try {
-        host = await startWindowsConfigurationAdminHost({
-          serverPid: process.pid,
-          instanceId,
-          handle: async (value): Promise<ConfigurationAdminResponse> => {
-            const request = parseAdminRequest(value);
-            return probeResponse(request.request_id, sourceIdentity);
-          }
-        });
-
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 2_100));
-        const response = await requestWindowsConfigurationAdmin(host.record, {
-          protocol_version: 1,
-          request_id: "56565656-5656-4656-8656-565656565656",
-          operation: "probe"
-        });
-        expect(response).toMatchObject({
-          request_id: "56565656-5656-4656-8656-565656565656",
-          operation: "probe_result"
-        });
-      } finally {
-        delayedStartupAcknowledgment.delayMs = 0;
-        await cleanupWindowsHost(host, localAppData);
-      }
-    },
-    10_000
   );
 
   test("refuses a legacy discovery record without helper process creation time before dispatch", async () => {

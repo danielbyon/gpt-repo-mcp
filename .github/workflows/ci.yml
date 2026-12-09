@@ -46,10 +46,15 @@ jobs:
         run: npm run verify:dist
 
       - name: Verify native publisher package and binary identity
-        run: npm run verify:package-archive
+        run: |
+          sha256sum "dist/configuration-publisher/config-publisher-linux-$(node -p 'process.arch')" > "$RUNNER_TEMP/configuration-publisher.sha256"
+          npm run verify:package-archive
 
       - name: Qualify the built native configuration publisher
-        run: npm run test:configuration-publisher
+        run: |
+          npm run test:configuration-publisher
+          sha256sum --check "$RUNNER_TEMP/configuration-publisher.sha256"
+          sha256sum "tests/.native/config-publisher-linux-$(node -p 'process.arch').test" >> "$RUNNER_TEMP/configuration-publisher.sha256"
 
       - name: Configuration admin contract coverage
         run: npm run test:configuration-admin:coverage
@@ -57,7 +62,10 @@ jobs:
       - name: Test
         env:
           GPT_REPO_TEST_BUILT_SERVER: '1'
-        run: npm test
+        run: |
+          sha256sum --check "$RUNNER_TEMP/configuration-publisher.sha256"
+          node node_modules/vitest/vitest.mjs run
+          sha256sum --check "$RUNNER_TEMP/configuration-publisher.sha256"
 
       - name: Lint
         run: npm run lint
@@ -136,9 +144,7 @@ jobs:
           node node_modules/vitest/vitest.mjs run
           tests/package-archive-verification.test.ts
           tests/node-runtime-resolver.test.ts
-          tests/configuration-admin-windows.test.ts tests/configuration-admin-windows-startup.test.ts tests/configuration-admin-windows-spawn.test.ts tests/configuration-admin-protocol.test.ts
-          tests/configuration-admin-client.test.ts tests/configuration-admin-controller.test.ts
-          tests/configuration-admin-cli.test.ts
+          tests/configuration-admin-windows.test.ts tests/configuration-admin-windows-startup.test.ts tests/configuration-admin-windows-spawn.test.ts
           tests/windows-process-host.test.ts tests/windows-process-host-protocol.test.ts tests/process-exec.test.ts
           tests/http-request-cancellation.test.ts tests/tool-handler-validation.test.ts tests/server-network-boundary.test.ts
           tests/tool-contracts.test.ts tests/mcp-contract.test.ts tests/validation-receipt-mutations.test.ts

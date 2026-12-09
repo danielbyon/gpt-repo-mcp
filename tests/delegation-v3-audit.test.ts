@@ -76,9 +76,13 @@ describe("Delegation v3 audit", () => {
       product_grounding: "missing",
       warnings: ["DELEGATION_PRODUCT_GROUNDING_MISSING"]
     });
-    expect(auditDelegationTaskV3(task, missingBinding, "enforce")).toMatchObject({
+    expect(auditDelegationTaskV3(task, missingBinding, "enforce")).toEqual({
       verdict: "blocked",
+      mode: "enforce",
       product_grounding: "missing",
+      closed_world_risk: "low",
+      overspecification_risk: "low",
+      signals: [],
       warnings: ["DELEGATION_PRODUCT_GROUNDING_MISSING"]
     });
   });
