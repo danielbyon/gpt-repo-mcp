@@ -23,6 +23,9 @@ package from GPT Repo MCP.
 
 ## Verification
 
+Confirm that the release build and smoke-test commands use Node.js 26 LTS and
+its bundled npm. Record both versions for the release candidate.
+
 Run [the required verification](QUALITY.md#required-verification) from a clean checkout, then run the release checks:
 
 ```bash

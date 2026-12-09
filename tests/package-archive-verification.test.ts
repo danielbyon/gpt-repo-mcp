@@ -18,6 +18,17 @@ const linuxPublisher = configurationPublisherEntry("linux", "x64");
 const windowsPublisher = configurationPublisherEntry("win32", "x64");
 
 describe("verifyPackageArchiveInventory", () => {
+  test("declares Node 26 in the package and lockfile", async () => {
+    const [manifest, lockfile] = await Promise.all([
+      readFile(new URL("../package.json", import.meta.url), "utf8").then(JSON.parse),
+      readFile(new URL("../package-lock.json", import.meta.url), "utf8").then(JSON.parse)
+    ]);
+
+    expect(manifest.engines.node).toBe(">=26 <27");
+    expect(lockfile.packages[""].engines).toEqual(manifest.engines);
+    expect(lockfile.packages["node_modules/@types/node"].version).toMatch(/^26\./);
+  });
+
   test("passes the architecture defines checked by the native helper", async () => {
     const [buildScript, nativeSource] = await Promise.all([
       readFile(new URL("../scripts/build-windows-configuration-admin-host.mjs", import.meta.url), "utf8"),

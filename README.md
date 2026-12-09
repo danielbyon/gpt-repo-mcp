@@ -3,7 +3,7 @@
 **Let ChatGPT work from your repo — safely.**
 
 [![CI](https://github.com/CAHN91/gpt-repo-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/CAHN91/gpt-repo-mcp/actions/workflows/ci.yml)
-![Node.js >=20](https://img.shields.io/badge/Node.js-%3E%3D20-339933)
+![Node.js 26 LTS](https://img.shields.io/badge/Node.js-26_LTS-339933)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111111)](LICENSE)
 ![Writes opt-in](https://img.shields.io/badge/Writes-opt--in-157f53)
 
@@ -240,7 +240,7 @@ See [Product principles](docs/PRODUCT.md), [Architecture](docs/ARCHITECTURE.md),
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 26 LTS (26.x)
 - npm
 - Git
 - On Windows, Visual Studio C++ build tools for the installed Node architecture

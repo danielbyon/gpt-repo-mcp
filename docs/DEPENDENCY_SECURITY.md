@@ -55,6 +55,29 @@ was due 2026-10-26, and the development tooling review was due 2026-08-31. The
 2026-11-01 audit and outcomes above supersede those pending reviews; they do not
 retroactively establish approval.
 
+## Node 26 reassessment (2026-12-08)
+
+Public npm audits of the previous lockfile and the Node 26 lockfile returned the
+same counts. The production-only audit reported one critical and two moderate
+package records. The full audit reported one critical and nine moderate records.
+Both audit modes exited with findings.
+
+The production dependency tree includes MCP SDK 1.32.1 and its dependencies
+`cross-spawn` 7.0.6, `@hono/node-server` 2.1.5, and Hono 4.13.13. The audit rated
+the `cross-spawn` record critical. GPT Repo MCP uses its own Windows validation
+dispatch. The installed tree establishes package presence, and advisory
+reachability through the SDK needs separate review before release. See
+[the cross-spawn advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) and
+[the production scan gate](https://github.com/danielbyon/gpt-repo-mcp/issues/39).
+
+Node 26 satisfies the Minimatch 11 engine requirement. The locked ESLint and
+typescript-estree parent ranges still exclude Minimatch 11. The current audit
+reports the locked 10.2.5 copy under two advisories. Its finding counts differ
+from the November record above. The remaining development finding is open and has no owner risk acceptance.
+The owner must approve a remediation or explicitly accept the residual risk
+under [the Minimatch follow-up](https://github.com/danielbyon/gpt-repo-mcp/issues/34)
+before formal release acceptance.
+
 ## Production scan policy
 
 Production scanning requires an owner-authorized policy input and its trusted

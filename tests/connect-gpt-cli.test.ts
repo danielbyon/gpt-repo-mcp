@@ -543,6 +543,20 @@ describe("connect-gpt config CLI", () => {
     expect(result.stdout).toMatch(/^(PASS|WARN|INFO|FAIL) /m);
   });
 
+  test.each(["24.23.0", "27.0.0", "26.0.0-rc.1"])("doctor rejects unsupported Node %s", async (version) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-"));
+    const result = await runCli(["doctor"], sandbox, {
+      nodeVersion: () => version,
+      ngrokInstalled: async () => false,
+      hasActiveNgrokTunnel: async () => false,
+      isPortInUse: async () => false,
+      isGitWorktreeDirty: async () => false
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain(`FAIL Node.js ${version} is unsupported; use Node.js 26 LTS`);
+  });
+
   test("doctor passes with valid fixture config", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "connect-gpt-cli-"));
     const configPath = join(sandbox, "config.local.json");

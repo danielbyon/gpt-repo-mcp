@@ -4,7 +4,7 @@ Two-host SMB status: **NOT RUN**. That procedure is optional supplementary evide
 
 ## Required single-host qualification
 
-Windows CI on Node 20 and 22 is the required qualification. The native test helper creates otherwise equivalent accept-remote and reject-remote controls with matching access mode, pipe type, buffer sizes, timeout, and owner DACL. It also calls the shared production pipe factory to create the first and successor instances, then queries those exact handles with GetNamedPipeInfo. Existing Windows security tests separately exercise the production CLI and server lifecycle.
+The Windows Server 2025 job on Node 26 is the required qualification. The native test helper creates otherwise equivalent accept-remote and reject-remote controls with matching access mode, pipe type, buffer sizes, timeout, and owner DACL. It also calls the shared production pipe factory to create the first and successor instances, then queries those exact handles with GetNamedPipeInfo. Existing Windows security tests separately exercise the production CLI and server lifecycle.
 
 The test records the exact mode passed by the production factory to CreateNamedPipeW. It requires PIPE_REJECT_REMOTE_CLIENTS on both instances. Clearing the bit from either recorded argument must fail the regression assertion. The Windows test is required on its designated CI jobs and must fail there instead of skipping.
 
@@ -12,7 +12,7 @@ Microsoft documents that CreateNamedPipeW automatically rejects remote clients w
 
 The owner approved single-host CI as the required gate because it checks the documented local pipe-creation contract on the Windows kernel used by CI. A two-host attempt adds a second Windows machine, SID and account coordination, DNS, SMB services, and port 445 availability. Those requirements qualify the end-to-end network path. They add infrastructure cost beyond the approved local creation-mode check, so the two-host procedure remains supplementary.
 
-## Single-host CI result
+## Historical single-host CI result
 
 On the Windows 2025 runners, Node 20 and 22 both reported accept-control flags `5` (`0x05`) and reject-control flags `13` (`0x0D`), differing by `PIPE_REJECT_REMOTE_CLIENTS` (`0x08`). The production factory passed mode `14` (`0x0E`) for both first and successor instances. `GetNamedPipeInfo` returned `13` (`0x0D`) for both production handles, matching the reject control. The cleared-bit mutation check passed on both versions.
 
@@ -32,7 +32,7 @@ Do not infer identity from account names. Local accounts with the same name on t
 
 ## 2. Optional host and network requirements
 
-1. **Server:** Windows 10 or 11, Node.js 20 or 22, and Visual Studio C++ Build Tools plus the Windows SDK for the installed Node architecture. The client needs no repository checkout.
+1. **Server:** Windows 10 or 11, Node.js 26 LTS, and Visual Studio C++ Build Tools plus the Windows SDK for the installed Node architecture. The client needs no repository checkout.
 2. **Client:** a second Windows 10 or 11 host with PowerShell 7.4 or later and the .NET named-pipe APIs.
 3. **Identity:** use a domain account available on both hosts. Confirm the SID on each host with `whoami /user`. The server-side positive control must report that same SID. If a local account is used, proceed only when the observed server-side SID matches the helper owner SID.
 4. **Network:** DNS must resolve the server, SMB named-pipe traffic must be available over TCP 445, and the server and workstation services must already be running. Do not change firewall rules, services, registry values, or machine-wide settings for this check. If a prerequisite fails, record the two-host run as NOT RUN or INCONCLUSIVE.
@@ -41,17 +41,17 @@ Named-pipe remote connections use the SMB `IPC$` share. The [production helper](
 
 ## 3. Build and start an isolated production server
 
-On the server, check out the candidate and run the repository's normal Windows build and validation under Node 20 and Node 22. Use a Developer PowerShell whose compiler architecture matches `node -p "process.arch"`.
+On the server, check out the candidate and run the repository's normal Windows build and validation under Node 26. Use a Developer PowerShell whose compiler architecture matches `node -p "process.arch"`.
 
 ```powershell
-npm ci
+npm ci --engine-strict
 npm run build
 npm test
 npm run verify:dist
 npm run verify:package-archive
 ```
 
-For the two-host run, use either supported Node version. Start the server from a fresh PowerShell window at the repository root. These variables isolate its config, local data, and loopback health port from any existing MCP process.
+For the two-host run, start the server from a fresh PowerShell window at the repository root. These variables isolate its config, local data, and loopback health port from any existing MCP process.
 
 ```powershell
 $fixture = Join-Path $env:TEMP ("gpt-repo-mcp-remote-" + [guid]::NewGuid().ToString("N"))

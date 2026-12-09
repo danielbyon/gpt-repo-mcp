@@ -256,6 +256,44 @@ describe("ValidationService", () => {
     }
   });
 
+  const managedNodeHome = process.env.GPT_REPO_TEST_MANAGED_NODE_HOME;
+  const requiresManagedNode = process.env.GPT_REPO_REQUIRE_MANAGED_NODE_FIXTURE === "1";
+  test.skipIf(process.platform !== "win32" || (!requiresManagedNode && !managedNodeHome))(
+    "Windows npm runs the exact managed Node and writes a verified receipt",
+    async () => {
+      if (!managedNodeHome) throw new Error("The managed Node runtime fixture was not staged.");
+      expect(process.versions.node).toMatch(/^26\./);
+      const version = "24.23.0";
+      const root = await fixtureRepo({ scripts: { test: "node runtime.cjs" }, nodeVersion: version });
+      await writeFile(join(root, "runtime.cjs"), [
+        'const { realpathSync } = require("node:fs");',
+        "console.log(JSON.stringify({",
+        "  version: process.versions.node,",
+        "  executable: realpathSync(process.execPath),",
+        "  npmCli: realpathSync(process.env.npm_execpath)",
+        "}));"
+      ].join("\n"));
+
+      await initializeGitFixture(root);
+      const executable = await realpath(join(managedNodeHome, `v${version}`, "node.exe"));
+      const npmCli = await realpath(join(dirname(executable), "node_modules", "npm", "bin", "npm-cli.js"));
+      const result = await service(root, {}, {
+        home: managedNodeHome,
+        env: { NVM_HOME: managedNodeHome, SystemRoot: process.env.SystemRoot }
+      }).validate({ repo_id: "fixture", profile: "test" });
+      const runtime = { name: "node", version, source: ".node-version" };
+      expect(result).toMatchObject({ status: "passed", commands: [{ executable, runtime, exit_code: 0 }] });
+      expect(lastJsonLine(result.commands[0]?.stdout_tail)).toEqual({ version, executable, npmCli });
+
+      const receipt = ValidationReceiptV2Schema.parse(
+        JSON.parse(await readFile(join(root, result.validation_artifact!.path), "utf8"))
+      );
+      expect(receipt.commands).toMatchObject([{ executable, runtime }]);
+      expect(receipt.runner_post_state).toMatchObject([{ executable, runtime, status: "verified" }]);
+      expect(receipt.eligibility).toEqual({ status: "eligible", reasons: [] });
+    }
+  );
+
   test.each([
     ["make", "make.exe"],
     ["just", "just.exe"]

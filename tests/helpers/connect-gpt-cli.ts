@@ -1,3 +1,4 @@
+import type { DoctorChecks } from "../../src/cli/connect-gpt-doctor.js";
 import { runConnectGptCli } from "../../src/cli/connect-gpt.js";
 import { ConfigurationAdminTargetError } from "../../src/runtime/configuration-admin-client.js";
 
@@ -7,18 +8,11 @@ export type CliResult = {
   stderr: string;
 };
 
-export type TestDoctorChecks = {
-  ngrokInstalled?: () => Promise<boolean>;
-  hasActiveNgrokTunnel?: () => Promise<boolean>;
-  isPortInUse?: (port: number) => Promise<boolean>;
-  isGitWorktreeDirty?: (cwd: string) => Promise<boolean>;
-};
-
 /** Runs the CLI with a test-controlled working directory and environment, then captures its output. */
 export async function runCli(
   argv: string[],
   cwd: string,
-  doctorChecks?: TestDoctorChecks,
+  doctorChecks?: Partial<DoctorChecks>,
   env: NodeJS.ProcessEnv = {}
 ): Promise<CliResult> {
   const stdoutLines: string[] = [];

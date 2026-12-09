@@ -122,10 +122,12 @@ or Windows versions.
 Each native publisher qualification run prints the OS version, Node version,
 process architecture, and filesystem boundary it checked. Record the exact
 values from passing CI or local qualification runs before claiming support.
-The required hosted matrix is Linux, macOS, and Windows on Node 20 and 22. A
-local macOS arm64 run is supplementary. The package verifier compares the
+The required hosted matrix runs Node 26 on Linux, macOS 15 Intel, and Windows
+Server 2025. A local macOS arm64 run is supplementary. The package verifier compares the
 packed publisher binary with the built host binary and checks that test-only
 fault-injection helpers are absent from the archive.
+
+### Historical qualification results
 
 Hosted run
 [46332167097](https://github.com/danielbyon/gpt-repo-mcp/actions/runs/46332167097)
@@ -145,8 +147,8 @@ pre-correction candidate, where three inherited ACE markers were cleared after
 publication even though the publisher reported `published`. The
 [historical diagnosis](evidence/issue-8/windows-inheritance-diagnosis.md) and
 [raw capture](evidence/issue-8/windows-production-unmarked-inherited-run-46268263380.jsonl)
-record that earlier result. The current Windows qualification is passing within
-the environment stated above.
+record that earlier result. The passing Windows result applies to the environment and versions recorded
+above.
 
 The supplementary local run passed on Darwin kernel `27.2.0`, arm64, Node
 `v26.13.1`, using a local POSIX filesystem.

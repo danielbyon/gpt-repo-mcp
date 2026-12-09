@@ -8,6 +8,7 @@ import { validateConfigDocument } from "../config/validation.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
 
 export type DoctorChecks = {
+  nodeVersion: () => string;
   ngrokInstalled: () => Promise<boolean>;
   hasActiveNgrokTunnel: () => Promise<boolean>;
   isPortInUse: (port: number) => Promise<boolean>;
@@ -31,10 +32,13 @@ export async function runDoctor(configPath: string, io: DoctorIo): Promise<numbe
     io.stdout(`FAIL ${message}`);
   };
 
-  if (typeof fetch === "function" && Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10) >= 18) {
-    io.stdout(`PASS Node.js ${process.versions.node} supports global fetch`);
+  const version = checks.nodeVersion();
+  if (!/^26\.\d+\.\d+$/.test(version)) {
+    fail(`Node.js ${version} is unsupported; use Node.js 26 LTS`);
+  } else if (typeof fetch !== "function") {
+    fail(`Node.js ${version} does not support global fetch`);
   } else {
-    fail(`Node.js ${process.versions.node} does not support global fetch; use Node.js 18 or newer`);
+    io.stdout(`PASS Node.js ${version} supports global fetch`);
   }
 
   io.stdout(`INFO config path: ${configPath}`);
@@ -144,6 +148,7 @@ async function checkGitStatus(io: DoctorIo, checks: DoctorChecks): Promise<void>
 
 function defaultDoctorChecks(): DoctorChecks {
   return {
+    nodeVersion: () => process.versions.node,
     ngrokInstalled: async () => {
       try {
         await execFileAsync("ngrok", ["version"], { env: { PATH: process.env.PATH ?? "" } });

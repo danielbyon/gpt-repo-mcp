@@ -62,5 +62,5 @@ receipt can be published.
   supervision or cleanup failures, cancellation before admission, and
   non-cancellable admitted pointer publication.
 
-Linux Node 20/22 CI runs the POSIX tests unfiltered. The scoped Windows
-Node 20/22 workflow runs the Windows protocol and host test files.
+Linux CI runs the POSIX tests unfiltered on Node 26. The scoped Windows job
+runs the Windows protocol and host test files on Node 26.
