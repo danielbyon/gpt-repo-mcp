@@ -62,13 +62,34 @@ same counts. The production-only audit reported one critical and two moderate
 package records. The full audit reported one critical and nine moderate records.
 Both audit modes exited with findings.
 
-The production dependency tree includes MCP SDK 1.32.1 and its dependencies
-`cross-spawn` 7.0.6, `@hono/node-server` 2.1.5, and Hono 4.13.13. The audit rated
-the `cross-spawn` record critical. GPT Repo MCP uses its own Windows validation
-dispatch. The installed tree establishes package presence, and advisory
-reachability through the SDK needs separate review before release. See
-[the cross-spawn advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) and
-[the production scan gate](https://github.com/danielbyon/gpt-repo-mcp/issues/39).
+The MCP SDK 1.32.1 production tree includes the same affected versions in
+both lockfiles. The Node runtime change leaves these dependency edges and
+their application entry points intact.
+
+| Package | Locked version | Advisory IDs | Compatible version covering these records |
+| --- | --- | --- | --- |
+| `cross-spawn` | 7.0.6 | GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f | 7.1.1 |
+| `@hono/node-server` | 2.1.5 | GHSA-jpvv-r467-5p4w, GHSA-qv5m-9pm6-hqp3 | 2.1.6 |
+| `hono` | 4.13.13 | GHSA-4m76-xfj5-7975, GHSA-h7mg-cq63-vhpq, GHSA-46wx-v44x-9hh2, GHSA-4h7h-rv7c-7m2v, GHSA-3gg2-335m-rxc6 | 4.13.16 |
+
+The optional Codebase Memory integration reaches `cross-spawn` through the
+SDK's stdio client. The launcher uses an operator-configured executable that
+is resolved and checked before spawning. It supplies no command arguments.
+The advisory conditions have not been established for that launch path.
+Repository validation uses a separate native dispatch path on Windows.
+
+The SDK's streamable HTTP adapter calls into `@hono/node-server` after Express
+routing. Its request conversion is part of the running service. Verify the
+path-parsing advisory against supported proxy boundaries in the dependency
+follow-up. The application does not register Hono routes or WebSocket
+upgrades, or use Hono's mount, CSRF, form validation, or CSS helpers. The
+corresponding advisory paths were absent from the inspected integration.
+
+These findings need separate remediation and fresh audits before the
+[formal publication decision](https://github.com/danielbyon/gpt-repo-mcp/issues/40).
+The runtime upgrade carries no risk acceptance. The fixed versions above fit
+the SDK's existing ranges. Check current advisory coverage before selecting
+versions for the follow-up.
 
 Node 26 satisfies the Minimatch 11 engine requirement. The locked ESLint and
 typescript-estree parent ranges still exclude Minimatch 11. The current audit

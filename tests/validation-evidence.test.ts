@@ -1,10 +1,54 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, open, realpath, symlink, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
-import { ValidationEvidenceService } from "../src/services/validation-evidence.js";
+import { describe, expect, test, vi } from "vitest";
+import { captureExecutableIdentity, captureValidationRuntimeIdentity, ValidationEvidenceService } from "../src/services/validation-evidence.js";
 import { createTempDir } from "./fixtures/temp-dir.js";
+
+vi.mock(import("node:fs/promises"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, open: vi.fn(actual.open) };
+});
+
+test.skipIf(process.platform === "win32")("rejects growth after the executable has been opened", async () => {
+  const root = await createTempDir("validation-runtime-growth-");
+  const executable = join(root, "node");
+  await writeFile(executable, "before", { mode: 0o755 });
+  const handle = await open(executable, "r");
+  const originalRead = handle.read.bind(handle);
+  vi.spyOn(handle, "read").mockImplementationOnce(async () => {
+    await appendFile(executable, "!");
+    return originalRead({ buffer: Buffer.alloc(7), length: 7, position: 0 });
+  });
+  vi.mocked(open).mockResolvedValueOnce(handle);
+  await expect(captureValidationRuntimeIdentity(root, "npm", "node", root)).rejects.toMatchObject({ code: "VALIDATION_EVIDENCE_UNVERIFIED" });
+});
+
+test.skipIf(process.platform === "win32")("uses the POSIX Node bound only for the selected runtime role", async () => {
+  const root = await createTempDir("validation-runtime-bound-");
+  const executable = join(root, "node");
+  await writeFile(executable, "start", { mode: 0o755 });
+  const size = 128 * 1024 * 1024 + 1;
+  await truncate(executable, size);
+  await expect(captureExecutableIdentity(root, "node", root)).rejects.toMatchObject({ code: "VALIDATION_EVIDENCE_UNVERIFIED" });
+  await expect(captureValidationRuntimeIdentity(root, "make", "node", root)).rejects.toMatchObject({ code: "VALIDATION_EVIDENCE_UNVERIFIED" });
+  const hash = createHash("sha256").update("start");
+  const zeros = Buffer.alloc(1024 * 1024);
+  for (let remaining = size - 5; remaining > 0; remaining -= zeros.length) {
+    hash.update(zeros.subarray(0, remaining));
+  }
+  await expect(captureValidationRuntimeIdentity(root, "npm", "node", root)).resolves.toEqual({
+    path_sha256: sha256(executable),
+    real_path_sha256: sha256(await realpath(executable)),
+    size_bytes: size,
+    mode_bits: 0o755,
+    sha256: hash.digest("hex")
+  });
+
+  await truncate(executable, 160 * 1024 * 1024 + 1);
+  await expect(captureValidationRuntimeIdentity(root, "npm", "node", root)).rejects.toMatchObject({ code: "VALIDATION_EVIDENCE_UNVERIFIED" });
+});
 
 describe("ValidationEvidenceService", () => {
   test("binds committed, staged, working-tree, untracked, mode, and symlink state", async () => {

@@ -24,7 +24,7 @@ jobs:
 
       - name: Record qualification runtime
         run: |
-          node -p 'JSON.stringify({ node: process.version, architecture: process.arch, platform: process.platform, image: process.env.ImageVersion })'
+          node -p 'JSON.stringify({ node: process.version, architecture: process.arch, platform: process.platform, image: process.env.ImageVersion, executableBytes: require("node:fs").statSync(process.execPath).size })'
           npm --version
 
       - name: Install dependencies
@@ -110,7 +110,7 @@ jobs:
 
       - name: Record qualification runtime
         run: |
-          node -p 'JSON.stringify({ node: process.version, architecture: process.arch, platform: process.platform, image: process.env.ImageVersion })'
+          node -p 'JSON.stringify({ node: process.version, architecture: process.arch, platform: process.platform, image: process.env.ImageVersion, executableBytes: require("node:fs").statSync(process.execPath).size })'
           npm --version
 
       - name: Install dependencies
@@ -222,7 +222,7 @@ jobs:
 
       - name: Record qualification runtime
         run: |
-          node -p 'JSON.stringify({ node: process.version, architecture: process.arch, platform: process.platform, image: process.env.ImageVersion })'
+          node -p 'JSON.stringify({ node: process.version, architecture: process.arch, platform: process.platform, image: process.env.ImageVersion, executableBytes: require("node:fs").statSync(process.execPath).size })'
           npm --version
 
       - name: Install dependencies

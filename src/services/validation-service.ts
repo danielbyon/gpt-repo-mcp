@@ -22,7 +22,7 @@ import { IgnoreEngine } from "./ignore-engine.js";
 import { GitService } from "./git-service.js";
 import { NodeRuntimeResolver, type NodeRuntimeResolverOptions } from "./node-runtime-resolver.js";
 import { RustRuntimeResolver, type RustRuntimeSelection } from "./rust-runtime-resolver.js";
-import { canonicalSha256, captureExecutableIdentity, ValidationEvidenceService, type ValidationExecutableIdentity, type ValidationSourceSnapshot } from "./validation-evidence.js";
+import { canonicalSha256, captureExecutableIdentity, captureValidationRuntimeIdentity, ValidationEvidenceService, type ValidationExecutableIdentity, type ValidationSourceSnapshot } from "./validation-evidence.js";
 import { runProcessWithTail } from "./process-exec.js";
 
 const DEFAULT_TIMEOUT_MS = 900_000;
@@ -307,7 +307,7 @@ export class ValidationService {
     try {
       const executableIdentity = await captureExecutableIdentity(this.root, plan.executable, executionPath(plan, process.env.PATH, this.platform), this.platform);
       const runtimeExecutableIdentity = plan.runtimeExecutable
-        ? await captureExecutableIdentity(this.root, plan.runtimeExecutable, executionPath(plan, process.env.PATH, this.platform), this.platform)
+        ? await captureValidationRuntimeIdentity(this.root, plan.executable, plan.runtimeExecutable, executionPath(plan, process.env.PATH, this.platform), this.platform)
         : undefined;
       return { ...plan, executableIdentity, ...(runtimeExecutableIdentity ? { runtimeExecutableIdentity } : {}) };
     } catch {
@@ -376,7 +376,7 @@ export class ValidationService {
       try {
         const executableIdentity = await captureExecutableIdentity(this.root, plan.executable, executionPath(plan, process.env.PATH, this.platform), this.platform);
         const runtimeExecutableIdentity = plan.runtimeExecutable
-          ? await captureExecutableIdentity(this.root, plan.runtimeExecutable, executionPath(plan, process.env.PATH, this.platform), this.platform)
+          ? await captureValidationRuntimeIdentity(this.root, plan.executable, plan.runtimeExecutable, executionPath(plan, process.env.PATH, this.platform), this.platform)
           : undefined;
         const recipe = plan.recipe ? await this.captureRecipe(plan.recipe.path) : undefined;
         let runtime = plan.runtime;
