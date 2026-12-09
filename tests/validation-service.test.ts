@@ -266,11 +266,13 @@ describe("ValidationService", () => {
       const version = "24.23.0";
       const root = await fixtureRepo({ scripts: { test: "node runtime.cjs" }, nodeVersion: version });
       await writeFile(join(root, "runtime.cjs"), [
+        'const { createHash } = require("node:crypto");',
         'const { realpathSync } = require("node:fs");',
+        'const fingerprint = (path) => createHash("sha256").update(realpathSync(path)).digest("hex");',
         "console.log(JSON.stringify({",
         "  version: process.versions.node,",
-        "  executable: realpathSync(process.execPath),",
-        "  npmCli: realpathSync(process.env.npm_execpath)",
+        "  executableSha256: fingerprint(process.execPath),",
+        "  npmCliSha256: fingerprint(process.env.npm_execpath)",
         "}));"
       ].join("\n"));
 
@@ -283,7 +285,11 @@ describe("ValidationService", () => {
       }).validate({ repo_id: "fixture", profile: "test" });
       const runtime = { name: "node", version, source: ".node-version" };
       expect(result).toMatchObject({ status: "passed", commands: [{ executable, runtime, exit_code: 0 }] });
-      expect(lastJsonLine(result.commands[0]?.stdout_tail)).toEqual({ version, executable, npmCli });
+      expect(lastJsonLine(result.commands[0]?.stdout_tail)).toEqual({
+        version,
+        executableSha256: createHash("sha256").update(executable).digest("hex"),
+        npmCliSha256: createHash("sha256").update(npmCli).digest("hex")
+      });
 
       const receipt = ValidationReceiptV2Schema.parse(
         JSON.parse(await readFile(join(root, result.validation_artifact!.path), "utf8"))
