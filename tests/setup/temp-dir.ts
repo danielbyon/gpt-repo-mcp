@@ -6,5 +6,5 @@ import { cleanupTempDirs } from "../fixtures/temp-dir.js";
 // route them to the null device before any fixture Git command runs.
 process.env.GIT_TRACE2_EVENT = process.platform === "win32" ? "NUL" : "/dev/null";
 
-afterEach(cleanupTempDirs);
-afterAll(cleanupTempDirs);
+afterEach(() => cleanupTempDirs("afterEach"));
+afterAll(() => cleanupTempDirs("afterAll"));

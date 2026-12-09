@@ -2,9 +2,11 @@ import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { traceRoutingPhase } from "./routing-phase-trace.js";
 
 const WORKER_TEMP_PREFIX = "gpt-repo-mcp-test-worker-";
 let exitCleanupRegistered = false;
+let traceCleanup = false;
 
 /**
  * Creates an isolated temporary directory owned by the current test worker.
@@ -16,19 +18,21 @@ let exitCleanupRegistered = false;
  * release their handles just after their parent process exits.
  */
 export async function createTempDir(prefix: string): Promise<string> {
+  if (prefix === "configured-root-routing-") traceCleanup = true;
   registerExitCleanup();
   const base = workerTempRoot();
   await mkdir(base, { recursive: true });
   return mkdtemp(join(base, prefix));
 }
 
-export async function cleanupTempDirs(): Promise<void> {
-  await rm(workerTempRoot(), {
+export async function cleanupTempDirs(hook = "test hook"): Promise<void> {
+  const cleanup = () => rm(workerTempRoot(), {
     recursive: true,
     force: true,
     maxRetries: 10,
     retryDelay: 25
   });
+  await (traceCleanup ? traceRoutingPhase(`cleanup temp directory / ${hook}`, cleanup) : cleanup());
 }
 
 function workerTempRoot(): string {
@@ -39,11 +43,13 @@ function registerExitCleanup(): void {
   if (exitCleanupRegistered) return;
   exitCleanupRegistered = true;
   process.once("exit", () => {
-    rmSync(workerTempRoot(), {
+    const cleanup = () => rmSync(workerTempRoot(), {
       recursive: true,
       force: true,
       maxRetries: 10,
       retryDelay: 25
     });
+    if (traceCleanup) traceRoutingPhase("cleanup temp directory / process exit", cleanup);
+    else cleanup();
   });
 }

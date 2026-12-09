@@ -1,0 +1,105 @@
+name: Configured root routing diagnostic
+
+on:
+  push:
+    branches:
+      - codex/configured-root-routing-diagnostic
+
+jobs:
+  windows-test:
+    name: "Windows local IPC and cancellation / Node 26.x"
+    runs-on: windows-2025
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up the managed repository runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.23.0'
+
+      - name: Stage the managed repository runtime
+        shell: pwsh
+        run: |
+          $version = (node -p 'process.version').Trim()
+          if ($version -ne 'v24.23.0') { throw "Unexpected managed Node version $version" }
+          $runtime = (Get-Command node.exe).Source | Split-Path -Parent
+          $root = Join-Path $env:RUNNER_TEMP 'managed-node'
+          $null = New-Item -ItemType Directory -Path $root
+          Copy-Item -LiteralPath $runtime -Destination (Join-Path $root $version) -Recurse
+          "GPT_REPO_TEST_MANAGED_NODE_HOME=$root" >> $env:GITHUB_ENV
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.x'
+          cache: npm
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Record qualification runtime
+        run: |
+          node -p 'JSON.stringify({ node: process.version, architecture: process.arch, platform: process.platform, image: process.env.ImageVersion, executableBytes: require("node:fs").statSync(process.execPath).size })'
+          npm --version
+
+      - name: Install dependencies
+        run: npm ci --engine-strict
+
+      - name: Verify issue-readiness guardrail
+        run: npm run test:issue-readiness
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build production package and Windows helper
+        id: build_production_package
+        run: npm run build
+
+      - name: Build Windows fault-injection helper
+        run: node scripts/build-windows-process-host.mjs --test
+
+      - name: Build Windows administrative IPC helper
+        run: node scripts/build-windows-configuration-admin-host.mjs --test
+
+      - name: Configuration admin contract coverage
+        run: npm run test:configuration-admin:coverage
+
+      - name: Windows full connect-gpt CLI suite
+        run: >-
+          node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts
+          --reporter=verbose
+
+      - name: Verify and smoke-test the actual Windows npm package archive
+        run: npm run verify:package-archive -- --install-smoke
+
+      - name: Qualify the built Windows configuration publisher
+        if: ${{ !cancelled() && steps.build_production_package.outcome == 'success' }}
+        run: npm run test:configuration-publisher
+
+      - name: Windows process supervision, contracts, and receipt mutations
+        env:
+          GPT_REPO_TEST_BUILT_SERVER: '1'
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          tests/package-archive-verification.test.ts
+          tests/node-runtime-resolver.test.ts
+          tests/configuration-admin-windows.test.ts tests/configuration-admin-windows-startup.test.ts tests/configuration-admin-windows-spawn.test.ts
+          tests/windows-process-host.test.ts tests/windows-process-host-protocol.test.ts tests/process-exec.test.ts
+          tests/http-request-cancellation.test.ts tests/tool-handler-validation.test.ts tests/server-network-boundary.test.ts
+          tests/tool-contracts.test.ts tests/mcp-contract.test.ts tests/validation-receipt-mutations.test.ts
+          tests/admitted-runtime-context.test.ts tests/mcp-configuration-activation.test.ts
+          tests/configuration-revision-store.test.ts tests/root-registry-immutability.test.ts
+          tests/configuration-background-work.test.ts
+          --reporter=verbose
+
+      - name: Windows end-to-end configuration qualification
+        env:
+          GPT_REPO_TEST_BUILT_SERVER: '1'
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          tests/built-configuration-activation.test.ts tests/config-validation-parity.test.ts
+          tests/server-config-selection.test.ts tests/configured-root-routing.test.ts
+          tests/git-review-service.test.ts tests/ship-review-service.test.ts
+          --reporter=verbose --fileParallelism=false

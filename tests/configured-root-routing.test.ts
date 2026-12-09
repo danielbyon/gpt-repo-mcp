@@ -10,6 +10,7 @@ import type { CodebaseMemoryClientFactory } from "../src/services/codebase-memor
 import { CodeIntelligenceService } from "../src/services/code-intelligence-service.js";
 import { RootRegistry } from "../src/services/root-registry.js";
 import { createTempDir } from "./fixtures/temp-dir.js";
+import { traceRoutingPhase } from "./fixtures/routing-phase-trace.js";
 
 const exec = promisify(execFile);
 const markerPath = "docs/marker.md";
@@ -17,8 +18,9 @@ const notesPath = "docs/notes.md";
 const primaryMarker = "routing marker in primary";
 const linkedMarker = "routing marker in linked";
 const archiveMarker = "routing marker in archive";
+let nextFixture = 0;
 
-test("configured roots expose canonical paths and route reads and searches by repository ID", async () => {
+test("configured roots expose canonical paths and route reads and searches by repository ID", async () => traceRoutingPhase("routing assertions", async () => {
   const { primary, linked, archive, call, callResult } = await createFixture();
 
   expect(await callResult("repo_list_roots")).toEqual({
@@ -43,7 +45,7 @@ test("configured roots expose canonical paths and route reads and searches by re
     isError: true,
     structuredContent: { ok: false, error: { code: "GIT_ERROR", message: expect.stringContaining("not a git repository") } }
   });
-});
+}));
 
 test("writes, validation, and Git operations stay on the configured checkout", async () => {
   const { primary, linked, call, callResult } = await createFixture();
@@ -127,20 +129,23 @@ test("runs native symbol analysis and provider enrichment against the configured
 });
 
 async function createFixture(codeIntelligence?: CodeIntelligenceService) {
-  const parent = await realpath(await createTempDir("configured-root-routing-"));
+  const fixture = ++nextFixture;
+  const phase = <T>(name: string, operation: () => T): T => traceRoutingPhase(`fixture ${fixture} / ${name}`, operation);
+  const parentPath = await phase("create temp directory", () => createTempDir("configured-root-routing-"));
+  const parent = await phase("canonicalize temp directory", () => realpath(parentPath));
   const primary = join(parent, "primary");
   const linked = join(parent, "linked");
   const linkedAlias = join(parent, "linked-alias");
   const archive = join(parent, "archive");
-  await mkdir(join(primary, "docs"), { recursive: true });
-  await mkdir(join(archive, "docs"), { recursive: true });
-  await writeFile(join(primary, markerPath), primaryMarker + "\n");
-  await writeFile(join(primary, notesPath), "Initial notes\n");
-  await writeFile(join(primary, ".gitignore"), ".chatgpt/\n");
-  await writeFile(join(primary, "package.json"), JSON.stringify({ scripts: { smoke: "node smoke.cjs" } }));
-  await writeFile(join(primary, "smoke.cjs"),
-    `process.stdout.write(require("node:fs").readFileSync("${markerPath}", "utf8"));\n`);
-  await writeFile(join(archive, markerPath), archiveMarker + "\n");
+  await phase("create primary docs", () => mkdir(join(primary, "docs"), { recursive: true }));
+  await phase("create archive docs", () => mkdir(join(archive, "docs"), { recursive: true }));
+  await phase("write primary marker", () => writeFile(join(primary, markerPath), primaryMarker + "\n"));
+  await phase("write initial notes", () => writeFile(join(primary, notesPath), "Initial notes\n"));
+  await phase("write gitignore", () => writeFile(join(primary, ".gitignore"), ".chatgpt/\n"));
+  await phase("write manifest", () => writeFile(join(primary, "package.json"), JSON.stringify({ scripts: { smoke: "node smoke.cjs" } })));
+  await phase("write smoke script", () => writeFile(join(primary, "smoke.cjs"),
+    `process.stdout.write(require("node:fs").readFileSync("${markerPath}", "utf8"));\n`));
+  await phase("write archive marker", () => writeFile(join(archive, markerPath), archiveMarker + "\n"));
   await git(primary, "init", "--initial-branch=primary", "--template=");
   await git(primary, "config", "user.name", "Routing Fixture");
   await git(primary, "config", "user.email", "routing@example.invalid");
@@ -150,15 +155,15 @@ async function createFixture(codeIntelligence?: CodeIntelligenceService) {
   await git(primary, "add", "--", ".gitignore", "package.json", "smoke.cjs", markerPath, notesPath);
   await git(primary, "commit", "-m", "Seed guide");
   await git(primary, "worktree", "add", "-b", "linked", linked);
-  await writeFile(join(linked, markerPath), linkedMarker + "\n");
+  await phase("write linked marker", () => writeFile(join(linked, markerPath), linkedMarker + "\n"));
   await git(linked, "commit", "-am", "Set linked guide marker");
   // Stage a different path in the primary so the path check can distinguish the two indexes.
-  await writeFile(join(primary, notesPath), "Staged primary notes\n");
+  await phase("write staged primary notes", () => writeFile(join(primary, notesPath), "Staged primary notes\n"));
   await git(primary, "add", "--", notesPath);
-  await symlink(linked, linkedAlias, "junction");
+  await phase("create linked junction", () => symlink(linked, linkedAlias, "junction"));
 
   const configPath = join(parent, "config.json");
-  await writeFile(configPath, JSON.stringify({
+  await phase("write registry config", () => writeFile(configPath, JSON.stringify({
     repos: [
       { repo_id: "primary", display_name: "Primary", root: primary },
       {
@@ -170,20 +175,22 @@ async function createFixture(codeIntelligence?: CodeIntelligenceService) {
       },
       { repo_id: "archive", display_name: "Archive", root: archive, allow_non_git: true }
     ]
-  }));
+  })));
 
-  const server = createMcpServer({ registry: await RootRegistry.fromFile(configPath), codeIntelligence });
+  const registry = await phase("load registry", () => RootRegistry.fromFile(configPath));
+  const server = phase("create MCP server", () => createMcpServer({ registry, codeIntelligence }));
   const client = new Client({ name: "configured-root-routing-test", version: "1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   onTestFinished(async () => {
-    await client.close();
-    await server.close();
+    await phase("close MCP client", () => client.close());
+    await phase("close MCP server", () => server.close());
   });
-  await server.connect(serverTransport);
-  await client.connect(clientTransport);
+  await phase("connect MCP server", () => server.connect(serverTransport));
+  await phase("connect MCP client", () => client.connect(clientTransport));
 
   function call(name: string, args: Record<string, unknown> = {}) {
-    return client.callTool({ name, arguments: args });
+    const root = typeof args.repo_id === "string" ? ` / ${args.repo_id}` : "";
+    return phase(`MCP ${name}${root}`, () => client.callTool({ name, arguments: args }));
   }
 
   async function callResult(name: string, args?: Record<string, unknown>) {
@@ -205,6 +212,9 @@ async function primaryState(root: string) {
 }
 
 async function git(root: string, ...args: string[]): Promise<string> {
-  const result = await exec("git", args, { cwd: root, env: { PATH: process.env.PATH ?? "" } });
+  const [command, option] = args;
+  const label = command === "config" || command === "worktree" ? `git ${command} ${option}` : `git ${command}`;
+  const result = await traceRoutingPhase(label, () =>
+    exec("git", args, { cwd: root, env: { PATH: process.env.PATH ?? "" } }));
   return result.stdout.trim();
 }
