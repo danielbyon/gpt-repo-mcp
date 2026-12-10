@@ -691,7 +691,8 @@ try {
         throw "The baseline failure output did not identify the expected $service rejection assertion."
       }
     }
-    if ($serviceOutput -notmatch "Tests\s+11 failed" -or $serviceOutput -notmatch "2 passed") {
+    $summaryServiceOutput = [regex]::Replace($serviceOutput, '\x1B\[[0-?]*[ -/]*[@-~]', "")
+    if ($summaryServiceOutput -notmatch "Tests\s+11 failed" -or $summaryServiceOutput -notmatch "2 passed") {
       throw "Baseline output contained an unexpected test result; inspect the preserved log."
     }
   } else {
