@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { posix } from "node:path";
 import type { WriteFileActionSchema, WriteFileInput, WriteFileResult, WriteGroupedEditChange } from "../contracts/write.contract.js";
 import { RepoReaderError } from "../runtime/errors.js";
-import { atomicWriteFile, isNotFoundError } from "../runtime/fs-helpers.js";
+import { atomicWriteFile, isNotFoundError, isPathWithinRoot } from "../runtime/fs-helpers.js";
 import { normalizeRepoPath } from "./ignore-engine.js";
 import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
 import { SecretScanner } from "./secret-scanner.js";
@@ -415,8 +415,7 @@ async function assertWithinRoot(root: string, target: string): Promise<void> {
     realpath(root),
     realpath(target)
   ]);
-  const rel = relative(resolve(rootReal), resolve(targetReal));
-  if (rel !== "" && (rel.startsWith("..") || rel.includes(`..${sep}`))) {
+  if (!isPathWithinRoot(rootReal, targetReal)) {
     throw new RepoReaderError("SYMLINK_ESCAPE_REJECTED", `Path escapes approved repository: ${dirname(target)}`);
   }
 }

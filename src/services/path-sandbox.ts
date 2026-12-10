@@ -1,9 +1,10 @@
 import { lstat, realpath } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { join, relative } from "node:path";
 import { posix } from "node:path";
 import { isAdoptionControlArtifact } from "../policies/adoption-artifacts.js";
 import { isDelegationControlArtifact } from "../policies/delegation-control-artifacts.js";
 import { RepoReaderError } from "../runtime/errors.js";
+import { isPathWithinRoot } from "../runtime/fs-helpers.js";
 import { normalizeRepoPath } from "./ignore-engine.js";
 
 export type BoundaryClassification =
@@ -26,7 +27,7 @@ export class PathSandbox {
       lstat(absolutePath)
     ]);
 
-    if (!isWithin(rootReal, targetReal)) {
+    if (!isPathWithinRoot(rootReal, targetReal)) {
       throw new RepoReaderError("SYMLINK_ESCAPE_REJECTED", `Path escapes approved repository: ${normalized}`);
     }
     const realRepoPath = normalizeRepoPath(relative(rootReal, targetReal));
@@ -77,9 +78,4 @@ export function validateRepoPath(repoPath: string): string {
     throw new RepoReaderError("PATH_TRAVERSAL_REJECTED", `Path traversal is not allowed: ${repoPath}`);
   }
   return normalized === "." ? "." : normalized.replace(/^\.\//, "");
-}
-
-function isWithin(rootPath: string, targetPath: string): boolean {
-  const rel = relative(resolve(rootPath), resolve(targetPath));
-  return rel === "" || (!rel.startsWith("..") && !rel.includes(`..${sep}`));
 }

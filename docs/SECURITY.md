@@ -25,6 +25,14 @@ The model guides the workflow, but the server enforces these boundaries. A
 prompt cannot expand an approved root, enable a disabled capability, bypass a
 denied path, or turn a validation profile into an arbitrary command.
 
+Containment follows the canonical target path. On Windows, `path.relative`
+can return an absolute result when the root and target are on different drives
+or UNC shares; the server rejects that result. Native qualification uses
+synthetic directory junctions to reach a second NTFS volume attached to its
+own drive letter. It records canonical path results separately from volume
+IDs and includes same-volume sibling and in-root junction controls. It does
+not test a volume mounted under a directory.
+
 ## What Stays Local And What Is Sent To ChatGPT
 
 GPT Repo MCP runs on your machine and operates on the local repository you

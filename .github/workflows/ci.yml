@@ -140,6 +140,10 @@ jobs:
           node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts
           --reporter=verbose
 
+      - name: Verify VHDX identity binding with mocked storage
+        shell: pwsh
+        run: ./tests/windows-vhdx-identity-check.ps1 ./scripts/qualify-windows-cross-volume-containment.ps1
+
       - name: Verify and smoke-test the actual Windows npm package archive
         run: npm run verify:package-archive -- --install-smoke
 
@@ -205,6 +209,20 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      - name: Qualify Windows cross-volume approved-root containment
+        shell: pwsh
+        run: '& "$env:GITHUB_WORKSPACE\scripts\qualify-windows-cross-volume-containment.ps1" -SourceRoot "$env:GITHUB_WORKSPACE" -ExpectedSha "$env:GITHUB_SHA"'
+
+      - name: Preserve Windows cross-volume qualification evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-cross-volume-containment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-cross-volume-candidate-*-evidence/**
+          if-no-files-found: error
+          retention-days: 90
 
   macos-configuration-admin-ipc:
     name: "macOS configuration IPC / Node 26.x"
