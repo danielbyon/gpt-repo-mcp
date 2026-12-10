@@ -797,10 +797,20 @@ try {
         $serviceOutputCleanupFailed = $true
         $cleanupFailures.Add("The service process did not produce result evidence to preserve.")
       }
+      if ($serviceOutputCanBeRemoved) {
+        try {
+          # The hash-verified copy is retained above; delete the service-owned scratch tree before checking retained evidence ACLs.
+          Remove-TaskDirectory $serviceOutputRoot
+        } catch {
+          $serviceOutputCanBeRemoved = $false
+          $serviceOutputCleanupFailed = $true
+          $cleanupFailures.Add("Service output cleanup: $($_.Exception.Message)")
+        }
+      }
       if ($serviceEvidenceDestinationOwned -and $serviceUserSid) {
         if (Test-Path -LiteralPath $evidencePath) {
           try {
-            # Reset the run-owned evidence tree after copying service output so no descendant keeps the temporary SID.
+            # The disposable service output is gone, so reset and verify only the retained evidence tree.
             Reset-TaskPathPermission $evidenceRoot $serviceUserSid
           } catch {
             $serviceAclCleanupVerified = $false
@@ -813,22 +823,7 @@ try {
           $cleanupFailures.Add("The preserved service evidence disappeared before ACL cleanup.")
         }
       }
-      if ($serviceOutputCanBeRemoved) {
-        try {
-          Remove-TaskDirectory $serviceOutputRoot
-        } catch {
-          $serviceOutputCleanupFailed = $true
-          $cleanupFailures.Add("Service output cleanup: $($_.Exception.Message)")
-          if ($serviceUserSid -and (Test-Path -LiteralPath $serviceOutputRoot)) {
-            try {
-              Reset-TaskPathPermission $serviceOutputRoot $serviceUserSid
-            } catch {
-              $serviceAclCleanupVerified = $false
-              $cleanupFailures.Add("Service output ACL cleanup: $($_.Exception.Message)")
-            }
-          }
-        }
-      } elseif ($serviceUserSid -and (Test-Path -LiteralPath $serviceOutputRoot)) {
+      if (-not $serviceOutputCanBeRemoved -and $serviceUserSid -and (Test-Path -LiteralPath $serviceOutputRoot)) {
         try {
           Reset-TaskPathPermission $serviceOutputRoot $serviceUserSid
         } catch {
@@ -837,7 +832,7 @@ try {
         }
       }
     }
-    $serviceOutputRootRemoved = -not $serviceOutputCleanupFailed -and -not (Test-Path -LiteralPath $serviceOutputRoot)
+    $serviceOutputRootRemoved = -not (Test-Path -LiteralPath $serviceOutputRoot)
   }
 
   # These roots hold only fixtures created for this run; deleting them removes their inherited service grants.
