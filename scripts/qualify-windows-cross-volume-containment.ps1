@@ -4,9 +4,7 @@ param(
   [string]$SourceRoot,
 
   [Parameter(Mandatory = $true)]
-  [string]$ExpectedSha,
-
-  [switch]$ExpectBaselineFailure
+  [string]$ExpectedSha
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,8 +13,7 @@ Set-StrictMode -Version Latest
 $SourceRoot = (Resolve-Path -LiteralPath $SourceRoot).Path
 $runId = [Guid]::NewGuid().ToString("N")
 $runLabel = "windows-cross-volume-$runId"
-$requestedEvidenceRoot = $env:GPT_REPO_NATIVE_QUALIFICATION_EVIDENCE_ROOT
-$evidenceRoot = if ($requestedEvidenceRoot) { $requestedEvidenceRoot } else { Join-Path $env:RUNNER_TEMP "windows-cross-volume-candidate-$runId-evidence" }
+$evidenceRoot = Join-Path $env:RUNNER_TEMP "windows-cross-volume-candidate-$runId-evidence"
 $evidencePath = Join-Path $evidenceRoot "service-results.json"
 $serviceOutputRoot = Join-Path $evidenceRoot "service-output"
 $serviceEvidencePath = Join-Path $serviceOutputRoot "service-results.json"
@@ -558,7 +555,6 @@ try {
     sourceSnapshotExclusions = @(".git", "node_modules", ".windows-cross-volume-config.json")
     dependencySnapshotExclusions = @()
     fixturePermissionGrants = "modify on synthetic repository, same-volume, external, and service-output roots; read/execute on source; Vitest result cache disabled"
-    baselineExpectedFailure = [bool]$ExpectBaselineFailure
   }
   $qualificationRecord | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $evidenceRoot "provisioning.json") -Encoding utf8
 
@@ -660,64 +656,22 @@ try {
     throw "The fixture permissions, in-root service controls, or Git initialization control failed."
   }
 
-  if ($ExpectBaselineFailure) {
-    $serviceOutput = "$serviceStdout`n$serviceStderr"
-    if ($serviceProcess.ExitCode -eq 0) {
-      throw "The approved baseline did not reproduce any cross-volume containment regression."
-    }
-    $missingEvidence = @($expectedServices | Where-Object {
-      $expectedOutcome = if ($_ -eq "AgentReplyService.write") {
-        @("accepted_external_target", "external_mutation_before_error") -contains $outcomes[$_]
-      } else {
-        $outcomes[$_] -eq "accepted_external_target"
-      }
-      -not $expectedOutcome
-    })
-    if ($missingEvidence.Count -gt 0) {
-      throw "Baseline reachability was not established for every expected service: $($missingEvidence -join ', ')."
-    }
-    $agentReplyEvidence = $serviceEvidence.containment |
-      Where-Object { $_.service -eq "AgentReplyService.write" } |
-      Select-Object -First 1
-    if (-not $agentReplyEvidence.externalReplyCreated -or -not $agentReplyEvidence.externalReplySha256) {
-      throw "The baseline did not preserve evidence of the external AgentReplyService reply mutation."
-    }
-    foreach ($service in $expectedServices) {
-      if (-not $serviceOutput.Contains("CROSS_VOLUME_CONTAINMENT_REJECTION_MISSING:$service")) {
-        throw "The baseline failure output did not identify the expected $service rejection assertion."
-      }
-    }
-    $gitRestoreEvidence = $serviceEvidence.containment |
-      Where-Object { $_.service -eq "GitOperationsService.restorePaths" } |
-      Select-Object -First 1
-    $gitRestoreMutationProven = $null -ne $gitRestoreEvidence -and
-      ($gitRestoreEvidence.externalTargetUnchanged -eq $false) -and
-      ($gitRestoreEvidence.externalTargetSha256After -eq $gitRestoreEvidence.expectedTrackedTargetSha256)
-    if (-not $gitRestoreMutationProven) {
-      throw "The baseline did not prove GitOperationsService.restorePaths restored the tracked synthetic bytes through the external junction."
-    }
-    $summaryServiceOutput = [regex]::Replace($serviceOutput, '\x1B\[[0-?]*[ -/]*[@-~]', "")
-    if ($summaryServiceOutput -notmatch "Tests\s+11 failed" -or $summaryServiceOutput -notmatch "2 passed") {
-      throw "Baseline output contained an unexpected test result; inspect the preserved log."
-    }
-  } else {
-    if ($serviceProcess.ExitCode -ne 0) {
-      throw "The candidate native cross-volume containment suite failed. See the preserved service logs."
-    }
-    $missedServices = @($expectedServices | Where-Object { $outcomes[$_] -ne "rejected" })
-    if ($missedServices.Count -gt 0) {
-      throw "The candidate did not record containment rejection for: $($missedServices -join ', ')."
-    }
-    $externalReplyMutation = $serviceEvidence.containment |
-      Where-Object { $_.service -eq "AgentReplyService.write" -and $_.externalReplyCreated } |
-      Select-Object -First 1
-    if ($externalReplyMutation) {
-      throw "The candidate created an external AgentReplyService reply before rejecting the path."
-    }
+  if ($serviceProcess.ExitCode -ne 0) {
+    throw "The candidate native cross-volume containment suite failed. See the preserved service logs."
+  }
+  $missedServices = @($expectedServices | Where-Object { $outcomes[$_] -ne "rejected" })
+  if ($missedServices.Count -gt 0) {
+    throw "The candidate did not record containment rejection for: $($missedServices -join ', ')."
+  }
+  $externalReplyMutation = $serviceEvidence.containment |
+    Where-Object { $_.service -eq "AgentReplyService.write" -and $_.externalReplyCreated } |
+    Select-Object -First 1
+  if ($externalReplyMutation) {
+    throw "The candidate created an external AgentReplyService reply before rejecting the path."
   }
 
   $qualifiedRecord = [ordered]@{
-    status = if ($ExpectBaselineFailure) { "baseline-reachability-reproduced" } else { "candidate-native-containment-passed" }
+    status = "candidate-native-containment-passed"
     sourceSha = $sourceSha
     sourceRoot = $SourceRoot
     nodeVersion = $nodeVersion
