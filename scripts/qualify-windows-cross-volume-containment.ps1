@@ -30,6 +30,7 @@ $securePassword = ConvertTo-SecureString ([Convert]::ToBase64String($passwordByt
 $createdServiceUser = $false
 $serviceUserSid = $null
 $serviceAclCleanupVerified = $true
+$serviceAclVerification = [Collections.Generic.List[object]]::new()
 $createdEvidenceRoot = $false
 $createdConfig = $false
 $createdPrimaryRoot = $false
@@ -80,9 +81,28 @@ function Remove-PathPermission([string]$Path, [string]$Sid) {
     throw "Could not remove the temporary service grant from: $Path"
   }
 
-  $remainingEntries = @(& icacls.exe $Path /findsid $identity /T /L /Q 2>&1)
-  if ($LASTEXITCODE -ne 0 -or $remainingEntries.Count -gt 0) {
-    throw "A temporary service ACL entry remains beneath: $Path"
+  $findSidOutput = @(& icacls.exe $Path /findsid $identity /T /L /Q 2>&1)
+  $findSidExitCode = $LASTEXITCODE
+  $findSidOutput = @($findSidOutput | ForEach-Object { [string]$_ })
+  $matchingEntries = @($findSidOutput | Where-Object { $_ -match '^\s*SID Found:' })
+  $completionSummaries = @($findSidOutput | Where-Object { $_ -match '^\s*Successfully processed \d+ files; Failed processing 0 files\s*$' })
+  $processedFileStatuses = @($findSidOutput | Where-Object { $_ -match '^\s*processed file:\s*.+$' })
+  $unrecognizedOutput = @($findSidOutput | Where-Object {
+    $_ -and
+      $_ -notmatch '^\s*SID Found:' -and
+      $_ -notmatch '^\s*Successfully processed \d+ files; Failed processing 0 files\s*$' -and
+      $_ -notmatch '^\s*processed file:\s*.+$'
+  })
+  $script:serviceAclVerification.Add([ordered]@{
+    path = $Path
+    findSidExitCode = $findSidExitCode
+    matchingEntryCount = $matchingEntries.Count
+    discardedCompletionSummaryCount = $completionSummaries.Count
+    discardedProgressLineCount = $processedFileStatuses.Count
+    unrecognizedOutputCount = $unrecognizedOutput.Count
+  })
+  if ($findSidExitCode -ne 0 -or $matchingEntries.Count -gt 0 -or $unrecognizedOutput.Count -gt 0) {
+    throw "Temporary service ACL verification failed beneath: $Path (icacls exit=$findSidExitCode, matches=$($matchingEntries.Count), unrecognized output=$($unrecognizedOutput.Count))."
   }
 }
 
@@ -638,6 +658,7 @@ try {
         status = if ($cleanupFailures.Count -eq 0) { "clean" } else { "failed" }
         errors = $cleanupFailures.ToArray()
         temporaryServiceAclGrantsRemoved = $serviceAclCleanupVerified
+        serviceAclVerification = $serviceAclVerification.ToArray()
         serviceAccountRemoved = -not [bool](Get-LocalUser -Name $serviceUser -ErrorAction SilentlyContinue)
         taskConfigRemoved = -not $createdConfig -or -not $configPresent
         preexistingConfigPreserved = -not $createdConfig -and $configPresent
