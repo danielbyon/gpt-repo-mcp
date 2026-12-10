@@ -4,12 +4,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
 
 # Load only the identity function and replace storage cmdlets with synthetic objects.
 $script:syntheticDiskId = "issue85-synthetic-disk-identity"
 $script:syntheticDiskNumber = 9182
 $script:syntheticImagePath = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) "issue85-synthetic.vhdx"))
-$initialDiskUniqueIds = @{}
+$script:initialDiskUniqueIds = @{}
 
 function Get-DiskImage {
   [CmdletBinding()]

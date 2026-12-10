@@ -140,6 +140,10 @@ jobs:
           node node_modules/vitest/vitest.mjs run tests/connect-gpt-cli.test.ts
           --reporter=verbose
 
+      - name: Verify VHDX identity binding with mocked storage
+        shell: pwsh
+        run: ./tests/windows-vhdx-identity-check.ps1 ./scripts/qualify-windows-cross-volume-containment.ps1
+
       - name: Verify and smoke-test the actual Windows npm package archive
         run: npm run verify:package-archive -- --install-smoke
 
