@@ -556,6 +556,7 @@ async function createFixture(name: string): Promise<Fixture> {
   await mkdir(outside, { recursive: true });
   await writeFile(join(root, "docs", "in-root.txt"), "in-root control\n", "utf8");
   execFileSync("git", ["init", "--quiet"], { cwd: root });
+  execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: root });
   execFileSync("git", ["config", "user.name", "Cross Volume Synthetic Fixture"], { cwd: root });
   execFileSync("git", ["config", "user.email", "cross-volume-fixture@example.invalid"], { cwd: root });
   execFileSync("git", ["add", "--", "docs/in-root.txt"], { cwd: root });
