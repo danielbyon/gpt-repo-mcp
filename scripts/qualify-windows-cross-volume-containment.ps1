@@ -139,6 +139,12 @@ function Reset-TaskPathPermission([string]$Path, [string]$Sid) {
   }
 
   # These task-created paths contain only synthetic data; restore inherited defaults before checking the SID.
+  # Reset the path before traversing its children so they inherit the clean ACL.
+  & icacls.exe $Path /reset /L /Q
+  if ($LASTEXITCODE -ne 0) {
+    throw "Could not reset permissions on the task-owned fixture path: $Path"
+  }
+
   & icacls.exe $Path /reset /T /C /L /Q
   if ($LASTEXITCODE -ne 0) {
     throw "Could not reset permissions on the task-owned fixture path: $Path"
