@@ -1714,6 +1714,7 @@ describe("ValidationService", () => {
     }
   }, 15_000);
 
+  // This body runs validation and several repository reviews; keep its outer budget bounded at 15 seconds.
   test.skipIf(process.platform === "win32")("does not promote contradictory V2 eligibility or command outcome state", async () => {
     const root = await fixtureRepo({});
     await writeFile(join(root, "rust-toolchain.toml"), '[toolchain]\nchannel = "1.98.1"\n');
@@ -1869,7 +1870,7 @@ describe("ValidationService", () => {
       if (previousCargoHome === undefined) delete process.env.CARGO_HOME;
       else process.env.CARGO_HOME = previousCargoHome;
     }
-  });
+  }, 15_000);
 
   test.skipIf(process.platform === "win32")("marks validation ineligible when the selected Make executable changes during execution", async () => {
     const root = await fixtureRepo({});

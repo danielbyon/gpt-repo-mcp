@@ -7,9 +7,9 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 # Load only the identity function and replace storage cmdlets with synthetic objects.
-$script:syntheticDiskId = "issue85-synthetic-disk-identity"
+$script:syntheticDiskId = "mock-attached-disk-identity"
 $script:syntheticDiskNumber = 9182
-$script:syntheticImagePath = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) "issue85-synthetic.vhdx"))
+$script:syntheticImagePath = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) "mock-disk-image.vhdx"))
 $script:initialDiskUniqueIds = @{}
 
 function Get-DiskImage {
@@ -79,7 +79,7 @@ if ($matching.UniqueId -ne $script:syntheticDiskId -or [int]$matching.Number -ne
 
 $identityMismatchRejected = $false
 try {
-  Get-TaskVhdxDisk -ImagePath $script:syntheticImagePath -ExpectedUniqueId "issue85-unexpected-disk-identity" -ExpectedDiskNumber $script:syntheticDiskNumber | Out-Null
+  Get-TaskVhdxDisk -ImagePath $script:syntheticImagePath -ExpectedUniqueId "mismatched-disk-identity" -ExpectedDiskNumber $script:syntheticDiskNumber | Out-Null
 } catch {
   $identityMismatchRejected = $_.Exception.Message -eq "The attached disk identity changed during qualification."
 }
