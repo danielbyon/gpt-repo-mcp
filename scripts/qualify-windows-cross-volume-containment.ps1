@@ -584,9 +584,22 @@ try {
     if ($serviceProcess.ExitCode -eq 0) {
       throw "The approved baseline did not reproduce any cross-volume containment regression."
     }
-    $missingEvidence = @($expectedServices | Where-Object { $outcomes[$_] -ne "accepted_external_target" })
+    $missingEvidence = @($expectedServices | Where-Object {
+      $expectedOutcome = if ($_ -eq "AgentReplyService.write") {
+        @("accepted_external_target", "external_mutation_before_error") -contains $outcomes[$_]
+      } else {
+        $outcomes[$_] -eq "accepted_external_target"
+      }
+      -not $expectedOutcome
+    })
     if ($missingEvidence.Count -gt 0) {
       throw "Baseline reachability was not established for every expected service: $($missingEvidence -join ', ')."
+    }
+    $agentReplyEvidence = $serviceEvidence.containment |
+      Where-Object { $_.service -eq "AgentReplyService.write" } |
+      Select-Object -First 1
+    if (-not $agentReplyEvidence.externalReplyCreated -or -not $agentReplyEvidence.externalReplySha256) {
+      throw "The baseline did not preserve evidence of the external AgentReplyService reply mutation."
     }
     foreach ($service in $expectedServices) {
       if (-not $serviceOutput.Contains("CROSS_VOLUME_CONTAINMENT_REJECTION_MISSING:$service")) {
@@ -603,6 +616,12 @@ try {
     $missedServices = @($expectedServices | Where-Object { $outcomes[$_] -ne "rejected" })
     if ($missedServices.Count -gt 0) {
       throw "The candidate did not record containment rejection for: $($missedServices -join ', ')."
+    }
+    $externalReplyMutation = $serviceEvidence.containment |
+      Where-Object { $_.service -eq "AgentReplyService.write" -and $_.externalReplyCreated } |
+      Select-Object -First 1
+    if ($externalReplyMutation) {
+      throw "The candidate created an external AgentReplyService reply before rejecting the path."
     }
   }
 
@@ -660,7 +679,8 @@ try {
             throw "The task evidence destination already exists."
           }
           $serviceEvidenceCopyStarted = $true
-          Copy-Item -LiteralPath $serviceEvidencePath -Destination $evidencePath -ErrorAction Stop
+          $serviceEvidenceBytes = [IO.File]::ReadAllBytes($serviceEvidencePath)
+          [IO.File]::WriteAllBytes($evidencePath, $serviceEvidenceBytes)
           $serviceEvidenceDestinationOwned = $true
           $serviceEvidenceSourceHash = (Get-FileHash -LiteralPath $serviceEvidencePath -Algorithm SHA256).Hash
           $serviceEvidenceArtifactHash = (Get-FileHash -LiteralPath $evidencePath -Algorithm SHA256).Hash

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { access, lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -418,20 +419,39 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     await symlink(join(fixture.outside, dirname(paths.run_dir)), localRunsRoot, "junction");
     const observed = await observeCrossVolume(fixture, dirname(paths.run_dir));
     const service = new AgentReplyService(fixture.root, new PathSandbox(fixture.root));
-
-    await expectContainmentRejection(
-      "AgentReplyService.write",
-      () => service.write({
+    const externalReplyPath = join(fixture.outside, interactionArtifactPaths.reply_path);
+    expect(existsSync(externalReplyPath)).toBe(false);
+    let caught: unknown;
+    try {
+      await service.write({
         repo_id: repoId,
         run_id: runId,
         turn_index: turnIndex,
         expected_question_sha256: question.sha256,
         answers: [{ question_id: "q-synthetic-reply-question", answer: "Confirmed." }]
-      }),
-      "SYMLINK_ESCAPE_REJECTED",
-      observed
-    );
-    await expect(access(join(fixture.outside, interactionArtifactPaths.reply_path))).rejects.toMatchObject({ code: "ENOENT" });
+      });
+    } catch (error) {
+      caught = error;
+    }
+    const externalReply = existsSync(externalReplyPath) ? await readFile(externalReplyPath) : undefined;
+    const code = caught && typeof caught === "object" && "code" in caught
+      ? String((caught as { code?: unknown }).code)
+      : undefined;
+    const outcome = externalReply
+      ? caught ? "external_mutation_before_error" : "accepted_external_target"
+      : code === "SYMLINK_ESCAPE_REJECTED" ? "rejected" : "blocked_by_other_error";
+    evidence.containment.push({
+      service: "AgentReplyService.write",
+      outcome,
+      ...(code ? { code } : {}),
+      externalReplyCreated: externalReply !== undefined,
+      ...(externalReply ? { externalReplySha256: createHash("sha256").update(externalReply).digest("hex") } : {}),
+      ...observed
+    });
+    if (externalReply !== undefined) {
+      throw new Error("CROSS_VOLUME_CONTAINMENT_REJECTION_MISSING:AgentReplyService.write");
+    }
+    expect(caught).toMatchObject({ code: "SYMLINK_ESCAPE_REJECTED" });
   });
 
   test("DelegationInteractionStore rejects question writes through a cross-volume run-directory junction", async () => {
