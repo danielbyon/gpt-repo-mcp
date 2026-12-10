@@ -372,7 +372,8 @@ function Get-TaskOwnedVhdxFile {
 }
 
 # Resolve the attached image to one new disk and keep its unique ID bound to later operations.
-function Get-TaskVhdxDisk([string]$ImagePath, [string]$ExpectedUniqueId, [Nullable[int]]$ExpectedDiskNumber) {
+# $null means discovery has not returned an expected identity yet; object preserves that state.
+function Get-TaskVhdxDisk([string]$ImagePath, [object]$ExpectedUniqueId, [Nullable[int]]$ExpectedDiskNumber) {
   $images = @(Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop)
   if ($images.Count -ne 1 -or -not $images[0].Attached) {
     throw "The task-created virtual disk image is not attached exactly once."
@@ -391,7 +392,7 @@ function Get-TaskVhdxDisk([string]$ImagePath, [string]$ExpectedUniqueId, [Nullab
   if ([string]::IsNullOrWhiteSpace($uniqueId) -or $initialDiskUniqueIds.ContainsKey($uniqueId)) {
     throw "The attached disk identity is missing or matches a pre-existing disk."
   }
-  if ($null -ne $ExpectedUniqueId -and $uniqueId -ne $ExpectedUniqueId) {
+  if ($null -ne $ExpectedUniqueId -and ($ExpectedUniqueId -isnot [string] -or $uniqueId -ne $ExpectedUniqueId)) {
     throw "The attached disk identity changed during qualification."
   }
   if ($null -ne $ExpectedDiskNumber -and [int]$disk.Number -ne $ExpectedDiskNumber) {
