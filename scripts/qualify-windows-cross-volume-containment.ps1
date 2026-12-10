@@ -93,6 +93,14 @@ function Remove-PathPermission([string]$Path, [string]$Sid) {
       $_ -notmatch '^\s*Successfully processed \d+ files; Failed processing 0 files\s*$' -and
       $_ -notmatch '^\s*processed file:\s*.+$'
   })
+  $unrecognizedOutputSamples = @($unrecognizedOutput | Select-Object -First 3 | ForEach-Object {
+    $sample = ([string]$_).Replace($Sid, "<temporary-sid>").Replace($Path, "<fixture-root>")
+    $sample = [regex]::Replace($sample, '(?i)(?:\b[A-Z]:\\|\\\\(?:[?.]\\)?)[^\r\n]*', "<path>")
+    if ($sample.Length -gt 160) {
+      $sample = $sample.Substring(0, 160)
+    }
+    $sample.Trim()
+  })
   $script:serviceAclVerification.Add([ordered]@{
     path = $Path
     findSidExitCode = $findSidExitCode
@@ -100,6 +108,7 @@ function Remove-PathPermission([string]$Path, [string]$Sid) {
     discardedCompletionSummaryCount = $completionSummaries.Count
     discardedProgressLineCount = $processedFileStatuses.Count
     unrecognizedOutputCount = $unrecognizedOutput.Count
+    unrecognizedOutputSamples = $unrecognizedOutputSamples
   })
   if ($findSidExitCode -ne 0 -or $matchingEntries.Count -gt 0 -or $unrecognizedOutput.Count -gt 0) {
     throw "Temporary service ACL verification failed beneath: $Path (icacls exit=$findSidExitCode, matches=$($matchingEntries.Count), unrecognized output=$($unrecognizedOutput.Count))."
