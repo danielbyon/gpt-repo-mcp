@@ -24,6 +24,7 @@ $errorPath = Join-Path $evidenceRoot "service.stderr.log"
 $configPath = Join-Path $SourceRoot ".windows-cross-volume-config.json"
 $serviceUser = "xvolsvc$($runId.Substring(0, 8))"
 $serviceAccount = "$env:COMPUTERNAME\$serviceUser"
+$serviceProcessOwnerVerified = $false
 $passwordBytes = New-Object byte[] 48
 $passwordGenerator = [Security.Cryptography.RandomNumberGenerator]::Create()
 $passwordGenerator.GetBytes($passwordBytes)
@@ -51,6 +52,7 @@ $externalFixturesRoot = $null
 $vhdxPath = $null
 $externalDrive = $null
 $serviceProcess = $null
+$serviceProcessQuiescenceVerified = $true
 $qualifiedRecord = $null
 $integrityRecord = $null
 $sourceTreeDigestBefore = $null
@@ -66,28 +68,95 @@ function Get-VolumeForPath([string]$Path) {
   return Get-Volume -DriveLetter $Matches[1] -ErrorAction Stop
 }
 
+function Get-TaskServiceProcessIds([string]$Account) {
+  # Match the temporary account; an inaccessible unrelated process has no owner value to block this check.
+  $processes = @(Get-Process -IncludeUserName -ErrorAction Stop | Where-Object {
+    $_.UserName -and [string]::Equals($_.UserName, $Account, [StringComparison]::OrdinalIgnoreCase)
+  })
+  return @($processes | ForEach-Object { [int]$_.Id })
+}
+
+# A Vitest parent can exit while a worker is still running. Check that the temporary service account has no processes before changing its writable fixture trees.
+function Assert-TaskServiceIdentityQuiescent([string]$Account) {
+  $processIds = @(Get-TaskServiceProcessIds $Account)
+  if ($processIds.Count -gt 0) {
+    throw "Processes still run under the task-created service identity: $($processIds -join ', ')."
+  }
+
+  $processIds = @(Get-TaskServiceProcessIds $Account)
+  if ($processIds.Count -gt 0) {
+    throw "Processes still run under the task-created service identity: $($processIds -join ', ')."
+  }
+}
+
 function Add-PathPermission([string]$Path, [string]$Account, [string]$Rights) {
+  # Set the grant on the root so descendants inherit it without traversing repository links.
   $entry = Get-Item -LiteralPath $Path -Force
+  if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "The task fixture permission root cannot be a reparse point: $Path"
+  }
   $inheritance = if ($entry.PSIsContainer) { "(OI)(CI)" } else { "" }
   $grant = "${Account}:$inheritance$Rights"
-  & icacls.exe $Path /grant $grant /T /L /Q
+  & icacls.exe $Path /grant $grant /L /Q
   if ($LASTEXITCODE -ne 0) {
     throw "Could not grant $Rights access to the task fixture path: $Path"
   }
 }
 
-function Remove-PathPermission([string]$Path, [string]$Sid) {
+# Reject reparse points before recursive ACL commands so they cannot reach another directory.
+function Assert-TaskPathContainsNoReparsePoints([string]$Path) {
   if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
     return
   }
 
+  $root = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+  if (($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "Recursive ACL changes are not allowed on a reparse point: $Path"
+  }
+  if (-not $root.PSIsContainer) {
+    return
+  }
+
+  $pendingDirectories = [Collections.Generic.Stack[string]]::new()
+  $pendingDirectories.Push($root.FullName)
+  while ($pendingDirectories.Count -gt 0) {
+    $directory = $pendingDirectories.Pop()
+    foreach ($entry in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
+      if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Recursive ACL changes are not allowed when a reparse point exists beneath: $Path"
+      }
+      if ($entry.PSIsContainer) {
+        $pendingDirectories.Push($entry.FullName)
+      }
+    }
+  }
+}
+
+function Remove-PathPermission([string]$Path, [string]$Sid, [switch]$RootOnly) {
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
+    return
+  }
+
+  if (-not $RootOnly) {
+    Assert-TaskPathContainsNoReparsePoints $Path
+  }
   $identity = "*$Sid"
-  & icacls.exe $Path /remove:g $identity /T /L /Q
+  $removeArguments = @($Path, "/remove:g", $identity)
+  if (-not $RootOnly) {
+    $removeArguments += "/T"
+  }
+  $removeArguments += @("/L", "/Q")
+  & icacls.exe @removeArguments
   if ($LASTEXITCODE -ne 0) {
     throw "Could not remove the temporary service grant from: $Path"
   }
 
-  $findSidOutput = @(& icacls.exe $Path /findsid $identity /T /L /Q 2>&1)
+  $findSidArguments = @($Path, "/findsid", $identity)
+  if (-not $RootOnly) {
+    $findSidArguments += "/T"
+  }
+  $findSidArguments += @("/L", "/Q")
+  $findSidOutput = @(& icacls.exe @findSidArguments 2>&1)
   $findSidExitCode = $LASTEXITCODE
   $findSidOutput = @($findSidOutput | ForEach-Object { [string]$_ })
   $matchingEntries = @($findSidOutput | Where-Object { $_ -cmatch '^\s*SID Found:' })
@@ -138,6 +207,7 @@ function Reset-TaskPathPermission([string]$Path, [string]$Sid) {
     return
   }
 
+  Assert-TaskPathContainsNoReparsePoints $Path
   # These task-created paths contain only synthetic data; restore inherited defaults before checking the SID.
   # Reset the path before traversing its children so they inherit the clean ACL.
   & icacls.exe $Path /reset /L /Q
@@ -385,6 +455,7 @@ try {
   New-LocalUser -Name $serviceUser -Password $securePassword -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
   $createdServiceUser = $true
   $serviceUserSid = (Get-LocalUser -Name $serviceUser).SID.Value
+  $serviceProcessQuiescenceVerified = $false
   $usersGroup = Get-LocalGroupMember -Group "Users" -ErrorAction Stop
   if (-not ($usersGroup | Where-Object { $_.SID.Value -eq $serviceUserSid })) {
     Add-LocalGroupMember -Group "Users" -Member $serviceAccount
@@ -498,6 +569,11 @@ try {
   $serviceProcess = [Diagnostics.Process]::Start($processInfo)
   $stdoutTask = $serviceProcess.StandardOutput.ReadToEndAsync()
   $stderrTask = $serviceProcess.StandardError.ReadToEndAsync()
+  $serviceProcessOwner = Get-Process -Id $serviceProcess.Id -IncludeUserName -ErrorAction Stop
+  if (-not [string]::Equals($serviceProcessOwner.UserName, $serviceAccount, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The native test process did not run as the task-created service account."
+  }
+  $serviceProcessOwnerVerified = $true
   if (-not $serviceProcess.WaitForExit(600000)) {
     $serviceProcess.Kill($true)
     $serviceProcess.WaitForExit()
@@ -507,6 +583,8 @@ try {
     Set-Content -LiteralPath $errorPath -Value $serviceStderr -Encoding utf8
     throw "The non-administrator native containment suite exceeded its 10-minute bound."
   }
+  Assert-TaskServiceIdentityQuiescent $serviceAccount
+  $serviceProcessQuiescenceVerified = $true
   if (-not (Test-Path -LiteralPath $serviceOutputRoot -PathType Container)) {
     throw "The task-owned service-output directory disappeared during qualification."
   }
@@ -533,6 +611,7 @@ try {
     dependencyTreeDigestAfter = $dependencyTreeDigestAfter
     viteTempDirectoryState = $viteTempDirectoryState
     viteTempDirectoryRestored = $viteTempDirectoryRestored
+    serviceProcessOwnerVerified = $serviceProcessOwnerVerified
     configDigestBefore = $configDigestBefore
     configDigestAfter = $configDigestAfter
     sourceAndDependencyContentsUnchanged = ($sourceTreeDigestBefore -eq $sourceTreeDigestAfter -and $dependencyTreeDigestBefore -eq $dependencyTreeDigestAfter)
@@ -662,10 +741,22 @@ try {
     }
   }
 
+  if ($serviceUserSid -and -not $serviceProcessQuiescenceVerified) {
+    try {
+      Assert-TaskServiceIdentityQuiescent $serviceAccount
+      $serviceProcessQuiescenceVerified = $true
+    } catch {
+      $serviceAclCleanupVerified = $false
+      $cleanupFailures.Add("Service process quiescence: $($_.Exception.Message)")
+    }
+  }
+
   # Preserve service-authored results before deleting the scratch tree. If preservation or
   # deletion fails, retain diagnostics, clear the service grant where possible, and fail the run.
   if ($createdServiceOutputRoot) {
-    if (-not (Test-Path -LiteralPath $serviceOutputRoot -PathType Container)) {
+    if (-not $serviceProcessQuiescenceVerified) {
+      $serviceOutputCleanupFailed = $true
+    } elseif (-not (Test-Path -LiteralPath $serviceOutputRoot -PathType Container)) {
       $serviceOutputCleanupFailed = $true
       $cleanupFailures.Add("The task-owned service-output path is missing or is not a directory before evidence preservation.")
       if ($serviceUserSid -and (Test-Path -LiteralPath $serviceOutputRoot)) {
@@ -709,12 +800,13 @@ try {
       if ($serviceEvidenceDestinationOwned -and $serviceUserSid) {
         if (Test-Path -LiteralPath $evidencePath) {
           try {
-            Reset-TaskPathPermission $evidencePath $serviceUserSid
+            # Reset the run-owned evidence tree after copying service output so no descendant keeps the temporary SID.
+            Reset-TaskPathPermission $evidenceRoot $serviceUserSid
           } catch {
             $serviceAclCleanupVerified = $false
             $serviceOutputCanBeRemoved = $false
             $serviceOutputCleanupFailed = $true
-            $cleanupFailures.Add("Service evidence ACL cleanup: $($_.Exception.Message)")
+            $cleanupFailures.Add("Service evidence tree ACL cleanup: $($_.Exception.Message)")
           }
         } else {
           $serviceOutputCleanupFailed = $true
@@ -749,7 +841,7 @@ try {
   }
 
   # These roots hold only fixtures created for this run; deleting them removes their inherited service grants.
-  if ($createdPrimaryRoot) {
+  if ($createdPrimaryRoot -and $serviceProcessQuiescenceVerified) {
     try {
       Remove-TaskDirectory $primaryRoot
     } catch {
@@ -764,7 +856,7 @@ try {
       }
     }
   }
-  if ($createdExternalRoot) {
+  if ($createdExternalRoot -and $serviceProcessQuiescenceVerified) {
     try {
       Remove-TaskDirectory $externalRoot
     } catch {
@@ -780,10 +872,11 @@ try {
     }
   }
 
-  if ($createdServiceUser -and $serviceUserSid) {
+  if ($createdServiceUser -and $serviceUserSid -and $serviceProcessQuiescenceVerified) {
     if (Test-Path -LiteralPath $SourceRoot) {
       try {
-        Remove-PathPermission $SourceRoot $serviceUserSid
+        # The source grant is inheritable from this root, so remove and verify only its root entry.
+        Remove-PathPermission $SourceRoot $serviceUserSid -RootOnly
       } catch {
         $serviceAclCleanupVerified = $false
         $cleanupFailures.Add("Temporary service ACL cleanup for ${SourceRoot}: $($_.Exception.Message)")
@@ -791,7 +884,7 @@ try {
     }
   }
 
-  if ($createdServiceUser) {
+  if ($createdServiceUser -and $serviceProcessQuiescenceVerified) {
     try {
       $createdUser = Get-LocalUser -Name $serviceUser -ErrorAction Stop
       $createdUserSid = $createdUser.SID.Value
@@ -815,7 +908,7 @@ try {
     }
   }
 
-  if ($createdConfig) {
+  if ($createdConfig -and $serviceProcessQuiescenceVerified) {
     try {
       Remove-Item -LiteralPath $configPath -Force -ErrorAction Stop
       if (Test-Path -LiteralPath $configPath) {
@@ -826,7 +919,7 @@ try {
     }
   }
 
-  if ($createdVhdx -and $vhdxPath -and (Test-Path -LiteralPath $vhdxPath)) {
+  if ($createdVhdx -and $vhdxPath -and (Test-Path -LiteralPath $vhdxPath) -and $serviceProcessQuiescenceVerified) {
     try {
       $diskImage = Get-DiskImage -ImagePath $vhdxPath -ErrorAction Stop
       if ($diskImage.Attached) {
@@ -881,6 +974,7 @@ try {
       $cleanupRecord = [ordered]@{
         status = if ($cleanupFailures.Count -eq 0) { "clean" } else { "failed" }
         errors = $cleanupFailures.ToArray()
+        serviceProcessesQuiesced = $serviceProcessQuiescenceVerified
         temporaryServiceAclGrantsRemoved = $serviceAclCleanupVerified
         serviceAclVerification = $serviceAclVerification.ToArray()
         serviceAccountRemoved = -not [bool](Get-LocalUser -Name $serviceUser -ErrorAction SilentlyContinue)
