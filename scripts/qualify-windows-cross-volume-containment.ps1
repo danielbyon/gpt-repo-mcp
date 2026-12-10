@@ -17,6 +17,8 @@ $runLabel = "windows-cross-volume-$runId"
 $requestedEvidenceRoot = $env:GPT_REPO_NATIVE_QUALIFICATION_EVIDENCE_ROOT
 $evidenceRoot = if ($requestedEvidenceRoot) { $requestedEvidenceRoot } else { Join-Path $env:RUNNER_TEMP "windows-cross-volume-candidate-$runId-evidence" }
 $evidencePath = Join-Path $evidenceRoot "service-results.json"
+$serviceOutputRoot = Join-Path $evidenceRoot "service-output"
+$serviceEvidencePath = Join-Path $serviceOutputRoot "service-results.json"
 $outputPath = Join-Path $evidenceRoot "service.stdout.log"
 $errorPath = Join-Path $evidenceRoot "service.stderr.log"
 $configPath = Join-Path $SourceRoot ".windows-cross-volume-config.json"
@@ -32,6 +34,9 @@ $serviceUserSid = $null
 $serviceAclCleanupVerified = $true
 $serviceAclVerification = [Collections.Generic.List[object]]::new()
 $createdEvidenceRoot = $false
+$createdServiceOutputRoot = $false
+$serviceOutputRootRemoved = $false
+$serviceOutputCleanupFailed = $false
 $createdConfig = $false
 $createdPrimaryRoot = $false
 $createdExternalRoot = $false
@@ -239,6 +244,11 @@ try {
   }
   New-Item -ItemType Directory -Path $evidenceRoot | Out-Null
   $createdEvidenceRoot = $true
+  if (Test-Path -LiteralPath $serviceOutputRoot) {
+    throw "The service-output directory already exists beneath the task evidence root."
+  }
+  New-Item -ItemType Directory -Path $serviceOutputRoot | Out-Null
+  $createdServiceOutputRoot = $true
 
   $windowsIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $runnerPrincipal = New-Object Security.Principal.WindowsPrincipal($windowsIdentity)
@@ -362,13 +372,10 @@ try {
     throw "The synthetic service identity belongs to the local Administrators group."
   }
 
-  foreach ($fixturePath in @($repositoryFixturesRoot, $sameVolumeFixturesRoot, $externalFixturesRoot, $evidenceRoot)) {
+  foreach ($fixturePath in @($repositoryFixturesRoot, $sameVolumeFixturesRoot, $externalFixturesRoot, $serviceOutputRoot)) {
     Add-PathPermission $fixturePath $serviceAccount "M"
   }
   Add-PathPermission $SourceRoot $serviceAccount "RX"
-  $vitestCache = Join-Path $SourceRoot "node_modules\.vite"
-  New-Item -ItemType Directory -Path $vitestCache -Force | Out-Null
-  Add-PathPermission $vitestCache $serviceAccount "M"
 
   if (Test-Path -LiteralPath $configPath) {
     throw "A task-local qualification config already exists in the source checkout."
@@ -383,7 +390,7 @@ try {
     externalVolumeId = $externalVolume.UniqueId
     sameVolumeId = $repositoryVolume.UniqueId
     serviceAccount = $serviceUser
-    evidencePath = $evidencePath
+    evidencePath = $serviceEvidencePath
   }
   New-Item -ItemType File -Path $configPath -ErrorAction Stop | Out-Null
   $createdConfig = $true
@@ -393,7 +400,7 @@ try {
   $viteTempPath = Join-Path $SourceRoot "node_modules\.vite-temp"
   $viteTempDirectoryExistedBefore = Test-Path -LiteralPath $viteTempPath
   $sourceTreeDigestBefore = Get-DirectoryContentDigest $SourceRoot @(".git", "node_modules", ".windows-cross-volume-config.json")
-  $dependencyTreeDigestBefore = Get-DirectoryContentDigest (Join-Path $SourceRoot "node_modules") @(".vite")
+  $dependencyTreeDigestBefore = Get-DirectoryContentDigest (Join-Path $SourceRoot "node_modules") @()
   $configDigestBefore = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
   $pathEntries = @(
@@ -416,6 +423,7 @@ try {
   $processInfo.RedirectStandardError = $true
   $processInfo.ArgumentList.Add((Join-Path $SourceRoot "node_modules\vitest\vitest.mjs"))
   $processInfo.ArgumentList.Add("run")
+  $processInfo.ArgumentList.Add("--no-cache")
   $processInfo.ArgumentList.Add("tests/windows-cross-volume-containment.test.ts")
   $processInfo.ArgumentList.Add("--reporter=verbose")
   $processInfo.Environment.Clear()
@@ -423,8 +431,8 @@ try {
   $processInfo.Environment["SystemRoot"] = $env:SystemRoot
   $processInfo.Environment["windir"] = $env:SystemRoot
   $processInfo.Environment["ComSpec"] = Join-Path $env:SystemRoot "System32\cmd.exe"
-  $processInfo.Environment["TEMP"] = $evidenceRoot
-  $processInfo.Environment["TMP"] = $evidenceRoot
+  $processInfo.Environment["TEMP"] = $serviceOutputRoot
+  $processInfo.Environment["TMP"] = $serviceOutputRoot
   $processInfo.Environment["USERPROFILE"] = Join-Path $env:SystemDrive "Users\$serviceUser"
   $processInfo.Environment["GIT_CONFIG_NOSYSTEM"] = "1"
   $processInfo.Environment["CI"] = "true"
@@ -460,8 +468,8 @@ try {
     viteTempDirectoryExistedBeforeService = $viteTempDirectoryExistedBefore
     configDigestBefore = $configDigestBefore
     sourceSnapshotExclusions = @(".git", "node_modules", ".windows-cross-volume-config.json")
-    dependencySnapshotExclusions = @(".vite")
-    fixturePermissionGrants = "modify on synthetic repository, same-volume, external, and evidence roots; read/execute on source; modify on Vitest cache"
+    dependencySnapshotExclusions = @()
+    fixturePermissionGrants = "modify on synthetic repository, same-volume, external, and service-output roots; read/execute on source; Vitest result cache disabled"
     baselineExpectedFailure = [bool]$ExpectBaselineFailure
   }
   $qualificationRecord | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $evidenceRoot "provisioning.json") -Encoding utf8
@@ -478,6 +486,9 @@ try {
     Set-Content -LiteralPath $errorPath -Value $serviceStderr -Encoding utf8
     throw "The non-administrator native containment suite exceeded its 10-minute bound."
   }
+  if (-not (Test-Path -LiteralPath $serviceOutputRoot -PathType Container)) {
+    throw "The task-owned service-output directory disappeared during qualification."
+  }
   $serviceStdout = $stdoutTask.GetAwaiter().GetResult()
   $serviceStderr = $stderrTask.GetAwaiter().GetResult()
   Set-Content -LiteralPath $outputPath -Value $serviceStdout -Encoding utf8
@@ -485,7 +496,7 @@ try {
 
   $viteTempDirectoryState = Remove-NewEmptyViteTempDirectory $viteTempPath $viteTempDirectoryExistedBefore
   $sourceTreeDigestAfter = Get-DirectoryContentDigest $SourceRoot @(".git", "node_modules", ".windows-cross-volume-config.json")
-  $dependencyTreeDigestAfter = Get-DirectoryContentDigest (Join-Path $SourceRoot "node_modules") @(".vite")
+  $dependencyTreeDigestAfter = Get-DirectoryContentDigest (Join-Path $SourceRoot "node_modules") @()
   $configDigestAfter = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($viteTempDirectoryExistedBefore) {
     $viteTempDirectoryRestored = $viteTempDirectoryState.presentAfterService -and
@@ -511,12 +522,12 @@ try {
     throw "The non-administrator test process changed source, dependencies, or qualification configuration."
   }
 
-  if (-not (Test-Path -LiteralPath $evidencePath)) {
+  if (-not (Test-Path -LiteralPath $serviceEvidencePath)) {
     throw "The non-administrator test process did not write its fixture evidence."
   }
-  $serviceEvidence = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
-  if ($serviceEvidence.source.administrator -ne $false) {
-    throw "The native service test did not verify a non-administrator execution token."
+  $serviceEvidence = Get-Content -LiteralPath $serviceEvidencePath -Raw | ConvertFrom-Json
+  if ($serviceEvidence.source.administratorsGroupMember -ne $false) {
+    throw "The native service test token contains the local Administrators SID."
   }
   $qualificationRecord.servicePrivilegeVerification = "verified non-administrator in service-results.json"
   $qualificationRecord | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $evidenceRoot "provisioning.json") -Encoding utf8
@@ -611,8 +622,77 @@ try {
     }
   }
 
+  # Preserve service-authored results before deleting the scratch tree. If preservation or
+  # deletion fails, retain diagnostics, clear the service grant where possible, and fail the run.
+  if ($createdServiceOutputRoot) {
+    if (-not (Test-Path -LiteralPath $serviceOutputRoot -PathType Container)) {
+      $serviceOutputCleanupFailed = $true
+      $cleanupFailures.Add("The task-owned service-output path is missing or is not a directory before evidence preservation.")
+      if ($serviceUserSid -and (Test-Path -LiteralPath $serviceOutputRoot)) {
+        try {
+          Remove-PathPermission $serviceOutputRoot $serviceUserSid
+        } catch {
+          $serviceAclCleanupVerified = $false
+          $cleanupFailures.Add("Service output ACL cleanup: $($_.Exception.Message)")
+        }
+      }
+    } else {
+      $serviceOutputCanBeRemoved = $true
+      if (Test-Path -LiteralPath $serviceEvidencePath) {
+        try {
+          if (Test-Path -LiteralPath $evidencePath) {
+            throw "The task evidence destination already exists."
+          }
+          Copy-Item -LiteralPath $serviceEvidencePath -Destination $evidencePath -ErrorAction Stop
+          $serviceEvidenceSourceHash = (Get-FileHash -LiteralPath $serviceEvidencePath -Algorithm SHA256).Hash
+          $serviceEvidenceArtifactHash = (Get-FileHash -LiteralPath $evidencePath -Algorithm SHA256).Hash
+          if ($serviceEvidenceSourceHash -ne $serviceEvidenceArtifactHash) {
+            throw "The preserved service evidence does not match the service output."
+          }
+          if ($serviceUserSid) {
+            try {
+              Remove-PathPermission $evidencePath $serviceUserSid
+            } catch {
+              $serviceAclCleanupVerified = $false
+              $serviceOutputCanBeRemoved = $false
+              $serviceOutputCleanupFailed = $true
+              $cleanupFailures.Add("Service evidence ACL cleanup: $($_.Exception.Message)")
+            }
+          }
+        } catch {
+          $serviceOutputCanBeRemoved = $false
+          $serviceOutputCleanupFailed = $true
+          $cleanupFailures.Add("Service evidence preservation: $($_.Exception.Message)")
+        }
+      } else {
+        $serviceOutputCanBeRemoved = $false
+        $serviceOutputCleanupFailed = $true
+        $cleanupFailures.Add("The service process did not produce result evidence to preserve.")
+      }
+      if ($serviceUserSid) {
+        try {
+          Remove-PathPermission $serviceOutputRoot $serviceUserSid
+        } catch {
+          $serviceAclCleanupVerified = $false
+          $serviceOutputCanBeRemoved = $false
+          $serviceOutputCleanupFailed = $true
+          $cleanupFailures.Add("Service output ACL cleanup: $($_.Exception.Message)")
+        }
+      }
+      if ($serviceOutputCanBeRemoved) {
+        try {
+          Remove-TaskDirectory $serviceOutputRoot
+        } catch {
+          $serviceOutputCleanupFailed = $true
+          $cleanupFailures.Add("Service output cleanup: $($_.Exception.Message)")
+        }
+      }
+    }
+    $serviceOutputRootRemoved = -not $serviceOutputCleanupFailed -and -not (Test-Path -LiteralPath $serviceOutputRoot)
+  }
+
   if ($createdServiceUser -and $serviceUserSid) {
-    foreach ($permissionRoot in @($SourceRoot, $evidenceRoot, $repositoryFixturesRoot, $sameVolumeFixturesRoot, $externalFixturesRoot)) {
+    foreach ($permissionRoot in @($SourceRoot, $repositoryFixturesRoot, $sameVolumeFixturesRoot, $externalFixturesRoot)) {
       if (-not $permissionRoot -or -not (Test-Path -LiteralPath $permissionRoot)) {
         continue
       }
@@ -734,6 +814,7 @@ try {
         serviceAclVerification = $serviceAclVerification.ToArray()
         serviceAccountRemoved = -not [bool](Get-LocalUser -Name $serviceUser -ErrorAction SilentlyContinue)
         taskConfigRemoved = -not $createdConfig -or -not $configPresent
+        serviceOutputRootRemoved = -not $createdServiceOutputRoot -or $serviceOutputRootRemoved
         preexistingConfigPreserved = -not $createdConfig -and $configPresent
         primaryFixtureRootRemoved = -not $createdPrimaryRoot -or -not $primaryRootPresent
         externalFixtureRootRemoved = -not $createdExternalRoot -or -not $externalRootPresent
