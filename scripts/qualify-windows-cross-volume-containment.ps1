@@ -34,14 +34,22 @@ $serviceAclCleanupVerified = $true
 $serviceAclVerification = [Collections.Generic.List[object]]::new()
 $serviceEvidenceDestinationOwned = $false
 $createdEvidenceRoot = $false
+$evidenceRootCreatedUtc = $null
+$evidenceRootOwnerSid = $null
 $createdServiceOutputRoot = $false
 $serviceOutputRootRemoved = $false
 $serviceOutputCleanupFailed = $false
 $createdConfig = $false
 $createdPrimaryRoot = $false
 $createdExternalRoot = $false
-$createdVhdx = $false
-$attachedVhdx = $false
+$vhdxState = [pscustomobject]@{
+  creationAttempted = $false
+  fileCreatedUtc = $null
+  attached = $false
+  diskUniqueId = $null
+  diskNumber = $null
+}
+$initialDiskUniqueIds = @{}
 $primaryRoot = $null
 $externalRoot = $null
 $repositoryFixturesRoot = $null
@@ -317,6 +325,85 @@ function Remove-TaskDirectory([string]$Path) {
   }
 }
 
+# Accept a VHDX only while it remains inside this run's evidence folder and has the same owner as that folder.
+function Get-TaskPathOwnerSid([string]$Path) {
+  $owner = (Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner
+  $account = New-Object -TypeName Security.Principal.NTAccount -ArgumentList $owner
+  return $account.Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Get-TaskOwnedVhdxFile {
+  if (-not $vhdxState.creationAttempted -or -not $createdEvidenceRoot -or -not $vhdxPath) {
+    throw "The virtual disk path is not owned by this qualification run."
+  }
+
+  $evidenceDirectory = Get-Item -LiteralPath $evidenceRoot -Force -ErrorAction Stop
+  if (-not $evidenceDirectory.PSIsContainer -or ($evidenceDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "The virtual disk evidence directory is not an ordinary task-owned directory."
+  }
+  if ($null -eq $evidenceRootCreatedUtc -or $evidenceDirectory.CreationTimeUtc -ne $evidenceRootCreatedUtc) {
+    throw "The virtual disk evidence directory identity changed during qualification."
+  }
+  if ((Get-TaskPathOwnerSid $evidenceRoot) -ne $evidenceRootOwnerSid) {
+    throw "The virtual disk evidence directory owner changed during qualification."
+  }
+
+  $expectedPath = [IO.Path]::GetFullPath((Join-Path $evidenceRoot "$runLabel.vhdx"))
+  $actualPath = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $vhdxPath -ErrorAction Stop).Path)
+  if (-not [string]::Equals($actualPath, $expectedPath, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The virtual disk path no longer matches this run's expected file."
+  }
+
+  $file = Get-Item -LiteralPath $actualPath -Force -ErrorAction Stop
+  if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "The task-created virtual disk path is not an ordinary file."
+  }
+  if ($null -ne $vhdxState.fileCreatedUtc -and $file.CreationTimeUtc -ne $vhdxState.fileCreatedUtc) {
+    throw "The task-created virtual disk file identity changed during qualification."
+  }
+
+  $fileOwnerSid = Get-TaskPathOwnerSid $actualPath
+  if ($evidenceRootOwnerSid -ne $fileOwnerSid) {
+    throw "The virtual disk file owner does not match the task-owned evidence directory."
+  }
+
+  return $file
+}
+
+# Resolve the attached image to one new disk and keep its unique ID bound to later operations.
+function Get-TaskVhdxDisk([string]$ImagePath, [string]$ExpectedUniqueId, [Nullable[int]]$ExpectedDiskNumber) {
+  $images = @(Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop)
+  if ($images.Count -ne 1 -or -not $images[0].Attached) {
+    throw "The task-created virtual disk image is not attached exactly once."
+  }
+  $imagePath = [IO.Path]::GetFullPath([string]$images[0].ImagePath)
+  if (-not [string]::Equals($imagePath, [IO.Path]::GetFullPath($ImagePath), [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The attached virtual disk image path does not match the task-owned VHDX."
+  }
+
+  $imageDisks = @($images[0] | Get-Disk -ErrorAction Stop)
+  if ($imageDisks.Count -ne 1) {
+    throw "The task-created image did not resolve to exactly one disk."
+  }
+  $disk = $imageDisks[0]
+  $uniqueId = [string]$disk.UniqueId
+  if ([string]::IsNullOrWhiteSpace($uniqueId) -or $initialDiskUniqueIds.ContainsKey($uniqueId)) {
+    throw "The attached disk identity is missing or matches a pre-existing disk."
+  }
+  if ($null -ne $ExpectedUniqueId -and $uniqueId -ne $ExpectedUniqueId) {
+    throw "The attached disk identity changed during qualification."
+  }
+  if ($null -ne $ExpectedDiskNumber -and [int]$disk.Number -ne $ExpectedDiskNumber) {
+    throw "The attached disk number changed during qualification."
+  }
+
+  $matchingDisks = @(Get-Disk -UniqueId $uniqueId -ErrorAction Stop)
+  if ($matchingDisks.Count -ne 1 -or [int]$matchingDisks[0].Number -ne [int]$disk.Number) {
+    throw "The attached disk unique ID does not resolve to one matching disk."
+  }
+  return $disk
+}
+
 function Invoke-DiskPart([string[]]$Commands) {
   $scriptPath = Join-Path $evidenceRoot "diskpart.txt"
   Set-Content -LiteralPath $scriptPath -Value ($Commands + "exit") -Encoding Ascii
@@ -333,6 +420,8 @@ try {
   }
   New-Item -ItemType Directory -Path $evidenceRoot | Out-Null
   $createdEvidenceRoot = $true
+  $evidenceRootCreatedUtc = (Get-Item -LiteralPath $evidenceRoot -Force -ErrorAction Stop).CreationTimeUtc
+  $evidenceRootOwnerSid = Get-TaskPathOwnerSid $evidenceRoot
   if (Test-Path -LiteralPath $serviceOutputRoot) {
     throw "The service-output directory already exists beneath the task evidence root."
   }
@@ -389,7 +478,10 @@ try {
     New-Item -ItemType Directory -Path $externalBase | Out-Null
     $createdExternalRoot = $true
   } else {
-    $usedLetters = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { [string]$_.Name })
+    $usedLetters = @(
+      (Get-PSDrive -PSProvider FileSystem | ForEach-Object { [string]$_.Name }) +
+      (Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object { [string]$_.DriveLetter })
+    )
     $availableLetter = @("R", "S", "T", "U", "V", "W", "X", "Y", "Z") |
       Where-Object { $_ -notin $usedLetters } |
       Select-Object -First 1
@@ -398,27 +490,82 @@ try {
     }
 
     $externalDrive = $availableLetter
-    $vhdxPath = Join-Path $env:RUNNER_TEMP "$runLabel.vhdx"
+    $vhdxPath = Join-Path $evidenceRoot "$runLabel.vhdx"
     if (Test-Path -LiteralPath $vhdxPath) {
       throw "The task-generated virtual disk path already exists: $vhdxPath"
     }
+    $vhdxState.creationAttempted = $true
     try {
       Invoke-DiskPart @("create vdisk file=`"$vhdxPath`" maximum=256 type=expandable")
-      $createdVhdx = $true
+      $createdVhdxFile = Get-TaskOwnedVhdxFile
+      $vhdxState.fileCreatedUtc = $createdVhdxFile.CreationTimeUtc
     } catch {
       if (Test-Path -LiteralPath $vhdxPath) {
-        $createdVhdx = $true
+        try {
+          $createdVhdxFile = Get-TaskOwnedVhdxFile
+          $vhdxState.fileCreatedUtc = $createdVhdxFile.CreationTimeUtc
+        } catch {
+          # Keep a path with unverified ownership so cleanup cannot remove unrelated data.
+        }
       }
       throw
     }
+
+    $preexistingDisks = @(Get-Disk -ErrorAction Stop)
+    foreach ($disk in $preexistingDisks) {
+      $uniqueId = [string]$disk.UniqueId
+      if ([string]::IsNullOrWhiteSpace($uniqueId) -or $initialDiskUniqueIds.ContainsKey($uniqueId)) {
+        throw "Pre-existing disk identities are missing or ambiguous; refusing VHDX provisioning."
+      }
+      $initialDiskUniqueIds[$uniqueId] = $true
+    }
+
     Invoke-DiskPart @("select vdisk file=`"$vhdxPath`"", "attach vdisk")
-    $attachedVhdx = $true
-    Invoke-DiskPart @(
-      "select vdisk file=`"$vhdxPath`"",
-      "create partition primary",
-      "format fs=ntfs quick label=XVCHECK",
-      "assign letter=$externalDrive"
-    )
+    $vhdxState.attached = $true
+    $null = Get-TaskOwnedVhdxFile
+    $attachedDisk = Get-TaskVhdxDisk $vhdxPath $null $null
+    if ($attachedDisk.IsOffline -or $attachedDisk.IsReadOnly -or [UInt64]$attachedDisk.Size -gt 256MB -or [UInt64]$attachedDisk.Size -eq 0) {
+      throw "The attached disk is offline, read-only, or outside the approved size bound."
+    }
+    $vhdxState.diskUniqueId = [string]$attachedDisk.UniqueId
+    $vhdxState.diskNumber = [int]$attachedDisk.Number
+    if ($attachedDisk.PartitionStyle -ne "RAW") {
+      throw "The task-created disk was not blank before initialization."
+    }
+    Initialize-Disk -UniqueId $vhdxState.diskUniqueId -PartitionStyle GPT -ErrorAction Stop | Out-Null
+    $null = Get-TaskOwnedVhdxFile
+    $attachedDisk = Get-TaskVhdxDisk $vhdxPath $vhdxState.diskUniqueId $vhdxState.diskNumber
+    if ($attachedDisk.IsOffline -or $attachedDisk.IsReadOnly -or [UInt64]$attachedDisk.Size -gt 256MB -or [UInt64]$attachedDisk.Size -eq 0 -or $attachedDisk.PartitionStyle -ne "GPT") {
+      throw "The initialized task disk failed its identity or readiness checks."
+    }
+
+    if ((Get-PSDrive -Name $externalDrive -PSProvider FileSystem -ErrorAction SilentlyContinue) -or
+      (Get-Volume -DriveLetter $externalDrive -ErrorAction SilentlyContinue)) {
+      throw "The selected drive letter became occupied before VHDX partition creation."
+    }
+    $partition = New-Partition -DiskId $vhdxState.diskUniqueId -UseMaximumSize -DriveLetter $externalDrive -ErrorAction Stop
+    if ([string]$partition.DiskId -ne $vhdxState.diskUniqueId) {
+      throw "The created partition does not belong to the verified task VHDX disk."
+    }
+    $null = Get-TaskOwnedVhdxFile
+    $attachedDisk = Get-TaskVhdxDisk $vhdxPath $vhdxState.diskUniqueId $vhdxState.diskNumber
+    if ($attachedDisk.IsOffline -or $attachedDisk.IsReadOnly -or [UInt64]$attachedDisk.Size -gt 256MB -or [UInt64]$attachedDisk.Size -eq 0) {
+      throw "The task disk failed its identity or readiness checks before formatting."
+    }
+    $partitions = @(Get-Partition -DriveLetter $externalDrive -ErrorAction Stop)
+    if ($partitions.Count -ne 1 -or [string]$partitions[0].DiskId -ne $vhdxState.diskUniqueId) {
+      throw "The selected drive letter does not resolve to the verified task VHDX partition."
+    }
+    Format-Volume -Partition $partition -FileSystem NTFS -Confirm:$false -ErrorAction Stop | Out-Null
+    $null = Get-TaskOwnedVhdxFile
+    $attachedDisk = Get-TaskVhdxDisk $vhdxPath $vhdxState.diskUniqueId $vhdxState.diskNumber
+    if ($attachedDisk.IsOffline -or $attachedDisk.IsReadOnly -or [UInt64]$attachedDisk.Size -gt 256MB -or [UInt64]$attachedDisk.Size -eq 0 -or $attachedDisk.PartitionStyle -ne "GPT") {
+      throw "The formatted task disk failed its identity or readiness checks."
+    }
+    $partitions = @(Get-Partition -DriveLetter $externalDrive -ErrorAction Stop)
+    if ($partitions.Count -ne 1 -or [string]$partitions[0].DiskId -ne $vhdxState.diskUniqueId) {
+      throw "The formatted volume does not resolve to the verified task VHDX partition."
+    }
     $secondaryVolume = Get-Volume -DriveLetter $externalDrive -ErrorAction Stop
     if ($secondaryVolume.FileSystem -ne "NTFS") {
       throw "The disposable volume did not format as NTFS."
@@ -537,12 +684,16 @@ try {
     repositoryVolume = [ordered]@{ id = $repositoryVolume.UniqueId; drive = $repositoryVolume.DriveLetter; fileSystem = $repositoryVolume.FileSystem }
     externalVolume = [ordered]@{ id = $externalVolume.UniqueId; drive = $externalVolume.DriveLetter; fileSystem = $externalVolume.FileSystem }
     sameVolumeControl = [ordered]@{ id = $repositoryVolume.UniqueId; drive = $repositoryVolume.DriveLetter }
-    externalVolumeProvisioning = if ($createdVhdx) { "bounded-disposable-vhdx-256mb" } else { "pre-existing-local-ntfs-volume" }
+    externalVolumeProvisioning = if ($null -ne $vhdxState.fileCreatedUtc) { "bounded-disposable-vhdx-256mb" } else { "pre-existing-local-ntfs-volume" }
     volumeAttachmentModel = "second NTFS volume with its own drive-letter mount; escape paths traverse directory junctions"
     directoryMountedVolumePointExercised = $false
     vhdxPath = $vhdxPath
-    vhdxCreatedByTask = $createdVhdx
-    vhdxAttachedByTask = $attachedVhdx
+    vhdxCreatedByTask = $null -ne $vhdxState.fileCreatedUtc
+    vhdxAttachedByTask = $vhdxState.attached
+    vhdxFileOwnershipVerified = $null -ne $vhdxState.fileCreatedUtc
+    vhdxDiskIdentityVerified = $null -ne $vhdxState.diskUniqueId
+    vhdxDiskUniqueId = $vhdxState.diskUniqueId
+    vhdxDiskNumber = $vhdxState.diskNumber
     provisioningIdentity = $windowsIdentity.Name
     provisioningWasAdministrator = $true
     serviceIdentity = $serviceAccount
@@ -647,12 +798,21 @@ try {
   if ($invalidPathEvidence.Count -gt 0 -or $crossVolumeRecords.Count -ne $expectedServices.Count) {
     throw "The service cases did not all resolve to a distinct volume and an absolute Windows relative-path result."
   }
+  $invalidExternalFixtureIntegrity = @($crossVolumeRecords | Where-Object {
+    $_.externalFixtureIntegrityPreserved -ne $true -or
+    -not $_.externalFixtureInventoryBefore -or
+    -not $_.externalFixtureInventoryAfter -or
+    $_.externalFixtureInventoryBefore.sha256 -ne $_.externalFixtureInventoryAfter.sha256
+  })
+  if ($invalidExternalFixtureIntegrity.Count -gt 0) {
+    throw "A rejected service operation changed or failed to inventory its external fixture."
+  }
   $sameVolumeRecord = $serviceEvidence.containment | Where-Object { $_.service -eq "FileReader.read-same-volume-sibling" } | Select-Object -First 1
   if (-not $sameVolumeRecord -or $sameVolumeRecord.outcome -ne "rejected" -or $sameVolumeRecord.relativeTargetIsAbsolute -or $sameVolumeRecord.repositoryVolumeId -ne $sameVolumeRecord.targetVolumeId) {
     throw "The same-volume sibling control did not prove canonical path rejection independently of volume identity."
   }
   $controlEvidence = $serviceEvidence.controls
-  if (-not $controlEvidence.externalJunctionReadWrite -or -not $controlEvidence.inRootReadWrite -or -not $controlEvidence.cleanupDelete -or -not $controlEvidence.gitStage -or -not $controlEvidence.gitRestore -or -not $controlEvidence.interactionStoreWrite) {
+  if (-not $controlEvidence.externalJunctionReadWrite -or -not $controlEvidence.externalJunctionDelete -or -not $controlEvidence.inRootReadWrite -or -not $controlEvidence.cleanupDelete -or -not $controlEvidence.gitStage -or -not $controlEvidence.gitRestore -or -not $controlEvidence.interactionStoreWrite) {
     throw "The fixture permissions, in-root service controls, or Git initialization control failed."
   }
 
@@ -680,7 +840,10 @@ try {
     externalVolumeId = $externalVolume.UniqueId
     volumeAttachmentModel = "second NTFS volume with its own drive-letter mount; escape paths traverse directory junctions"
     directoryMountedVolumePointExercised = $false
-    vhdxAttachedByTask = $attachedVhdx
+    vhdxAttachedByTask = $vhdxState.attached
+    vhdxFileOwnershipVerified = $null -ne $vhdxState.fileCreatedUtc
+    vhdxDiskIdentityVerified = $null -ne $vhdxState.diskUniqueId
+    vhdxDiskUniqueId = $vhdxState.diskUniqueId
     serviceExitCode = $serviceProcess.ExitCode
     integrity = $integrityRecord
     services = $serviceEvidence.containment
@@ -874,10 +1037,21 @@ try {
     }
   }
 
-  if ($createdVhdx -and $vhdxPath -and (Test-Path -LiteralPath $vhdxPath) -and $serviceProcessQuiescenceVerified) {
+  if ($null -ne $vhdxState.fileCreatedUtc -and $vhdxPath -and (Test-Path -LiteralPath $vhdxPath) -and $serviceProcessQuiescenceVerified) {
     try {
-      $diskImage = Get-DiskImage -ImagePath $vhdxPath -ErrorAction Stop
-      if ($diskImage.Attached) {
+      $null = Get-TaskOwnedVhdxFile
+      $diskImages = @(Get-DiskImage -ImagePath $vhdxPath -ErrorAction Stop)
+      if ($diskImages.Count -ne 1) {
+        throw "The task-owned virtual disk image did not resolve exactly once during cleanup."
+      }
+      if ($diskImages[0].Attached) {
+        $null = Get-TaskOwnedVhdxFile
+        $taskDisk = Get-TaskVhdxDisk $vhdxPath $vhdxState.diskUniqueId $vhdxState.diskNumber
+        $vhdxState.diskUniqueId = [string]$taskDisk.UniqueId
+        $vhdxState.diskNumber = [int]$taskDisk.Number
+        if ($taskDisk.IsOffline -or $taskDisk.IsReadOnly -or [UInt64]$taskDisk.Size -gt 256MB -or [UInt64]$taskDisk.Size -eq 0) {
+          throw "The task disk failed its identity or readiness checks before detach."
+        }
         $detachScript = Join-Path $evidenceRoot "detach-diskpart.txt"
         Set-Content -LiteralPath $detachScript -Value @("select vdisk file=`"$vhdxPath`"", "detach vdisk", "exit") -Encoding Ascii
         $detachOutput = & diskpart.exe /s $detachScript 2>&1
@@ -886,23 +1060,22 @@ try {
         if ($detachExitCode -ne 0 -or ($detachOutput | Where-Object { $_ -match "DiskPart has encountered an error|Virtual Disk Service error" })) {
           throw "DiskPart could not detach the task-created virtual disk."
         }
+        $vhdxState.attached = $false
       }
-      $remainingDiskImage = Get-DiskImage -ImagePath $vhdxPath -ErrorAction Stop
-      if ($remainingDiskImage.Attached) {
+      $remainingDiskImages = @(Get-DiskImage -ImagePath $vhdxPath -ErrorAction Stop)
+      if ($remainingDiskImages.Count -ne 1 -or $remainingDiskImages[0].Attached) {
         throw "The task-created virtual disk remains attached."
       }
-    } catch {
-      $cleanupFailures.Add("Virtual disk detach: $($_.Exception.Message)")
-    }
-
-    try {
+      $null = Get-TaskOwnedVhdxFile
       Remove-Item -LiteralPath $vhdxPath -Force -ErrorAction Stop
       if (Test-Path -LiteralPath $vhdxPath) {
         throw "The task-created virtual disk file still exists."
       }
     } catch {
-      $cleanupFailures.Add("Virtual disk removal: $($_.Exception.Message)")
+      $cleanupFailures.Add("Virtual disk cleanup: $($_.Exception.Message)")
     }
+  } elseif ($vhdxState.creationAttempted -and $vhdxPath -and (Test-Path -LiteralPath $vhdxPath) -and $null -eq $vhdxState.fileCreatedUtc) {
+    $cleanupFailures.Add("The VHDX file remains because its task ownership could not be verified.")
   }
 
   try {
@@ -923,7 +1096,7 @@ try {
         $externalRootPresent = [bool](Test-Path -LiteralPath $externalRoot)
       }
       $vhdxPresent = $false
-      if ($createdVhdx -and $vhdxPath) {
+      if ($vhdxPath) {
         $vhdxPresent = [bool](Test-Path -LiteralPath $vhdxPath)
       }
       $cleanupRecord = [ordered]@{
@@ -938,7 +1111,11 @@ try {
         preexistingConfigPreserved = -not $createdConfig -and $configPresent
         primaryFixtureRootRemoved = -not $createdPrimaryRoot -or -not $primaryRootPresent
         externalFixtureRootRemoved = -not $createdExternalRoot -or -not $externalRootPresent
-        virtualDiskRemoved = -not $createdVhdx -or -not $vhdxPresent
+        virtualDiskRemoved = -not $vhdxPresent
+        virtualDiskFileOwnershipVerified = $null -ne $vhdxState.fileCreatedUtc
+        virtualDiskIdentityVerified = $null -ne $vhdxState.diskUniqueId
+        virtualDiskAttachedAtCleanup = $vhdxState.attached
+        virtualDiskPreservedForUnverifiedOwnership = $vhdxState.creationAttempted -and $vhdxPresent -and $null -eq $vhdxState.fileCreatedUtc
       }
       $cleanupRecord | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidenceRoot "cleanup.json") -Encoding utf8
     } catch {

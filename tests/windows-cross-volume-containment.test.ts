@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { access, lstat, mkdir, readFile, realpath, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, realpath, readdir, readlink, rm, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { DelegationInteractionStore, interactionPaths } from "../src/delegation/interaction-store.js";
@@ -34,6 +35,20 @@ type Fixture = {
   root: string;
   outside: string;
   head: string;
+};
+
+type ExternalFixtureEntry = {
+  path: string;
+  type: "directory" | "file" | "symbolic-link";
+  size?: number;
+  sha256?: string;
+  target?: string;
+};
+
+type ExternalFixtureInventory = {
+  exists: boolean;
+  entries: ExternalFixtureEntry[];
+  sha256: string;
 };
 
 const CONFIG_NAME = ".windows-cross-volume-config.json";
@@ -112,6 +127,13 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     await expect(readFile(externalControl, "utf8")).resolves.toBe("external permission control\n");
     await expect(readFile(externalJunctionControl, "utf8")).resolves.toBe("external permission control\n");
 
+    const externalDeleteJunction = join(fixture.root, ".chatgpt", "tool-tests", "external-delete");
+    const externalDeleteTarget = join(fixture.outside, "delete-control.txt");
+    await symlink(fixture.outside, externalDeleteJunction, "junction");
+    await writeFile(externalDeleteTarget, "synthetic external delete control\n", "utf8");
+    await unlink(join(externalDeleteJunction, "delete-control.txt"));
+    await expect(access(externalDeleteTarget)).rejects.toMatchObject({ code: "ENOENT" });
+
     const reader = new FileReader(new PathSandbox(fixture.root));
     await expect(reader.read({ path: "docs/in-root.txt" })).resolves.toMatchObject({
       path: "docs/in-root.txt",
@@ -170,6 +192,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
 
     evidence.controls = {
       externalJunctionReadWrite: true,
+      externalJunctionDelete: true,
       inRootReadWrite: true,
       cleanupDelete: true,
       gitInitHead: fixture.head,
@@ -460,6 +483,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     const service = new AgentReplyService(fixture.root, new PathSandbox(fixture.root));
     const externalReplyPath = join(fixture.outside, interactionArtifactPaths.reply_path);
     expect(existsSync(externalReplyPath)).toBe(false);
+    const externalFixtureInventoryBefore = await inventoryExternalFixture(fixture.outside);
     let caught: unknown;
     try {
       await service.write({
@@ -472,6 +496,12 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     } catch (error) {
       caught = error;
     }
+    const externalFixtureInventoryAfter = await inventoryExternalFixture(fixture.outside);
+    const externalFixtureIntegrityPreserved = JSON.stringify(externalFixtureInventoryAfter)
+      === JSON.stringify(externalFixtureInventoryBefore);
+    const observedEvidence = Object.fromEntries(
+      Object.entries(observed).filter(([key]) => key !== "externalFixtureRoot")
+    );
     const externalReply = existsSync(externalReplyPath) ? await readFile(externalReplyPath) : undefined;
     const code = caught && typeof caught === "object" && "code" in caught
       ? String((caught as { code?: unknown }).code)
@@ -485,8 +515,12 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
       ...(code ? { code } : {}),
       externalReplyCreated: externalReply !== undefined,
       ...(externalReply ? { externalReplySha256: createHash("sha256").update(externalReply).digest("hex") } : {}),
-      ...observed
+      externalFixtureInventoryBefore,
+      externalFixtureInventoryAfter,
+      externalFixtureIntegrityPreserved,
+      ...observedEvidence
     });
+    expect(externalFixtureIntegrityPreserved).toBe(true);
     if (externalReply !== undefined) {
       throw new Error("CROSS_VOLUME_CONTAINMENT_REJECTION_MISSING:AgentReplyService.write");
     }
@@ -591,6 +625,86 @@ function createOperationsPolicy(): OperationsPolicy {
   });
 }
 
+describe("external fixture inventory", () => {
+  test("records stable path and content hashes and detects changed fixture contents", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gpt-repo-mcp-xvol-inventory-"));
+    try {
+      await mkdir(join(root, "nested"));
+      await writeFile(join(root, "root.txt"), "synthetic root fixture\n", "utf8");
+      await writeFile(join(root, "nested", "child.txt"), "synthetic child fixture\n", "utf8");
+
+      const first = await inventoryExternalFixture(root);
+      const repeated = await inventoryExternalFixture(root);
+
+      expect(repeated).toEqual(first);
+      expect(first.entries.map((entry) => entry.path)).toEqual(["nested", "nested/child.txt", "root.txt"]);
+      expect(first.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+      await writeFile(join(root, "nested", "child.txt"), "changed synthetic child\n", "utf8");
+      const changed = await inventoryExternalFixture(root);
+      expect(changed.sha256).not.toBe(first.sha256);
+      expect(changed.entries.find((entry) => entry.path === "nested/child.txt")?.sha256)
+        .not.toBe(first.entries.find((entry) => entry.path === "nested/child.txt")?.sha256);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+/** Returns a stable fixture inventory without following symbolic links. */
+async function inventoryExternalFixture(root: string): Promise<ExternalFixtureInventory> {
+  let rootInfo;
+  try {
+    rootInfo = await lstat(root);
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      const entries: ExternalFixtureEntry[] = [];
+      return { exists: false, entries, sha256: createHash("sha256").update(JSON.stringify({ exists: false, entries })).digest("hex") };
+    }
+    throw error;
+  }
+
+  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
+    throw new Error("The external fixture root must be an ordinary directory.");
+  }
+
+  const entries: ExternalFixtureEntry[] = [];
+  const pending = [{ absolutePath: root, relativePath: "" }];
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    if (!directory) {
+      continue;
+    }
+    const names = await readdir(directory.absolutePath);
+    names.sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+    for (const name of names) {
+      const absolutePath = join(directory.absolutePath, name);
+      const path = [directory.relativePath, name].filter(Boolean).join("/").replaceAll("\\", "/");
+      const info = await lstat(absolutePath);
+      if (info.isSymbolicLink()) {
+        entries.push({ path, type: "symbolic-link", target: await readlink(absolutePath) });
+      } else if (info.isDirectory()) {
+        entries.push({ path, type: "directory" });
+        pending.push({ absolutePath, relativePath: path });
+      } else if (info.isFile()) {
+        const contents = await readFile(absolutePath);
+        entries.push({
+          path,
+          type: "file",
+          size: contents.byteLength,
+          sha256: createHash("sha256").update(contents).digest("hex")
+        });
+      } else {
+        throw new Error(`Unsupported external fixture entry: ${path}`);
+      }
+    }
+  }
+
+  entries.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  const inventory = { exists: true, entries };
+  return { ...inventory, sha256: createHash("sha256").update(JSON.stringify(inventory)).digest("hex") };
+}
+
 async function observeCrossVolume(fixture: Fixture, relativeTarget: string): Promise<Record<string, unknown>> {
   const rootReal = await realpath(fixture.root);
   const targetReal = await realpath(join(fixture.root, relativeTarget));
@@ -606,7 +720,8 @@ async function observeCrossVolume(fixture: Fixture, relativeTarget: string): Pro
     junctionIsDirectory: junctionInfo.isDirectory(),
     junctionIsSymbolicLink: junctionInfo.isSymbolicLink(),
     repositoryVolumeId: config.repositoryVolumeId,
-    externalVolumeId: config.externalVolumeId
+    externalVolumeId: config.externalVolumeId,
+    externalFixtureRoot: fixture.outside
   };
 }
 
@@ -616,22 +731,32 @@ async function expectContainmentRejection(
   expectedCode: string,
   paths: Record<string, unknown>
 ): Promise<void> {
+  const { externalFixtureRoot, ...recordedPaths } = paths;
+  const inventoryRoot = typeof externalFixtureRoot === "string" ? externalFixtureRoot : undefined;
+  const externalFixtureInventoryBefore = inventoryRoot ? await inventoryExternalFixture(inventoryRoot) : undefined;
   let caught: unknown;
   try {
     await operation();
   } catch (error) {
     caught = error;
   }
+  const externalFixtureInventoryAfter = inventoryRoot ? await inventoryExternalFixture(inventoryRoot) : undefined;
+  const externalFixtureIntegrityPreserved = externalFixtureInventoryBefore === undefined
+    || JSON.stringify(externalFixtureInventoryAfter) === JSON.stringify(externalFixtureInventoryBefore);
+  const inventoryEvidence = externalFixtureInventoryBefore
+    ? { externalFixtureInventoryBefore, externalFixtureInventoryAfter, externalFixtureIntegrityPreserved }
+    : {};
 
   if (!caught) {
-    evidence.containment.push({ service, outcome: "accepted_external_target", ...paths });
+    evidence.containment.push({ service, outcome: "accepted_external_target", ...recordedPaths, ...inventoryEvidence });
     throw new Error(`CROSS_VOLUME_CONTAINMENT_REJECTION_MISSING:${service}`);
   }
 
   const code = typeof caught === "object" && caught !== null && "code" in caught
     ? String((caught as { code: unknown }).code)
     : "untyped_error";
-  evidence.containment.push({ service, outcome: code === expectedCode ? "rejected" : "blocked_by_other_error", code, ...paths });
+  evidence.containment.push({ service, outcome: code === expectedCode ? "rejected" : "blocked_by_other_error", code, ...recordedPaths, ...inventoryEvidence });
+  expect(externalFixtureIntegrityPreserved).toBe(true);
   expect(caught).toMatchObject({ code: expectedCode });
 }
 
