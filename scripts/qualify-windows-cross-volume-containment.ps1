@@ -45,7 +45,8 @@ $createdExternalRoot = $false
 $vhdxState = [pscustomobject]@{
   creationAttempted = $false
   fileCreatedUtc = $null
-  attached = $false
+  attached = $null
+  attachmentStateVerified = $false
   diskUniqueId = $null
   diskNumber = $null
 }
@@ -1037,6 +1038,8 @@ try {
     }
   }
 
+  $vhdxState.attached = $null
+  $vhdxState.attachmentStateVerified = $false
   if ($null -ne $vhdxState.fileCreatedUtc -and $vhdxPath -and (Test-Path -LiteralPath $vhdxPath) -and $serviceProcessQuiescenceVerified) {
     try {
       $null = Get-TaskOwnedVhdxFile
@@ -1044,6 +1047,8 @@ try {
       if ($diskImages.Count -ne 1) {
         throw "The task-owned virtual disk image did not resolve exactly once during cleanup."
       }
+      $vhdxState.attached = [bool]$diskImages[0].Attached
+      $vhdxState.attachmentStateVerified = $true
       if ($diskImages[0].Attached) {
         $null = Get-TaskOwnedVhdxFile
         $taskDisk = Get-TaskVhdxDisk $vhdxPath $vhdxState.diskUniqueId $vhdxState.diskNumber
@@ -1054,16 +1059,33 @@ try {
         }
         $detachScript = Join-Path $evidenceRoot "detach-diskpart.txt"
         Set-Content -LiteralPath $detachScript -Value @("select vdisk file=`"$vhdxPath`"", "detach vdisk", "exit") -Encoding Ascii
+        $vhdxState.attached = $null
+        $vhdxState.attachmentStateVerified = $false
         $detachOutput = & diskpart.exe /s $detachScript 2>&1
         $detachExitCode = $LASTEXITCODE
         $detachOutput | Add-Content -LiteralPath (Join-Path $evidenceRoot "diskpart.log") -Encoding utf8
+        $remainingDiskImages = @(Get-DiskImage -ImagePath $vhdxPath -ErrorAction Stop)
+        if ($remainingDiskImages.Count -ne 1) {
+          throw "The task-owned virtual disk image attachment state could not be verified after detach."
+        }
+        $vhdxState.attached = [bool]$remainingDiskImages[0].Attached
+        $vhdxState.attachmentStateVerified = $true
         if ($detachExitCode -ne 0 -or ($detachOutput | Where-Object { $_ -match "DiskPart has encountered an error|Virtual Disk Service error" })) {
           throw "DiskPart could not detach the task-created virtual disk."
         }
-        $vhdxState.attached = $false
+        if ($vhdxState.attached) {
+          throw "The task-created virtual disk remains attached after detach."
+        }
       }
+      $vhdxState.attached = $null
+      $vhdxState.attachmentStateVerified = $false
       $remainingDiskImages = @(Get-DiskImage -ImagePath $vhdxPath -ErrorAction Stop)
-      if ($remainingDiskImages.Count -ne 1 -or $remainingDiskImages[0].Attached) {
+      if ($remainingDiskImages.Count -ne 1) {
+        throw "The task-owned virtual disk image attachment state could not be verified before removal."
+      }
+      $vhdxState.attached = [bool]$remainingDiskImages[0].Attached
+      $vhdxState.attachmentStateVerified = $true
+      if ($vhdxState.attached) {
         throw "The task-created virtual disk remains attached."
       }
       $null = Get-TaskOwnedVhdxFile
@@ -1115,6 +1137,7 @@ try {
         virtualDiskFileOwnershipVerified = $null -ne $vhdxState.fileCreatedUtc
         virtualDiskIdentityVerified = $null -ne $vhdxState.diskUniqueId
         virtualDiskAttachedAtCleanup = $vhdxState.attached
+        virtualDiskAttachmentStateVerified = $vhdxState.attachmentStateVerified
         virtualDiskPreservedForUnverifiedOwnership = $vhdxState.creationAttempted -and $vhdxPresent -and $null -eq $vhdxState.fileCreatedUtc
       }
       $cleanupRecord | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidenceRoot "cleanup.json") -Encoding utf8
