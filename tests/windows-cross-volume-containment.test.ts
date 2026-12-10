@@ -53,7 +53,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     const configuredRoot = await realpath(config.sourceRoot);
     expect(sameWindowsPath(sourceRoot, configuredRoot)).toBe(true);
 
-    const actualSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: sourceRoot, encoding: "utf8" }).trim();
+    const actualSha = execFileSync("git", ["-c", `safe.directory=${sourceRoot}`, "rev-parse", "HEAD"], { cwd: sourceRoot, encoding: "utf8" }).trim();
     expect(actualSha).toBe(config.expectedSha);
     expect(config.repositoryVolumeId).not.toBe(config.externalVolumeId);
     expect(config.repositoryVolumeId).toBe(config.sameVolumeId);
