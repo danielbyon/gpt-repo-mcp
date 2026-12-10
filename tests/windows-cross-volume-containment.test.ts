@@ -649,6 +649,36 @@ describe("external fixture inventory", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test("records operation observations after a containment rejection", async () => {
+    const firstRecordIndex = evidence.containment.length;
+    const observed = {
+      externalTargetSha256Before: "synthetic-before",
+      externalTargetSha256After: null as string | null,
+      externalTargetUnchanged: false
+    };
+
+    try {
+      await expectContainmentRejection(
+        "synthetic-evidence-snapshot",
+        async () => {
+          observed.externalTargetSha256After = "synthetic-after";
+          observed.externalTargetUnchanged = true;
+          throw Object.assign(new Error("Synthetic containment rejection."), { code: "SYNTHETIC_REJECTION" });
+        },
+        "SYNTHETIC_REJECTION",
+        observed
+      );
+
+      expect(evidence.containment[firstRecordIndex]).toMatchObject({
+        externalTargetSha256Before: "synthetic-before",
+        externalTargetSha256After: "synthetic-after",
+        externalTargetUnchanged: true
+      });
+    } finally {
+      evidence.containment.length = firstRecordIndex;
+    }
+  });
 });
 
 /** Returns a stable fixture inventory without following symbolic links. */
@@ -731,7 +761,7 @@ async function expectContainmentRejection(
   expectedCode: string,
   paths: Record<string, unknown>
 ): Promise<void> {
-  const { externalFixtureRoot, ...recordedPaths } = paths;
+  const externalFixtureRoot = paths.externalFixtureRoot;
   const inventoryRoot = typeof externalFixtureRoot === "string" ? externalFixtureRoot : undefined;
   const externalFixtureInventoryBefore = inventoryRoot ? await inventoryExternalFixture(inventoryRoot) : undefined;
   let caught: unknown;
@@ -743,6 +773,9 @@ async function expectContainmentRejection(
   const externalFixtureInventoryAfter = inventoryRoot ? await inventoryExternalFixture(inventoryRoot) : undefined;
   const externalFixtureIntegrityPreserved = externalFixtureInventoryBefore === undefined
     || JSON.stringify(externalFixtureInventoryAfter) === JSON.stringify(externalFixtureInventoryBefore);
+  const recordedPaths = Object.fromEntries(
+    Object.entries(paths).filter(([key]) => key !== "externalFixtureRoot")
+  );
   const inventoryEvidence = externalFixtureInventoryBefore
     ? { externalFixtureInventoryBefore, externalFixtureInventoryAfter, externalFixtureIntegrityPreserved }
     : {};
