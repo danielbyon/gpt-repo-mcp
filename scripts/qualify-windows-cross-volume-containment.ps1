@@ -84,14 +84,16 @@ function Remove-PathPermission([string]$Path, [string]$Sid) {
   $findSidOutput = @(& icacls.exe $Path /findsid $identity /T /L /Q 2>&1)
   $findSidExitCode = $LASTEXITCODE
   $findSidOutput = @($findSidOutput | ForEach-Object { [string]$_ })
-  $matchingEntries = @($findSidOutput | Where-Object { $_ -match '^\s*SID Found:' })
-  $completionSummaries = @($findSidOutput | Where-Object { $_ -match '^\s*Successfully processed \d+ files; Failed processing 0 files\s*$' })
-  $processedFileStatuses = @($findSidOutput | Where-Object { $_ -match '^\s*processed file:\s*.+$' })
+  $matchingEntries = @($findSidOutput | Where-Object { $_ -cmatch '^\s*SID Found:' })
+  $noMatchStatuses = @($findSidOutput | Where-Object { $_ -cmatch '^\s*No files with a matching SID was found\s*$' })
+  $completionSummaries = @($findSidOutput | Where-Object { $_ -cmatch '^\s*Successfully processed \d+ files; Failed processing 0 files\s*$' })
+  $processedFileStatuses = @($findSidOutput | Where-Object { $_ -cmatch '^\s*processed file:\s*.+$' })
   $unrecognizedOutput = @($findSidOutput | Where-Object {
     $_ -and
-      $_ -notmatch '^\s*SID Found:' -and
-      $_ -notmatch '^\s*Successfully processed \d+ files; Failed processing 0 files\s*$' -and
-      $_ -notmatch '^\s*processed file:\s*.+$'
+      $_ -cnotmatch '^\s*SID Found:' -and
+      $_ -cnotmatch '^\s*No files with a matching SID was found\s*$' -and
+      $_ -cnotmatch '^\s*Successfully processed \d+ files; Failed processing 0 files\s*$' -and
+      $_ -cnotmatch '^\s*processed file:\s*.+$'
   })
   $unrecognizedOutputSamples = @($unrecognizedOutput | Select-Object -First 3 | ForEach-Object {
     $sample = ([string]$_).Replace($Sid, "<temporary-sid>").Replace($Path, "<fixture-root>")
@@ -105,6 +107,7 @@ function Remove-PathPermission([string]$Path, [string]$Sid) {
     path = $Path
     findSidExitCode = $findSidExitCode
     matchingEntryCount = $matchingEntries.Count
+    noMatchStatusCount = $noMatchStatuses.Count
     discardedCompletionSummaryCount = $completionSummaries.Count
     discardedProgressLineCount = $processedFileStatuses.Count
     unrecognizedOutputCount = $unrecognizedOutput.Count
