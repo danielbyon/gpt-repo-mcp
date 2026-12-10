@@ -337,7 +337,7 @@ try {
     serviceAccount = $serviceUser
     evidencePath = $evidencePath
   }
-  New-Item -ItemType File -LiteralPath $configPath -ErrorAction Stop | Out-Null
+  New-Item -ItemType File -Path $configPath -ErrorAction Stop | Out-Null
   $createdConfig = $true
   $config | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $configPath -Encoding utf8
   Add-PathPermission $configPath $serviceAccount "R"
