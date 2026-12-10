@@ -103,10 +103,19 @@ function Remove-PathPermission([string]$Path, [string]$Sid) {
     }
     $sample.Trim()
   })
+  $matchingEntrySamples = @($matchingEntries | Select-Object -First 3 | ForEach-Object {
+    $sample = ([string]$_).Replace($Sid, "<temporary-sid>").Replace($Path, "<fixture-root>")
+    $sample = [regex]::Replace($sample, '(?i)(?:\b[A-Z]:\\|\\\\(?:[?.]\\)?)[^\r\n]*', "<path>")
+    if ($sample.Length -gt 160) {
+      $sample = $sample.Substring(0, 160)
+    }
+    $sample.Trim()
+  })
   $script:serviceAclVerification.Add([ordered]@{
     path = $Path
     findSidExitCode = $findSidExitCode
     matchingEntryCount = $matchingEntries.Count
+    matchingEntrySamples = $matchingEntrySamples
     noMatchStatusCount = $noMatchStatuses.Count
     discardedCompletionSummaryCount = $completionSummaries.Count
     discardedProgressLineCount = $processedFileStatuses.Count
@@ -156,6 +165,45 @@ function Get-DirectoryContentDigest([string]$Root, [string[]]$ExcludedPaths = @(
 
   $manifest = [Text.Encoding]::UTF8.GetBytes((($entries.ToArray() | Sort-Object -CaseSensitive) -join "`n"))
   return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($manifest)).ToLowerInvariant()
+}
+
+function Remove-NewEmptyViteTempDirectory([string]$Path, [bool]$ExistedBefore) {
+  # Vite can leave an empty `.vite-temp` directory after removing its temporary bundle.
+  # Remove a new one only when it is empty, and keep a preexisting directory so the
+  # dependency digest can verify its contents.
+  $presentAfterService = Test-Path -LiteralPath $Path
+  $pathIsOrdinaryDirectory = $null
+  $removedNewEmptyDirectory = $false
+  $unexpectedEntryCount = $null
+
+  if ($presentAfterService) {
+    $entry = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    $pathIsOrdinaryDirectory = $entry.PSIsContainer -and ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0
+  }
+
+  if (-not $ExistedBefore -and $presentAfterService) {
+    if (-not $pathIsOrdinaryDirectory) {
+      $unexpectedEntryCount = 1
+    } else {
+      $entries = @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop)
+      $unexpectedEntryCount = $entries.Count
+      if ($entries.Count -eq 0) {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $Path) {
+          throw "The empty Vite temporary directory remains after cleanup: $Path"
+        }
+        $removedNewEmptyDirectory = $true
+      }
+    }
+  }
+
+  return [ordered]@{
+    existedBefore = $ExistedBefore
+    presentAfterService = $presentAfterService
+    pathIsOrdinaryDirectory = $pathIsOrdinaryDirectory
+    removedNewEmptyDirectory = $removedNewEmptyDirectory
+    unexpectedEntryCount = $unexpectedEntryCount
+  }
 }
 
 function Remove-TaskDirectory([string]$Path) {
@@ -342,6 +390,8 @@ try {
   $config | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $configPath -Encoding utf8
   Add-PathPermission $configPath $serviceAccount "R"
 
+  $viteTempPath = Join-Path $SourceRoot "node_modules\.vite-temp"
+  $viteTempDirectoryExistedBefore = Test-Path -LiteralPath $viteTempPath
   $sourceTreeDigestBefore = Get-DirectoryContentDigest $SourceRoot @(".git", "node_modules", ".windows-cross-volume-config.json")
   $dependencyTreeDigestBefore = Get-DirectoryContentDigest (Join-Path $SourceRoot "node_modules") @(".vite")
   $configDigestBefore = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -407,6 +457,7 @@ try {
     serviceIdentitySid = $serviceUserSid
     sourceTreeDigestBefore = $sourceTreeDigestBefore
     dependencyTreeDigestBefore = $dependencyTreeDigestBefore
+    viteTempDirectoryExistedBeforeService = $viteTempDirectoryExistedBefore
     configDigestBefore = $configDigestBefore
     sourceSnapshotExclusions = @(".git", "node_modules", ".windows-cross-volume-config.json")
     dependencySnapshotExclusions = @(".vite")
@@ -432,21 +483,31 @@ try {
   Set-Content -LiteralPath $outputPath -Value $serviceStdout -Encoding utf8
   Set-Content -LiteralPath $errorPath -Value $serviceStderr -Encoding utf8
 
+  $viteTempDirectoryState = Remove-NewEmptyViteTempDirectory $viteTempPath $viteTempDirectoryExistedBefore
   $sourceTreeDigestAfter = Get-DirectoryContentDigest $SourceRoot @(".git", "node_modules", ".windows-cross-volume-config.json")
   $dependencyTreeDigestAfter = Get-DirectoryContentDigest (Join-Path $SourceRoot "node_modules") @(".vite")
   $configDigestAfter = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($viteTempDirectoryExistedBefore) {
+    $viteTempDirectoryRestored = $viteTempDirectoryState.presentAfterService -and
+      $viteTempDirectoryState.pathIsOrdinaryDirectory
+  } else {
+    $viteTempDirectoryRestored = -not $viteTempDirectoryState.presentAfterService -or
+      $viteTempDirectoryState.removedNewEmptyDirectory
+  }
   $integrityRecord = [ordered]@{
     sourceTreeDigestBefore = $sourceTreeDigestBefore
     sourceTreeDigestAfter = $sourceTreeDigestAfter
     dependencyTreeDigestBefore = $dependencyTreeDigestBefore
     dependencyTreeDigestAfter = $dependencyTreeDigestAfter
+    viteTempDirectoryState = $viteTempDirectoryState
+    viteTempDirectoryRestored = $viteTempDirectoryRestored
     configDigestBefore = $configDigestBefore
     configDigestAfter = $configDigestAfter
     sourceAndDependencyContentsUnchanged = ($sourceTreeDigestBefore -eq $sourceTreeDigestAfter -and $dependencyTreeDigestBefore -eq $dependencyTreeDigestAfter)
     configurationUnchanged = ($configDigestBefore -eq $configDigestAfter)
   }
   $integrityRecord | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidenceRoot "execution-integrity.json") -Encoding utf8
-  if (-not $integrityRecord.sourceAndDependencyContentsUnchanged -or -not $integrityRecord.configurationUnchanged) {
+  if (-not $integrityRecord.sourceAndDependencyContentsUnchanged -or -not $integrityRecord.configurationUnchanged -or -not $integrityRecord.viteTempDirectoryRestored) {
     throw "The non-administrator test process changed source, dependencies, or qualification configuration."
   }
 
@@ -454,7 +515,7 @@ try {
     throw "The non-administrator test process did not write its fixture evidence."
   }
   $serviceEvidence = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
-  if ($serviceEvidence.source.administrator -ne "false") {
+  if ($serviceEvidence.source.administrator -ne $false) {
     throw "The native service test did not verify a non-administrator execution token."
   }
   $qualificationRecord.servicePrivilegeVerification = "verified non-administrator in service-results.json"

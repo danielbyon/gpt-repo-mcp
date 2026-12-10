@@ -74,11 +74,13 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     expect(loadedSources.every((path) => pathWithin(sourceRoot, path))).toBe(true);
 
     const identity = execFileSync("whoami.exe", [], { encoding: "utf8" }).trim();
+    // IsInRole checks the effective token, so deny-only Administrators membership stays non-admin.
     const administrator = execFileSync(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", "$p=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent()); if ($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'true' } else { 'false' }"],
-      { encoding: "utf8" }
+      ["-NoProfile", "-NonInteractive", "-Command", "$principal=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent()); if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'true' } else { 'false' }"],
+      { encoding: "utf8", timeout: 20_000 }
     ).trim();
+    expect(["true", "false"]).toContain(administrator);
     expect(identity.toLowerCase()).toContain(config.serviceAccount.toLowerCase());
     expect(administrator).toBe("false");
 
@@ -89,11 +91,11 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
       qualificationTestFile: testFile,
       loadedSources,
       identity,
-      administrator,
+      administrator: administrator === "true",
       repositoryVolumeId: config.repositoryVolumeId,
       externalVolumeId: config.externalVolumeId
     };
-  });
+  }, 30_000);
 
   afterAll(async () => {
     if (config) {
