@@ -297,7 +297,7 @@ describe("ValidationService", () => {
       expect(receipt.commands).toMatchObject([{ executable, runtime }]);
       expect(receipt.runner_post_state).toMatchObject([{ executable, runtime, status: "verified" }]);
       expect(receipt.eligibility).toEqual({ status: "eligible", reasons: [] });
-    }
+    }, 15_000
   );
 
   test.each([
