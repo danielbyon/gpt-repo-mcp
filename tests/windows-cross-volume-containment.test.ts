@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { access, lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, realpath, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,7 +51,9 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
   beforeAll(async () => {
     config = JSON.parse(await readFile(configPath, "utf8")) as QualificationConfig;
     const sourceRoot = await realpath(process.cwd());
+    const testModuleRoot = await realpath(dirname(dirname(fileURLToPath(import.meta.url))));
     const configuredRoot = await realpath(config.sourceRoot);
+    expect(sameWindowsPath(sourceRoot, testModuleRoot)).toBe(true);
     expect(sameWindowsPath(sourceRoot, configuredRoot)).toBe(true);
 
     const actualSha = execFileSync("git", ["-c", `safe.directory=${sourceRoot}`, "rev-parse", "HEAD"], { cwd: sourceRoot, encoding: "utf8" }).trim();
@@ -138,6 +140,13 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     const staged = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: fixture.root, encoding: "utf8" }).trim();
     expect(staged).toBe("docs/git-control.txt");
 
+  await writeFile(join(fixture.root, "docs", "in-root.txt"), "modified in-root restore control\n", "utf8");
+  const restoreResult = await git.restorePaths({ paths: ["docs/in-root.txt"], expected_head_sha: fixture.head });
+  expect(restoreResult).toMatchObject({ dry_run: false, restored_paths: ["docs/in-root.txt"] });
+  await expect(readFile(join(fixture.root, "docs", "in-root.txt"), "utf8")).resolves.toBe("in-root control\n");
+  const restoredDiff = execFileSync("git", ["diff", "--name-only", "--", "docs/in-root.txt"], { cwd: fixture.root, encoding: "utf8" }).trim();
+  expect(restoredDiff).toBe("");
+
     const interactionStore = new DelegationInteractionStore(fixture.root);
     const interactionRunId = "2026-12-09T120000Z-cross-volume-control";
     await mkdir(join(fixture.root, ".chatgpt", "codex-runs", interactionRunId), { recursive: true });
@@ -165,6 +174,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
       cleanupDelete: true,
       gitInitHead: fixture.head,
       gitStage: staged,
+    gitRestore: true,
       interactionStoreWrite: true
     };
   });
@@ -258,21 +268,50 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     await expect(readFile(outsideFile, "utf8")).resolves.toBe("synthetic Git target\n");
   });
 
-  test("GitOperationsService rejects cross-volume restore paths during validation", async () => {
+  test("GitOperationsService rejects cross-volume restore paths without mutating external files", async () => {
     const fixture = await createFixture("git-restore");
+    const gitTargetPath = "docs/external/git-target.txt";
+    const repositoryExternalRoot = join(fixture.root, "docs", "external");
+    const repositoryGitTarget = join(repositoryExternalRoot, "git-target.txt");
+    const trackedContents = "synthetic tracked restore baseline\n";
+    await mkdir(repositoryExternalRoot, { recursive: true });
+    await writeFile(repositoryGitTarget, trackedContents, "utf8");
+    execFileSync("git", ["add", "--", gitTargetPath], { cwd: fixture.root });
+    execFileSync("git", ["commit", "--quiet", "-m", "synthetic tracked restore target"], { cwd: fixture.root });
+    const expectedHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: fixture.root, encoding: "utf8" }).trim();
+    await unlink(repositoryGitTarget);
+    await rmdir(repositoryExternalRoot);
     await linkExternal(fixture, "docs/external", fixture.outside);
     const outsideFile = join(fixture.outside, "git-target.txt");
-    await writeFile(outsideFile, "synthetic Git target\n", "utf8");
-    const observed = await observeCrossVolume(fixture, "docs/external");
+    const externalContents = "synthetic external restore sentinel\n";
+    await writeFile(outsideFile, externalContents, "utf8");
+    const externalTargetSha256Before = createHash("sha256").update(externalContents).digest("hex");
+    const observed: Record<string, unknown> = {
+      ...await observeCrossVolume(fixture, "docs/external"),
+      expectedTrackedTargetSha256: createHash("sha256").update(trackedContents).digest("hex"),
+      externalTargetSha256Before,
+      externalTargetSha256After: null,
+      externalTargetUnchanged: false
+    };
     const git = new GitOperationsService(fixture.root, createOperationsPolicy());
 
     await expectContainmentRejection(
       "GitOperationsService.restorePaths",
-      () => git.restorePaths({ paths: ["docs/external/git-target.txt"], expected_head_sha: fixture.head, dry_run: true }),
+      async () => {
+        try {
+          return await git.restorePaths({ paths: [gitTargetPath], expected_head_sha: expectedHead });
+        } finally {
+          const externalAfter = await readFile(outsideFile);
+          const externalTargetSha256After = createHash("sha256").update(externalAfter).digest("hex");
+          observed.externalTargetSha256After = externalTargetSha256After;
+          observed.externalTargetUnchanged = externalTargetSha256After === externalTargetSha256Before;
+        }
+      },
       "SYMLINK_ESCAPE_REJECTED",
       observed
     );
-    await expect(readFile(outsideFile, "utf8")).resolves.toBe("synthetic Git target\n");
+    expect(observed.externalTargetUnchanged).toBe(true);
+    await expect(readFile(outsideFile, "utf8")).resolves.toBe(externalContents);
   });
 
   test("safe delegation artifact reads reject existing cross-volume targets", async () => {

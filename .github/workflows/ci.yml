@@ -206,9 +206,40 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Compare the approved baseline on an isolated Windows checkout (temporary)
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/issue-85-cross-volume-containment' }}
+        shell: pwsh
+        run: '& "$env:GITHUB_WORKSPACE\scripts\compare-windows-cross-volume-baseline.ps1"'
+
       - name: Qualify Windows cross-volume approved-root containment
         shell: pwsh
         run: '& "$env:GITHUB_WORKSPACE\scripts\qualify-windows-cross-volume-containment.ps1" -SourceRoot "$env:GITHUB_WORKSPACE" -ExpectedSha "$env:GITHUB_SHA"'
+
+      - name: Require baseline and candidate evidence before a passing run
+        if: ${{ success() && github.event_name == 'pull_request' && github.head_ref == 'codex/issue-85-cross-volume-containment' }}
+        shell: pwsh
+        run: |
+          $requiredEvidence = @(
+            @{ Label = "baseline"; Pattern = "windows-cross-volume-baseline-*-evidence" }
+            @{ Label = "candidate"; Pattern = "windows-cross-volume-candidate-*-evidence" }
+          )
+          $evidenceRoots = @{}
+          foreach ($requirement in $requiredEvidence) {
+            $roots = @(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Directory -ErrorAction Stop |
+              Where-Object { $_.Name -like $requirement.Pattern })
+            if ($roots.Count -ne 1) {
+              throw "Expected exactly one $($requirement.Label) evidence root; found $($roots.Count)."
+            }
+            $files = @(Get-ChildItem -LiteralPath $roots[0].FullName -File -Recurse -Force -ErrorAction Stop)
+            if ($files.Count -eq 0) {
+              throw "The $($requirement.Label) evidence root is empty."
+            }
+            $evidenceRoots[$requirement.Label] = $roots[0].FullName
+          }
+          $baselineManifest = Join-Path $evidenceRoots["baseline"] "baseline-comparison.json"
+          if (-not (Test-Path -LiteralPath $baselineManifest -PathType Leaf)) {
+            throw "The baseline comparison provenance manifest is missing."
+          }
 
       - name: Preserve Windows cross-volume qualification evidence
         if: ${{ always() }}
@@ -216,6 +247,7 @@ jobs:
         with:
           name: windows-cross-volume-containment-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/windows-cross-volume-baseline-*-evidence/**
             ${{ runner.temp }}/windows-cross-volume-candidate-*-evidence/**
           if-no-files-found: error
           retention-days: 90
