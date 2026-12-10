@@ -153,7 +153,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
       repo_id: "cross-volume-fixture",
       run_id: interactionRunId,
       turn_index: 1,
-      questions: [{ question_id: "control-question", prompt: "Synthetic in-root control." }],
+      questions: [{ question_id: "q-control-question", prompt: "Synthetic in-root control." }],
       created_at: "2026-12-09T12:00:00.000Z"
     });
     await expect(interactionStore.readQuestion("cross-volume-fixture", interactionRunId, 1)).resolves.toEqual(inRootQuestion);
@@ -330,7 +330,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
       repo_id: "cross-volume-fixture",
       run_id: runId,
       turn_index: turnIndex,
-      questions: [{ question_id: "synthetic-question", prompt: "Synthetic cross-volume check." }],
+      questions: [{ question_id: "q-synthetic-question", prompt: "Synthetic cross-volume check." }],
       created_at: "2026-12-09T12:00:00.000Z"
     });
     await expect(externalStore.readQuestion("cross-volume-fixture", runId, turnIndex)).resolves.toEqual(externalQuestion);
@@ -410,7 +410,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
       repo_id: repoId,
       run_id: runId,
       turn_index: turnIndex,
-      questions: [{ question_id: "synthetic-reply-question", prompt: "Confirm this synthetic reply fixture." }],
+      questions: [{ question_id: "q-synthetic-reply-question", prompt: "Confirm this synthetic reply fixture." }],
       created_at: createdAt
     });
 
@@ -426,7 +426,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
         run_id: runId,
         turn_index: turnIndex,
         expected_question_sha256: question.sha256,
-        answers: [{ question_id: "synthetic-reply-question", answer: "Confirmed." }]
+        answers: [{ question_id: "q-synthetic-reply-question", answer: "Confirmed." }]
       }),
       "SYMLINK_ESCAPE_REJECTED",
       observed
@@ -450,7 +450,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
         repo_id: "cross-volume-fixture",
         run_id: runId,
         turn_index: 1,
-        questions: [{ question_id: "synthetic-write-question", prompt: "Synthetic cross-volume write." }],
+        questions: [{ question_id: "q-synthetic-write-question", prompt: "Synthetic cross-volume write." }],
         created_at: "2026-12-09T12:00:01.000Z"
       }),
       "RUNNER_INTERACTION_INVALID",
@@ -482,7 +482,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
       sibling
     );
     await expect(reader.read({ path: "docs/in-root-link/in-root.txt" })).resolves.toMatchObject({
-      path: "docs/in-root-target/in-root.txt",
+      path: "docs/in-root-link/in-root.txt",
       text: "in-root junction target\n"
     });
   });

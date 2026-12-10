@@ -33,6 +33,7 @@ $createdServiceUser = $false
 $serviceUserSid = $null
 $serviceAclCleanupVerified = $true
 $serviceAclVerification = [Collections.Generic.List[object]]::new()
+$serviceEvidenceDestinationOwned = $false
 $createdEvidenceRoot = $false
 $createdServiceOutputRoot = $false
 $serviceOutputRootRemoved = $false
@@ -130,6 +131,20 @@ function Remove-PathPermission([string]$Path, [string]$Sid) {
   if ($findSidExitCode -ne 0 -or $matchingEntries.Count -gt 0 -or $unrecognizedOutput.Count -gt 0) {
     throw "Temporary service ACL verification failed beneath: $Path (icacls exit=$findSidExitCode, matches=$($matchingEntries.Count), unrecognized output=$($unrecognizedOutput.Count))."
   }
+}
+
+function Reset-TaskPathPermission([string]$Path, [string]$Sid) {
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
+    return
+  }
+
+  # These task-created paths contain only synthetic data; restore inherited defaults before checking the SID.
+  & icacls.exe $Path /reset /T /C /L /Q
+  if ($LASTEXITCODE -ne 0) {
+    throw "Could not reset permissions on the task-owned fixture path: $Path"
+  }
+
+  Remove-PathPermission $Path $Sid
 }
 
 function Get-DirectoryContentDigest([string]$Root, [string[]]$ExcludedPaths = @()) {
@@ -630,7 +645,7 @@ try {
       $cleanupFailures.Add("The task-owned service-output path is missing or is not a directory before evidence preservation.")
       if ($serviceUserSid -and (Test-Path -LiteralPath $serviceOutputRoot)) {
         try {
-          Remove-PathPermission $serviceOutputRoot $serviceUserSid
+          Reset-TaskPathPermission $serviceOutputRoot $serviceUserSid
         } catch {
           $serviceAclCleanupVerified = $false
           $cleanupFailures.Add("Service output ACL cleanup: $($_.Exception.Message)")
@@ -639,27 +654,23 @@ try {
     } else {
       $serviceOutputCanBeRemoved = $true
       if (Test-Path -LiteralPath $serviceEvidencePath) {
+        $serviceEvidenceCopyStarted = $false
         try {
           if (Test-Path -LiteralPath $evidencePath) {
             throw "The task evidence destination already exists."
           }
+          $serviceEvidenceCopyStarted = $true
           Copy-Item -LiteralPath $serviceEvidencePath -Destination $evidencePath -ErrorAction Stop
+          $serviceEvidenceDestinationOwned = $true
           $serviceEvidenceSourceHash = (Get-FileHash -LiteralPath $serviceEvidencePath -Algorithm SHA256).Hash
           $serviceEvidenceArtifactHash = (Get-FileHash -LiteralPath $evidencePath -Algorithm SHA256).Hash
           if ($serviceEvidenceSourceHash -ne $serviceEvidenceArtifactHash) {
             throw "The preserved service evidence does not match the service output."
           }
-          if ($serviceUserSid) {
-            try {
-              Remove-PathPermission $evidencePath $serviceUserSid
-            } catch {
-              $serviceAclCleanupVerified = $false
-              $serviceOutputCanBeRemoved = $false
-              $serviceOutputCleanupFailed = $true
-              $cleanupFailures.Add("Service evidence ACL cleanup: $($_.Exception.Message)")
-            }
-          }
         } catch {
+          if ($serviceEvidenceCopyStarted -and (Test-Path -LiteralPath $evidencePath)) {
+            $serviceEvidenceDestinationOwned = $true
+          }
           $serviceOutputCanBeRemoved = $false
           $serviceOutputCleanupFailed = $true
           $cleanupFailures.Add("Service evidence preservation: $($_.Exception.Message)")
@@ -669,14 +680,19 @@ try {
         $serviceOutputCleanupFailed = $true
         $cleanupFailures.Add("The service process did not produce result evidence to preserve.")
       }
-      if ($serviceUserSid) {
-        try {
-          Remove-PathPermission $serviceOutputRoot $serviceUserSid
-        } catch {
-          $serviceAclCleanupVerified = $false
-          $serviceOutputCanBeRemoved = $false
+      if ($serviceEvidenceDestinationOwned -and $serviceUserSid) {
+        if (Test-Path -LiteralPath $evidencePath) {
+          try {
+            Reset-TaskPathPermission $evidencePath $serviceUserSid
+          } catch {
+            $serviceAclCleanupVerified = $false
+            $serviceOutputCanBeRemoved = $false
+            $serviceOutputCleanupFailed = $true
+            $cleanupFailures.Add("Service evidence ACL cleanup: $($_.Exception.Message)")
+          }
+        } else {
           $serviceOutputCleanupFailed = $true
-          $cleanupFailures.Add("Service output ACL cleanup: $($_.Exception.Message)")
+          $cleanupFailures.Add("The preserved service evidence disappeared before ACL cleanup.")
         }
       }
       if ($serviceOutputCanBeRemoved) {
@@ -685,22 +701,66 @@ try {
         } catch {
           $serviceOutputCleanupFailed = $true
           $cleanupFailures.Add("Service output cleanup: $($_.Exception.Message)")
+          if ($serviceUserSid -and (Test-Path -LiteralPath $serviceOutputRoot)) {
+            try {
+              Reset-TaskPathPermission $serviceOutputRoot $serviceUserSid
+            } catch {
+              $serviceAclCleanupVerified = $false
+              $cleanupFailures.Add("Service output ACL cleanup: $($_.Exception.Message)")
+            }
+          }
+        }
+      } elseif ($serviceUserSid -and (Test-Path -LiteralPath $serviceOutputRoot)) {
+        try {
+          Reset-TaskPathPermission $serviceOutputRoot $serviceUserSid
+        } catch {
+          $serviceAclCleanupVerified = $false
+          $cleanupFailures.Add("Service output ACL cleanup: $($_.Exception.Message)")
         }
       }
     }
     $serviceOutputRootRemoved = -not $serviceOutputCleanupFailed -and -not (Test-Path -LiteralPath $serviceOutputRoot)
   }
 
-  if ($createdServiceUser -and $serviceUserSid) {
-    foreach ($permissionRoot in @($SourceRoot, $repositoryFixturesRoot, $sameVolumeFixturesRoot, $externalFixturesRoot)) {
-      if (-not $permissionRoot -or -not (Test-Path -LiteralPath $permissionRoot)) {
-        continue
+  # These roots hold only fixtures created for this run; deleting them removes their inherited service grants.
+  if ($createdPrimaryRoot) {
+    try {
+      Remove-TaskDirectory $primaryRoot
+    } catch {
+      $cleanupFailures.Add("Primary fixture cleanup: $($_.Exception.Message)")
+      if ($serviceUserSid -and (Test-Path -LiteralPath $primaryRoot)) {
+        try {
+          Remove-PathPermission $primaryRoot $serviceUserSid
+        } catch {
+          $serviceAclCleanupVerified = $false
+          $cleanupFailures.Add("Temporary service ACL cleanup for ${primaryRoot}: $($_.Exception.Message)")
+        }
       }
+    }
+  }
+  if ($createdExternalRoot) {
+    try {
+      Remove-TaskDirectory $externalRoot
+    } catch {
+      $cleanupFailures.Add("External fixture cleanup: $($_.Exception.Message)")
+      if ($serviceUserSid -and (Test-Path -LiteralPath $externalRoot)) {
+        try {
+          Remove-PathPermission $externalRoot $serviceUserSid
+        } catch {
+          $serviceAclCleanupVerified = $false
+          $cleanupFailures.Add("Temporary service ACL cleanup for ${externalRoot}: $($_.Exception.Message)")
+        }
+      }
+    }
+  }
+
+  if ($createdServiceUser -and $serviceUserSid) {
+    if (Test-Path -LiteralPath $SourceRoot) {
       try {
-        Remove-PathPermission $permissionRoot $serviceUserSid
+        Remove-PathPermission $SourceRoot $serviceUserSid
       } catch {
         $serviceAclCleanupVerified = $false
-        $cleanupFailures.Add("Temporary service ACL cleanup for ${permissionRoot}: $($_.Exception.Message)")
+        $cleanupFailures.Add("Temporary service ACL cleanup for ${SourceRoot}: $($_.Exception.Message)")
       }
     }
   }
@@ -737,21 +797,6 @@ try {
       }
     } catch {
       $cleanupFailures.Add("Qualification config cleanup: $($_.Exception.Message)")
-    }
-  }
-
-  if ($createdPrimaryRoot) {
-    try {
-      Remove-TaskDirectory $primaryRoot
-    } catch {
-      $cleanupFailures.Add("Primary fixture cleanup: $($_.Exception.Message)")
-    }
-  }
-  if ($createdExternalRoot) {
-    try {
-      Remove-TaskDirectory $externalRoot
-    } catch {
-      $cleanupFailures.Add("External fixture cleanup: $($_.Exception.Message)")
     }
   }
 
