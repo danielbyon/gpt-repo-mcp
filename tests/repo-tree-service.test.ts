@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PathSandbox } from "../src/services/path-sandbox.js";
 import { RepoTreeService } from "../src/services/repo-tree-service.js";
@@ -46,6 +46,19 @@ describe("RepoTreeService", () => {
 
     expect(nested.entries).toEqual([{ path: "vendor/nested", type: "nested_repo" }]);
     expect(submodule.entries).toEqual([{ path: "vendor/submodule", type: "submodule" }]);
+  });
+
+  test.skipIf(process.platform === "win32")("presents a symlinked .git marker without traversing the nested repository", async () => {
+    const fixture = await createRepoFixture();
+    const nestedRoot = join(fixture.root, "docs", "linked-repo");
+    await mkdir(nestedRoot, { recursive: true });
+    await symlink(fixture.outside, join(nestedRoot, ".git"), "dir");
+    await writeFile(join(nestedRoot, "private.md"), "nested content\n");
+
+    const result = await new RepoTreeService(new PathSandbox(fixture.root)).tree({ include_files: true });
+
+    expect(result.entries).toContainEqual({ path: "docs/linked-repo", type: "nested_repo" });
+    expect(result.entries.some((entry) => entry.path === "docs/linked-repo/private.md")).toBe(false);
   });
 
   test("reports explicit descendant starts as excluded without returning nested contents", async () => {

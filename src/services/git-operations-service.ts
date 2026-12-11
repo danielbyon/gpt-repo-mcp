@@ -1,4 +1,5 @@
-import { lstat, readFile, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   GitCommitResult,
@@ -62,6 +63,11 @@ type RecoverInput = {
   cleanup_paths?: string[];
   discard_paths?: string[];
   dry_run?: boolean;
+};
+
+type RestoreIndexSnapshot = {
+  directory: string;
+  indexFile: string;
 };
 
 export class GitOperationsService {
@@ -129,10 +135,16 @@ export class GitOperationsService {
     const headSha = await this.assertExpectedHead(input.expected_head_sha);
     const paths = await this.validateExplicitPaths(input.paths, { scanEnvTemplateContent: false });
     const sandbox = this.sandbox.createOperation();
-    await this.assertPathsAllowed(paths, sandbox);
+    const restoreIndex = await this.prepareRestoreIndex(paths, [], sandbox);
 
-    if (!input.dry_run) {
-      await this.git(["restore", "--", ...paths]);
+    try {
+      if (!input.dry_run && restoreIndex) {
+        await this.git(["restore", "--", ...paths], { GIT_INDEX_FILE: restoreIndex.indexFile });
+      }
+    } finally {
+      if (restoreIndex) {
+        await rm(restoreIndex.directory, { recursive: true, force: true });
+      }
     }
     return {
       ok: true,
@@ -311,43 +323,50 @@ export class GitOperationsService {
 
     const unstagePaths = unstagePathsInput.length > 0 ? await this.validateExplicitPaths(unstagePathsInput) : [];
     const restorePaths = restorePathsInput.length > 0 ? await this.validateExplicitPaths(restorePathsInput, { scanEnvTemplateContent: false }) : [];
-    await this.assertPathsAllowed(restorePaths, sandbox);
-    const discardPreview = discardPathsInput.length > 0 ? await this.validateDiscardPaths(discardPathsInput, sandbox) : [];
-    const cleanupService = new CleanupService(this.root, this.policy);
-    const cleanupPreview = cleanupPathsInput.length > 0
-      ? await cleanupService.cleanup({ paths: cleanupPathsInput, dry_run: true })
-      : { deleted: [], skipped: [], warnings: [] };
-    assertNoDuplicateDeletionPaths(cleanupPreview.deleted, discardPreview);
+    const restoreIndex = await this.prepareRestoreIndex(restorePaths, unstagePaths, sandbox);
 
-    if (!input.dry_run) {
-      if (unstagePaths.length > 0) {
-        await this.git(["restore", "--staged", "--", ...unstagePaths]);
+    try {
+      const discardPreview = discardPathsInput.length > 0 ? await this.validateDiscardPaths(discardPathsInput, sandbox) : [];
+      const cleanupService = new CleanupService(this.root, this.policy);
+      const cleanupPreview = cleanupPathsInput.length > 0
+        ? await cleanupService.cleanup({ paths: cleanupPathsInput, dry_run: true })
+        : { deleted: [], skipped: [], warnings: [] };
+      assertNoDuplicateDeletionPaths(cleanupPreview.deleted, discardPreview);
+
+      if (!input.dry_run) {
+        if (unstagePaths.length > 0) {
+          await this.git(["restore", "--staged", "--", ...unstagePaths]);
+        }
+        if (restorePaths.length > 0 && restoreIndex) {
+          await this.git(["restore", "--", ...restorePaths], { GIT_INDEX_FILE: restoreIndex.indexFile });
+        }
+        if (cleanupPathsInput.length > 0) {
+          await cleanupService.cleanup({ paths: cleanupPathsInput });
+        }
+        for (const entry of discardPreview) {
+          await rm(join(this.root, entry.path));
+        }
       }
-      if (restorePaths.length > 0) {
-        await this.git(["restore", "--", ...restorePaths]);
-      }
-      if (cleanupPathsInput.length > 0) {
-        await cleanupService.cleanup({ paths: cleanupPathsInput });
-      }
-      for (const entry of discardPreview) {
-        await rm(join(this.root, entry.path));
+
+      const status = await this.statusSummary();
+      return {
+        ok: true,
+        dry_run: input.dry_run ?? false,
+        head_sha: headSha,
+        unstaged_paths: unstagePaths,
+        restored_paths: restorePaths,
+        deleted: cleanupPreview.deleted,
+        discarded: discardPreview,
+        skipped: cleanupPreview.skipped,
+        remaining_changes: status.remaining_changes,
+        clean_after: status.clean_after,
+        warnings: cleanupPreview.warnings
+      };
+    } finally {
+      if (restoreIndex) {
+        await rm(restoreIndex.directory, { recursive: true, force: true });
       }
     }
-
-    const status = await this.statusSummary();
-    return {
-      ok: true,
-      dry_run: input.dry_run ?? false,
-      head_sha: headSha,
-      unstaged_paths: unstagePaths,
-      restored_paths: restorePaths,
-      deleted: cleanupPreview.deleted,
-      discarded: discardPreview,
-      skipped: cleanupPreview.skipped,
-      remaining_changes: status.remaining_changes,
-      clean_after: status.clean_after,
-      warnings: cleanupPreview.warnings
-    };
   }
 
   private async assertExpectedHead(expectedHeadSha: string): Promise<string> {
@@ -423,6 +442,50 @@ export class GitOperationsService {
     }
   }
 
+  /** Creates the index snapshot used to authorize and run a restore operation. */
+  private async prepareRestoreIndex(
+    paths: string[],
+    unstagePaths: string[],
+    sandbox: PathSandbox
+  ): Promise<RestoreIndexSnapshot | undefined> {
+    await this.assertPathsAllowed(paths, sandbox);
+    if (paths.length === 0) {
+      return undefined;
+    }
+
+    const indexPath = (await this.git(["rev-parse", "--path-format=absolute", "--git-path", "index"])).trim();
+    const temporaryDirectory = await mkdtemp(join(tmpdir(), "repo-reader-restore-preflight-"));
+    const temporaryIndex = join(temporaryDirectory, "index");
+    let ready = false;
+    try {
+      await copyFile(indexPath, temporaryIndex);
+      if (unstagePaths.length > 0) {
+        await this.git(["restore", "--staged", "--", ...unstagePaths], { GIT_INDEX_FILE: temporaryIndex });
+      }
+      await this.assertPathsAllowed(await this.indexEntryPaths(paths, temporaryIndex), sandbox);
+      ready = true;
+      return { directory: temporaryDirectory, indexFile: temporaryIndex };
+    } finally {
+      if (!ready) {
+        await rm(temporaryDirectory, { recursive: true, force: true });
+      }
+    }
+  }
+
+  private async indexEntryPaths(paths: string[], indexFile?: string): Promise<string[]> {
+    const output = await this.git(
+      ["ls-files", "--stage", "-z", "--", ...paths],
+      indexFile ? { GIT_INDEX_FILE: indexFile } : {}
+    );
+    return output.split("\0").filter(Boolean).map((entry) => {
+      const separator = entry.indexOf("\t");
+      if (separator < 0) {
+        throw new RepoReaderError("GIT_ERROR", "Could not parse Git index entries for restore preflight.");
+      }
+      return entry.slice(separator + 1);
+    });
+  }
+
   private validateExplicitPath(path: string): string {
     const normalized = validateRepoPath(path);
     if (normalized === "." || normalized === "*" || /[*?[\]{}]/.test(normalized) || /(?:^|\/)\.\.(?:\/|$)/.test(normalized)) {
@@ -476,13 +539,13 @@ export class GitOperationsService {
     await assertExistingParentWithinRoot(this.root, repoPath);
   }
 
-  private async git(args: string[]): Promise<string> {
+  private async git(args: string[], environment: Record<string, string> = {}): Promise<string> {
     const result = await runGitBounded({
       root: this.root,
       args,
       max_stdout_bytes: 16 * 1024 * 1024,
       max_stderr_bytes: 256 * 1024,
-      env: gitOperationEnv()
+      env: { ...gitOperationEnv(), ...environment }
     });
     return result.stdout;
   }

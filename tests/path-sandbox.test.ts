@@ -167,6 +167,47 @@ describe("PathSandbox", () => {
     });
   });
 
+  test.skipIf(process.platform === "win32")("treats a symlinked .git directory as a nested repository marker", async () => {
+    const root = await createTempDir("repo-reader-");
+    const externalMetadata = join(await createTempDir("repo-reader-metadata-"), "gitdir");
+    const nested = join(root, "vendor", "linked-repo");
+    await mkdir(externalMetadata, { recursive: true });
+    await mkdir(nested, { recursive: true });
+    await symlink(externalMetadata, join(nested, ".git"), "dir");
+    await writeFile(join(nested, "private.txt"), "nested content");
+
+    const sandbox = new PathSandbox(root);
+    await expect(sandbox.classifyBoundary("vendor/linked-repo")).resolves.toEqual({
+      kind: "nested_repo",
+      path: "vendor/linked-repo"
+    });
+    await expect(sandbox.resolve("vendor/linked-repo/private.txt")).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+    await expect(sandbox.resolveForTree("vendor/linked-repo")).resolves.toEqual({
+      kind: "boundary",
+      boundary: { kind: "nested_repo", path: "vendor/linked-repo" }
+    });
+    await expect(new PathSandbox(nested).resolve("private.txt")).resolves.toMatchObject({
+      repoPath: "private.txt"
+    });
+  });
+
+  test.skipIf(process.platform === "win32")("fails closed on an unresolved symlinked .git marker without following it", async () => {
+    const root = await createTempDir("repo-reader-");
+    const outside = await createTempDir("repo-reader-outside-");
+    const loop = join(outside, "metadata-loop");
+    const nested = join(root, "vendor", "ambiguous-repo");
+    await mkdir(nested, { recursive: true });
+    await symlink(loop, loop, "dir");
+    await symlink(loop, join(nested, ".git"), "dir");
+
+    await expect(new PathSandbox(root).classifyBoundary("vendor/ambiguous-repo")).resolves.toEqual({
+      kind: "nested_repo",
+      path: "vendor/ambiguous-repo"
+    });
+  });
+
   test("checks containment before classifying repository markers", async () => {
     const root = await createTempDir("repo-reader-");
     const outside = await createTempDir("repo-reader-outside-");

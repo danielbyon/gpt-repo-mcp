@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 import { GitOperationsService } from "../src/services/git-operations-service.js";
@@ -807,6 +807,160 @@ describe("GitOperationsService", () => {
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
   });
 
+  test("recover rejects discard paths below a symlinked nested repository marker", async () => {
+    const fixture = await createParentTrackedNestedFixture();
+
+    await expect(createService(fixture.root).recover({
+      discard_paths: ["nested/owned.txt"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
+  test("restorePaths rejects an ordinary directory pathspec that includes a nested repository entry", async () => {
+    const fixture = await createParentTrackedNestedDirectoryFixture();
+
+    await expect(createService(fixture.root).restorePaths({
+      paths: ["docs"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
+  test("recover preflights the post-unstage footprint before changing files or index", async () => {
+    const fixture = await createParentTrackedNestedDirectoryFixture({ cleanupArtifact: true });
+    await git(fixture.root, ["rm", "--cached", "--", "docs/nested/owned.txt"]);
+    const discardPath = join(fixture.root, "docs", "discard.md");
+    await writeFile(discardPath, "eligible discard target\n");
+    const stagedBefore = await stagedPaths(fixture.root);
+    const service = createService(fixture.root);
+    const commands = recordGitCommands(service);
+
+    await expect(service.recover({
+      unstage_paths: ["docs/nested/owned.txt"],
+      restore_paths: ["docs"],
+      cleanup_paths: [".chatgpt/tool-tests/recover.txt"],
+      discard_paths: ["docs/discard.md"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    const scratchIndexPaths = commands
+      .filter(({ environment }) => environment.GIT_INDEX_FILE)
+      .map(({ environment }) => environment.GIT_INDEX_FILE!);
+    expect(scratchIndexPaths.length).toBeGreaterThan(0);
+    for (const path of new Set(scratchIndexPaths)) {
+      await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(commands.some(({ args, environment }) => args[0] === "restore" && args[1] === "--staged" && !environment.GIT_INDEX_FILE))
+      .toBe(false);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(stagedBefore);
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+    await expect(readFile(join(fixture.root, ".chatgpt", "tool-tests", "recover.txt"), "utf8")).resolves.toBe("temporary\n");
+    await expect(readFile(discardPath, "utf8")).resolves.toBe("eligible discard target\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
+  test("dry-run recover checks the post-unstage directory restore footprint", async () => {
+    const fixture = await createParentTrackedNestedDirectoryFixture();
+    await git(fixture.root, ["rm", "--cached", "--", "docs/nested/owned.txt"]);
+    const stagedBefore = await stagedPaths(fixture.root);
+
+    await expect(createService(fixture.root).recover({
+      unstage_paths: ["docs/nested/owned.txt"],
+      restore_paths: ["docs"],
+      expected_head_sha: fixture.parentHead,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(stagedBefore);
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
+  test("restorePaths preserves ordinary directory restores", async () => {
+    const fixture = await createRecoverFixture({ changedPath: "docs/a.md" });
+
+    const result = await createService(fixture.root).restorePaths({
+      paths: ["docs"],
+      expected_head_sha: fixture.head
+    });
+
+    expect(result.restored_paths).toEqual(["docs"]);
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A\n");
+  });
+
+  test("bounds restore-footprint Git probes for standalone and post-unstage operations", async () => {
+    const restoreFixture = await createGitFixture();
+    const restoreService = createService(restoreFixture.root);
+    const restoreCommands = recordGitCommands(restoreService);
+    await restoreService.restorePaths({ paths: ["docs"], expected_head_sha: restoreFixture.head });
+
+    const restoreScratchCommands = restoreCommands.filter(({ environment }) => environment.GIT_INDEX_FILE);
+    expect(restoreScratchCommands.map(({ args }) => args)).toEqual([
+      ["ls-files", "--stage", "-z", "--", "docs"],
+      ["restore", "--", "docs"]
+    ]);
+    expect(restoreScratchCommands[1]?.environment.GIT_INDEX_FILE)
+      .toBe(restoreScratchCommands[0]?.environment.GIT_INDEX_FILE);
+    await expect(access(restoreScratchCommands[0]!.environment.GIT_INDEX_FILE!)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const recoverFixture = await createLinkedWorktreeFixture();
+    const recoverService = createService(recoverFixture.linkedRoot);
+    const recoverCommands = recordGitCommands(recoverService);
+    await recoverService.recover({
+      unstage_paths: ["docs/b.md"],
+      restore_paths: ["docs"],
+      expected_head_sha: recoverFixture.head
+    });
+
+    const scratchCommands = recoverCommands.filter(({ environment }) => environment.GIT_INDEX_FILE);
+    expect(scratchCommands.map(({ args }) => args)).toEqual([
+      ["restore", "--staged", "--", "docs/b.md"],
+      ["ls-files", "--stage", "-z", "--", "docs"],
+      ["restore", "--", "docs"]
+    ]);
+    expect(scratchCommands[1]?.environment.GIT_INDEX_FILE).toBe(scratchCommands[0]?.environment.GIT_INDEX_FILE);
+    expect(scratchCommands[2]?.environment.GIT_INDEX_FILE).toBe(scratchCommands[0]?.environment.GIT_INDEX_FILE);
+    const indexPathProbe = recoverCommands.find(({ args }) => args[0] === "rev-parse" && args.includes("--git-path"));
+    expect(indexPathProbe?.args).toEqual(["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    if (!indexPathProbe) throw new Error("Expected Git to locate the linked worktree index.");
+    expect(isAbsolute(indexPathProbe.output.trim())).toBe(true);
+    await expect(access(scratchCommands[0]!.environment.GIT_INDEX_FILE!)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stagedPaths(recoverFixture.linkedRoot)).resolves.toEqual([]);
+    await expect(readFile(join(recoverFixture.linkedRoot, "docs", "a.md"), "utf8")).resolves.toBe("A\n");
+    await expect(readFile(join(recoverFixture.linkedRoot, "docs", "b.md"), "utf8")).resolves.toBe("B\n");
+    await expect(headSha(recoverFixture.root)).resolves.toBe(recoverFixture.head);
+    await expect(headSha(recoverFixture.linkedRoot)).resolves.toBe(recoverFixture.head);
+  });
+
+  test("recover restores an ordinary directory after unstaging a nested staged addition", async () => {
+    const fixture = await createStagedAdditionNestedDirectoryFixture();
+
+    const result = await createService(fixture.root).recover({
+      unstage_paths: ["docs/nested/added.txt"],
+      restore_paths: ["docs"],
+      expected_head_sha: fixture.parentHead
+    });
+
+    expect(result.restored_paths).toEqual(["docs"]);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual([]);
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A\n");
+    await expect(readFile(fixture.addedFile, "utf8")).resolves.toBe("staged addition\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
   test("actual recover handles staged, unstaged, and cleanup paths in one call", async () => {
     const fixture = await createRecoverFixture({ changedPath: "docs/a.md", cleanupArtifact: true });
     const service = createService(fixture.root);
@@ -932,6 +1086,43 @@ function createService(root: string) {
   }));
 }
 
+function recordGitCommands(service: GitOperationsService): Array<{
+  args: string[];
+  environment: Record<string, string>;
+  output: string;
+}> {
+  const instance = service as unknown as {
+    git: (args: string[], environment?: Record<string, string>) => Promise<string>;
+  };
+  const runGit = instance.git.bind(service);
+  const commands: Array<{ args: string[]; environment: Record<string, string>; output: string }> = [];
+  instance.git = async (args, environment = {}) => {
+    const command = { args: [...args], environment: { ...environment }, output: "" };
+    commands.push(command);
+    command.output = await runGit(args, environment);
+    return command.output;
+  };
+  return commands;
+}
+
+async function createLinkedWorktreeFixture(): Promise<{ root: string; linkedRoot: string; head: string }> {
+  const root = await mkdtemp(join(tmpdir(), "repo-reader-git-linked-worktree-"));
+  await mkdir(join(root, "docs"), { recursive: true });
+  await writeFile(join(root, "docs", "a.md"), "A\n");
+  await writeFile(join(root, "docs", "b.md"), "B\n");
+  await git(root, ["init"]);
+  await git(root, ["config", "user.email", "test@example.com"]);
+  await git(root, ["config", "user.name", "Test User"]);
+  await git(root, ["add", "--", "docs/a.md", "docs/b.md"]);
+  await git(root, ["commit", "-m", "initial"]);
+  const linkedRoot = join(root, "..", `${basename(root)}-linked`);
+  await git(root, ["worktree", "add", "--detach", linkedRoot, "HEAD"]);
+  await writeFile(join(linkedRoot, "docs", "a.md"), "A changed\n");
+  await writeFile(join(linkedRoot, "docs", "b.md"), "B staged\n");
+  await git(linkedRoot, ["add", "--", "docs/b.md"]);
+  return { root, linkedRoot, head: await headSha(root) };
+}
+
 async function createGitFixture(): Promise<{ root: string; head: string }> {
   const root = await mkdtemp(join(tmpdir(), "repo-reader-git-ops-"));
   await mkdir(join(root, "docs"), { recursive: true });
@@ -1003,11 +1194,73 @@ async function createParentTrackedNestedFixture(): Promise<{
   await git(nestedRoot, ["config", "user.name", "Nested User"]);
   await git(nestedRoot, ["add", "--", "owned.txt"]);
   await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  await moveGitMarkerOutsideRoot(fixture.root, nestedRoot, "parent-nested-metadata");
   const nestedHead = await headSha(nestedRoot);
   await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
   await writeFile(nestedFile, "nested working change\n");
 
   return { ...fixture, parentHead, nestedRoot, nestedFile, nestedHead };
+}
+
+async function createParentTrackedNestedDirectoryFixture(options: { cleanupArtifact?: boolean } = {}): Promise<{
+  root: string;
+  parentHead: string;
+  nestedRoot: string;
+  nestedFile: string;
+  nestedHead: string;
+}> {
+  const fixture = await createRecoverFixture({ changedPath: undefined, cleanupArtifact: options.cleanupArtifact });
+  const nestedRoot = join(fixture.root, "docs", "nested");
+  const nestedFile = join(nestedRoot, "owned.txt");
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(nestedFile, "parent baseline\n");
+  await git(fixture.root, ["add", "--", "docs/nested/owned.txt"]);
+  await git(fixture.root, ["commit", "-m", "parent tracks nested path"]);
+  const parentHead = await headSha(fixture.root);
+
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  await moveGitMarkerOutsideRoot(fixture.root, nestedRoot, "parent-nested-directory-metadata");
+  const nestedHead = await headSha(nestedRoot);
+  await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
+  await writeFile(nestedFile, "nested working change\n");
+
+  return { ...fixture, parentHead, nestedRoot, nestedFile, nestedHead };
+}
+
+async function createStagedAdditionNestedDirectoryFixture(): Promise<{
+  root: string;
+  parentHead: string;
+  nestedRoot: string;
+  nestedHead: string;
+  addedFile: string;
+}> {
+  const fixture = await createRecoverFixture({ changedPath: undefined });
+  const nestedRoot = join(fixture.root, "docs", "nested");
+  const addedFile = join(nestedRoot, "added.txt");
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(addedFile, "staged addition\n");
+  await git(fixture.root, ["add", "--", "docs/nested/added.txt"]);
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await writeFile(join(nestedRoot, "owned.txt"), "nested content\n");
+  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  await moveGitMarkerOutsideRoot(fixture.root, nestedRoot, "staged-addition-nested-metadata");
+  const parentHead = await headSha(fixture.root);
+  const nestedHead = await headSha(nestedRoot);
+  await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
+  return { ...fixture, parentHead, nestedRoot, nestedHead, addedFile };
+}
+
+async function moveGitMarkerOutsideRoot(parentRoot: string, nestedRoot: string, metadataName: string): Promise<void> {
+  const metadataPath = join(parentRoot, "..", `${metadataName}-${basename(parentRoot)}`);
+  await rename(join(nestedRoot, ".git"), metadataPath);
+  await symlink(metadataPath, join(nestedRoot, ".git"), "dir");
 }
 
 async function stagedPaths(root: string): Promise<string[]> {

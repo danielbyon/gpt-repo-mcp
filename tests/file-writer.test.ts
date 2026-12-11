@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { FileWriter } from "../src/services/file-writer.js";
@@ -524,6 +524,21 @@ describe("FileWriter", () => {
       path: "docs/outside-dir/escape.md",
       content: "escape\n"
     })).rejects.toMatchObject({ code: "SYMLINK_ESCAPE_REJECTED" });
+  });
+
+  test.skipIf(process.platform === "win32")("write rejects a symlinked nested repository marker", async () => {
+    const fixture = await createRepoFixture();
+    const nestedRoot = join(fixture.root, "docs", "linked-repo");
+    await mkdir(nestedRoot, { recursive: true });
+    await symlink(fixture.outside, join(nestedRoot, ".git"), "dir");
+    await writeFile(join(nestedRoot, "owned.md"), "nested content\n");
+    const writer = createWriter(fixture.root, { enabled: true, allowed_globs: ["docs/**"] });
+
+    await expect(writer.write({
+      path: "docs/linked-repo/owned.md",
+      content: "changed\n"
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    await expect(readFile(join(nestedRoot, "owned.md"), "utf8")).resolves.toBe("nested content\n");
   });
 
   test("invalid UTF-8 edit target is rejected", async () => {

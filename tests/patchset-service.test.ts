@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
@@ -62,9 +62,11 @@ describe("PatchsetService", () => {
     await expect(readFile(join(fixture.root, result.manifest_path), "utf8")).resolves.toContain(result.patchset_id);
   });
 
-  test("apply rejects rename into a nested repository when several destination parents are missing", async () => {
+  test.skipIf(process.platform === "win32")("apply rejects rename below a symlinked nested repository marker with missing parents", async () => {
     const fixture = await createRepoFixture();
-    await mkdir(join(fixture.root, "docs", "nested", ".git"), { recursive: true });
+    const nestedRoot = join(fixture.root, "docs", "nested");
+    await mkdir(nestedRoot, { recursive: true });
+    await symlink(fixture.outside, join(nestedRoot, ".git"), "dir");
     const head = await initGitRepo(fixture.root);
     const service = createService(fixture.root);
     const prepared = await service.prepare({

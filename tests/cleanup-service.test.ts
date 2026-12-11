@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -173,7 +173,7 @@ describe("CleanupService", () => {
     });
   });
 
-  test("cleanup rejects a nested repository during all-target preflight", async () => {
+  test.skipIf(process.platform === "win32")("cleanup rejects a symlinked nested repository during all-target preflight", async () => {
     const fixture = await createNestedCleanupFixture();
     const service = createService(fixture.root);
     const siblingPath = join(fixture.root, ".chatgpt", "backups", "repo_write_file", "old.bak");
@@ -290,6 +290,9 @@ async function createNestedCleanupFixture(): Promise<{ root: string }> {
   await git(nestedRoot, ["config", "user.name", "Nested User"]);
   await git(nestedRoot, ["add", "--", "owned.txt"]);
   await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  const metadataPath = join(fixture.outside, "nested-repository-metadata");
+  await rename(join(nestedRoot, ".git"), metadataPath);
+  await symlink(metadataPath, join(nestedRoot, ".git"), "dir");
   return { root: fixture.root };
 }
 

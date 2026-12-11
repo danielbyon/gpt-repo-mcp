@@ -303,7 +303,8 @@ export class PathSandbox {
     if (marker.isFile()) {
       return "submodule";
     }
-    return undefined;
+    // Treat symlinks and unusual marker types as boundaries without resolving their targets.
+    return "nested_repo";
   }
 }
 

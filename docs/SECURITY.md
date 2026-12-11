@@ -83,10 +83,13 @@ The server rejects:
 - paths that look like real secrets, credentials, private keys, or environment
   files.
 
-Nested Git repositories and submodules are separate trust boundaries. A tree
-request can show an exact nested root as a marker, but requests through the
-parent repository cannot read or mutate that root or its descendants. Register
-each nested repository or submodule as a separate `repo_id` to access it.
+Nested Git repositories and submodules are separate trust boundaries. The
+server recognizes `.git` directories, gitfiles, and symlinked or unusual
+`.git` markers without following a marker symlink to inspect its destination.
+A tree request can show an exact nested root as a marker, but requests through
+the parent repository cannot read or mutate that root or its descendants.
+Register each nested repository or submodule as a separate `repo_id` to access
+it.
 
 ## Read Protection
 
@@ -197,10 +200,12 @@ be committed.
 Recovery is deliberately narrow. It operates on explicit reviewed paths and
 does not hide broad `reset`, `stash`, `checkout`, or `git clean` behavior.
 The server checks all discard targets against nested repository boundaries
-before deleting any target. Dry runs run the same checks. The server also
-checks Git restore paths before calling Git, including paths tracked by both
-the parent and nested repositories. Git then applies its own path and index
-rules.
+before deleting any target. Dry runs run the same checks. Before Git restores
+paths, the server checks every tracked entry selected by the restore pathspec.
+During recovery, it accounts for the requested unstage operation before
+checking the later restore. This prevents an ancestor directory pathspec from
+reaching a nested repository while preserving ordinary directory restores.
+Git then applies its own path and index rules.
 
 ## External Agent Boundary
 
