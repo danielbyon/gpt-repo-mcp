@@ -48,6 +48,53 @@ describe("RepoTreeService", () => {
     expect(submodule.entries).toEqual([{ path: "vendor/submodule", type: "submodule" }]);
   });
 
+  test.skipIf(process.platform === "win32")("excludes filesystem names that the repository path contract would redirect", async () => {
+    const fixture = await createRepoFixture();
+    const nestedRoot = join(fixture.root, "docs", "nested\\repo");
+    await mkdir(join(nestedRoot, ".git"), { recursive: true });
+    await writeFile(join(nestedRoot, "private.md"), "nested content\n");
+    await writeFile(join(fixture.root, "docs", "ordinary.md"), "ordinary content\n");
+
+    const result = await new RepoTreeService(new PathSandbox(fixture.root)).tree({
+      path: "docs",
+      include_files: true,
+      respect_default_excludes: false
+    });
+
+    expect(result.entries).toContainEqual({
+      path: "docs/ordinary.md",
+      type: "file",
+      size_bytes: expect.any(Number)
+    });
+    expect(result.entries.some((entry) => entry.path.includes("nested\\repo"))).toBe(false);
+    expect(result.excluded_summary).toMatchObject({ PATH_IDENTITY_REJECTED: 1 });
+  });
+
+  test("preserves a BOM-prefixed nested repository name when listing the tree", async () => {
+    const fixture = await createRepoFixture();
+    const nestedName = "\uFEFFnested";
+    const nestedRoot = join(fixture.root, "docs", nestedName);
+    const ordinaryAlias = join(fixture.root, "docs", "nested");
+    await mkdir(join(nestedRoot, ".git"), { recursive: true });
+    await mkdir(ordinaryAlias, { recursive: true });
+    await writeFile(join(nestedRoot, "private.md"), "nested content\n");
+    await writeFile(join(ordinaryAlias, "ordinary.md"), "ordinary content\n");
+
+    const result = await new RepoTreeService(new PathSandbox(fixture.root)).tree({
+      path: "docs",
+      include_files: true,
+      respect_default_excludes: false
+    });
+
+    expect(result.entries).toContainEqual({ path: `docs/${nestedName}`, type: "nested_repo" });
+    expect(result.entries).toContainEqual({
+      path: "docs/nested/ordinary.md",
+      type: "file",
+      size_bytes: expect.any(Number)
+    });
+    expect(result.entries.some((entry) => entry.path === `docs/${nestedName}/private.md`)).toBe(false);
+  });
+
   test.skipIf(process.platform === "win32")("presents a symlinked .git marker without traversing the nested repository", async () => {
     const fixture = await createRepoFixture();
     const nestedRoot = join(fixture.root, "docs", "linked-repo");

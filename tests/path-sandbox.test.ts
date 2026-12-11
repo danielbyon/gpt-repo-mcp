@@ -103,6 +103,21 @@ describe("PathSandbox", () => {
     });
   });
 
+  test.skipIf(process.platform === "win32")("preserves literal backslash components in canonical paths", async () => {
+    const root = await createTempDir("repo-reader-");
+    const nested = join(root, "nested\\repo");
+    const normalizedAlias = join(root, "nested", "repo");
+    await mkdir(join(nested, ".git"), { recursive: true });
+    await writeFile(join(nested, "private.txt"), "nested content");
+    await mkdir(normalizedAlias, { recursive: true });
+    await writeFile(join(normalizedAlias, "private.txt"), "ordinary content");
+    await symlink(nested, join(root, "nested-alias"), "dir");
+
+    await expect(new PathSandbox(root).resolve("nested-alias/private.txt")).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+  });
+
   test("keeps a cached descendant alias blocked during tree resolution", async () => {
     const root = await createTempDir("repo-reader-");
     const nested = join(root, "vendor", "lib");

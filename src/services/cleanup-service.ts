@@ -6,7 +6,12 @@ import { promisify } from "node:util";
 import { RepoReaderError } from "../runtime/errors.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
 import { IgnoreEngine } from "./ignore-engine.js";
-import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
+import {
+  decodeDiscoveredPathBytes,
+  PathSandbox,
+  validateDiscoveredRepoPath,
+  validateRepoPath
+} from "./path-sandbox.js";
 import { OperationsPolicy } from "./operations-policy.js";
 
 const execFileAsync = promisify(execFile);
@@ -111,10 +116,11 @@ export class CleanupService {
   }
 
   private async assertDirectorySafe(repoPath: string, absolutePath: string, sandbox: PathSandbox): Promise<void> {
-    const entries = await readdir(absolutePath, { withFileTypes: true });
+    const entries = await readdir(absolutePath, { withFileTypes: true, encoding: "buffer" });
     for (const entry of entries) {
-      const childRepoPath = `${repoPath}/${entry.name}`;
-      const childAbsolutePath = join(absolutePath, entry.name);
+      const childName = decodeDiscoveredPathBytes(entry.name);
+      const childRepoPath = validateDiscoveredRepoPath(repoPath + "/" + childName);
+      const childAbsolutePath = join(absolutePath, childName);
       const stat = await lstat(childAbsolutePath);
       if (stat.isSymbolicLink()) {
         // Recursive removal unlinks child links; it must not traverse their referents.

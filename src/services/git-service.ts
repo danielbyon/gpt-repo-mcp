@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { delegationControlArtifactGitExcludes, isDelegationControlArtifact } from "../policies/delegation-control-artifacts.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
 import { RepoReaderError } from "../runtime/errors.js";
-import { validateRepoPath } from "./path-sandbox.js";
+import { decodeDiscoveredPathBytes, validateDiscoveredRepoPath, validateRepoPath } from "./path-sandbox.js";
 import { runGitBounded } from "./git-exec.js";
 
 const STATUS_LIMIT = 16 * 1024 * 1024;
@@ -149,11 +149,36 @@ export class GitService {
   }
 
   private async changedProjectPaths(excludeChatgpt: boolean): Promise<string[]> {
-    const status = await this.status();
-    return [...new Set(status.files.flatMap((file) => [file.original_path, file.path])
-      .filter((path): path is string => Boolean(path))
+    const paths = await this.gitStatusPaths();
+    return [...new Set(paths
       .filter((path) => !excludeChatgpt || !path.startsWith(".chatgpt/")))]
       .sort((a, b) => a.localeCompare(b));
+  }
+
+  /** Reads changed paths in NUL-delimited form so Git display quoting cannot change their identity. */
+  private async gitStatusPaths(): Promise<string[]> {
+    const output = await this.gitBytes([
+      "status", "--porcelain=v1", "--untracked-files=all", "-z", "--", ".", ...delegationControlArtifactGitExcludes()
+    ], STATUS_LIMIT);
+    const fields = splitNulFields(output);
+    const paths: string[] = [];
+    for (let index = 0; index < fields.length; index += 1) {
+      const record = fields[index]!;
+      if (record.length < 4 || record[2] !== 0x20) {
+        throw new RepoReaderError("GIT_ERROR", "Could not parse NUL-delimited Git status output.");
+      }
+      const status = record.subarray(0, 2).toString("ascii");
+      paths.push(decodeGitStatusPath(record.subarray(3)));
+      if (status.includes("R") || status.includes("C")) {
+        const sourcePath = fields[index + 1];
+        if (sourcePath === undefined) {
+          throw new RepoReaderError("GIT_ERROR", "Git status omitted a rename source path.");
+        }
+        paths.push(decodeGitStatusPath(sourcePath));
+        index += 1;
+      }
+    }
+    return paths.filter((path) => !isDelegationControlArtifact(path));
   }
 
   private async pathState(path: string): Promise<GitPathState> {
@@ -219,6 +244,19 @@ export class GitService {
     return result.stdout;
   }
 
+  private async gitBytes(args: string[], maxBytes: number): Promise<Buffer> {
+    const result = await runGitBounded({
+      root: this.root,
+      args,
+      max_stdout_bytes: maxBytes,
+      capture_stdout_bytes: true
+    });
+    if (!result.stdout_bytes) {
+      throw new RepoReaderError("GIT_ERROR", "Git status output was not captured as bytes.");
+    }
+    return result.stdout_bytes;
+  }
+
 }
 
 async function hashFile(path: string): Promise<string> {
@@ -234,6 +272,27 @@ async function hashFile(path: string): Promise<string> {
 
 type StatusFile = { path: string; original_path?: string; index: string; worktree: string };
 type DiffFile = { path: string; original_path?: string; status?: string; hunks: string[] };
+
+function splitNulFields(output: Buffer): Buffer[] {
+  const fields: Buffer[] = [];
+  let start = 0;
+  while (start < output.length) {
+    const end = output.indexOf(0, start);
+    if (end < 0 || end === start) {
+      throw new RepoReaderError("GIT_ERROR", "Git status output is not correctly NUL-delimited.");
+    }
+    fields.push(output.subarray(start, end));
+    start = end + 1;
+  }
+  return fields;
+}
+
+function decodeGitStatusPath(pathBytes: Buffer): string {
+  const pathWithoutDirectoryMarker = pathBytes[pathBytes.length - 1] === 0x2f
+    ? pathBytes.subarray(0, pathBytes.length - 1)
+    : pathBytes;
+  return validateDiscoveredRepoPath(decodeDiscoveredPathBytes(pathWithoutDirectoryMarker));
+}
 
 function parseStatusLine(line: string): StatusFile {
   const index = line.slice(0, 1);

@@ -3,9 +3,10 @@ import { mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { RepoReaderError } from "../src/runtime/errors.js";
 import { GitService } from "../src/services/git-service.js";
+import * as gitExec from "../src/services/git-exec.js";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_DIFF_BUDGET = 256_000;
@@ -27,8 +28,74 @@ describe("GitService", () => {
         { index: "?", worktree: "?", path: "notes.md" }
       ])
     );
+    await expect(new GitService(root).reviewStatePaths()).resolves.toEqual(
+      expect.arrayContaining(["src/app.ts", "src/main.ts", "notes.md"])
+    );
     expect(result.counts.RM).toBe(1);
     expect(result.counts["??"]).toBe(1);
+  });
+
+  test("review fingerprints preserve Git paths that require display quoting", async () => {
+    const root = await createGitFixture();
+    const path = 'src/quoted"name.ts';
+    await writeFile(join(root, path), "export const quoted = true;\n");
+
+    const service = new GitService(root);
+
+    await expect(service.reviewStatePaths()).resolves.toContain(path);
+    await expect(service.worktreeFingerprint()).resolves.toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  test("review fingerprints preserve valid BOM and replacement-character filename code points", async () => {
+    const root = await createGitFixture();
+    const paths = ["src/\uFEFFnotes.ts", "src/valid-\uFFFD.ts"];
+    for (const path of paths) await writeFile(join(root, path), "valid Unicode filename\n");
+
+    const service = new GitService(root);
+
+    await expect(service.reviewStatePaths()).resolves.toEqual(expect.arrayContaining(paths));
+    await expect(service.worktreeFingerprint()).resolves.toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  test("removes Git's directory marker before validating an untracked nested repository path", async () => {
+    const root = await createGitFixture();
+    const nestedRoot = join(root, "nested-repo");
+    await mkdir(nestedRoot);
+    await git(nestedRoot, ["init"]);
+
+    const service = new GitService(root);
+
+    await expect(service.reviewStatePaths()).resolves.toContain("nested-repo");
+    await expect(service.reviewStatePaths()).resolves.not.toContain("nested-repo/");
+    await expect(service.worktreeFingerprint()).resolves.toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  test("uses one bounded NUL-delimited status query for a worktree fingerprint", async () => {
+    const root = await createGitFixture();
+    const runGit = vi.spyOn(gitExec, "runGitBounded");
+
+    try {
+      await new GitService(root).worktreeFingerprint();
+
+      expect(runGit).toHaveBeenCalledTimes(1);
+      expect(runGit).toHaveBeenCalledWith(expect.objectContaining({
+        args: expect.arrayContaining(["status", "--porcelain=v1", "--untracked-files=all", "-z"]),
+        max_stdout_bytes: 16 * 1024 * 1024,
+        capture_stdout_bytes: true
+      }));
+    } finally {
+      runGit.mockRestore();
+    }
+  });
+
+  test.skipIf(process.platform !== "linux")("rejects a Git-discovered path with invalid UTF-8 bytes", async () => {
+    const root = await createGitFixture();
+    const path = Buffer.concat([Buffer.from(join(root, "src") + "/"), Buffer.from([0xff])]);
+    await writeFile(path, "invalid UTF-8 filename\n");
+
+    await expect(new GitService(root).worktreeFingerprint()).rejects.toMatchObject({
+      code: "PATH_IDENTITY_REJECTED"
+    });
   });
 
   test("parses diff file status, hunks, and rename metadata", async () => {

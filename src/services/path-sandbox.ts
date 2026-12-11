@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { posix } from "node:path";
+import { TextDecoder } from "node:util";
 import { isAdoptionControlArtifact } from "../policies/adoption-artifacts.js";
 import { isDelegationControlArtifact } from "../policies/delegation-control-artifacts.js";
 import { RepoReaderError } from "../runtime/errors.js";
@@ -154,7 +155,7 @@ export class PathSandbox {
             && cachedPath.canonicalPath === cachedPath.boundary.canonicalPath;
           const boundaryPath = exactBoundary
             ? normalized
-            : normalizeRepoPath(relative(rootReal, cachedPath.boundary.canonicalPath));
+            : toCanonicalRepoPath(rootReal, cachedPath.boundary.canonicalPath);
           return {
             kind: "boundary",
             boundary: { kind: cachedPath.boundary.kind, path: boundaryPath },
@@ -198,7 +199,7 @@ export class PathSandbox {
         throw new RepoReaderError("SYMLINK_ESCAPE_REJECTED", `Path escapes approved repository: ${lexicalPrefix}`);
       }
 
-      const canonicalRepoPath = normalizeRepoPath(relative(rootReal, canonicalPath) || ".");
+      const canonicalRepoPath = toCanonicalRepoPath(rootReal, canonicalPath);
       if (isDelegationControlArtifact(canonicalRepoPath) || isAdoptionControlArtifact(canonicalRepoPath)) {
         throw internalArtifactBlocked();
       }
@@ -216,7 +217,7 @@ export class PathSandbox {
           const exactBoundary = index === parts.length - 1 && canonicalPrefix === canonicalPath;
           const boundaryPath = exactBoundary
             ? normalized
-            : normalizeRepoPath(relative(rootReal, canonicalPrefix));
+            : toCanonicalRepoPath(rootReal, canonicalPrefix);
           this.lexicalPathInspections.set(lexicalPrefix, {
             kind: "boundary",
             stat,
@@ -353,4 +354,32 @@ export function validateRepoPath(repoPath: string): string {
     throw new RepoReaderError("PATH_TRAVERSAL_REJECTED", `Path traversal is not allowed: ${repoPath}`);
   }
   return normalized === "." ? "." : normalized.replace(/^\.\//, "");
+}
+
+/** Decodes a discovered path without replacing invalid UTF-8 bytes. */
+export function decodeDiscoveredPathBytes(pathBytes: Buffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(pathBytes);
+  } catch {
+    throw new RepoReaderError("PATH_IDENTITY_REJECTED", "A discovered path contains bytes that are not valid UTF-8.");
+  }
+}
+
+/** Rejects discovered paths that change under the public repository path rules. */
+export function validateDiscoveredRepoPath(repoPath: string): string {
+  let normalized: string;
+  try {
+    normalized = validateRepoPath(repoPath);
+  } catch {
+    throw new RepoReaderError("PATH_IDENTITY_REJECTED", "A discovered path cannot be represented as a safe repository path.");
+  }
+  if (normalized !== repoPath) {
+    throw new RepoReaderError("PATH_IDENTITY_REJECTED", "A discovered path changes under the public repository path rules.");
+  }
+  return repoPath;
+}
+
+function toCanonicalRepoPath(rootReal: string, absolutePath: string): string {
+  const fromRoot = relative(rootReal, absolutePath);
+  return fromRoot === "" ? "." : fromRoot.split(sep).join("/");
 }

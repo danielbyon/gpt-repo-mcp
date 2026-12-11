@@ -2,7 +2,12 @@ import { readdir } from "node:fs/promises";
 import { DEFAULT_LIMITS } from "../policies/limits.js";
 import { RepoReaderError } from "../runtime/errors.js";
 import { IgnoreEngine } from "./ignore-engine.js";
-import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
+import {
+  decodeDiscoveredPathBytes,
+  PathSandbox,
+  validateDiscoveredRepoPath,
+  validateRepoPath
+} from "./path-sandbox.js";
 
 export type TreeOptions = {
   path?: string;
@@ -101,9 +106,22 @@ export class RepoTreeService {
             return;
           }
         }
-        const children = await readdir(resolved.absolutePath, { withFileTypes: true });
-        for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
-          const childRepoPath = repoPath === "." ? child.name : `${repoPath}/${child.name}`;
+        const children = await readdir(resolved.absolutePath, { withFileTypes: true, encoding: "buffer" });
+        const decodedChildren: Array<{ path: string }> = [];
+        for (const child of children) {
+          try {
+            const childName = decodeDiscoveredPathBytes(child.name);
+            const childRepoPath = validateDiscoveredRepoPath(
+              repoPath === "." ? childName : repoPath + "/" + childName
+            );
+            decodedChildren.push({ path: childRepoPath });
+          } catch (error) {
+            if (!(error instanceof RepoReaderError)) throw error;
+            excludedSummary[error.code] = (excludedSummary[error.code] ?? 0) + 1;
+          }
+        }
+
+        for (const { path: childRepoPath } of decodedChildren.sort((a, b) => a.path.localeCompare(b.path))) {
           if (isExcludedPrefix(childRepoPath, excludePrefixes)) {
             excludedSummary.consumer_excludes = (excludedSummary.consumer_excludes ?? 0) + 1;
             continue;

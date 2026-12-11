@@ -34,6 +34,7 @@ All tool errors return:
 | `UNKNOWN_REPO` | The requested `repo_id` is not registered as an approved repository root. |
 | `ABSOLUTE_PATH_REJECTED` | A repo-relative path field received an absolute path. |
 | `PATH_TRAVERSAL_REJECTED` | A path attempted to traverse outside the approved repository root. |
+| `PATH_IDENTITY_REJECTED` | A path discovered from Git or the filesystem cannot be represented safely under the repository path rules. |
 | `SYMLINK_ESCAPE_REJECTED` | A symlink resolved outside the approved repository root. |
 | `NESTED_REPOSITORY_BOUNDARY_REJECTED` | The requested path or operation crosses a nested Git repository boundary that is not the root registered for the supplied `repo_id`. Use that repository's own `repo_id` when accessing paths within that repository. |
 | `UNSUPPORTED_FILE_TYPE` | The resolved path is not a supported regular file. |

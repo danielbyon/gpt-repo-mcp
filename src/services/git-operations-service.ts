@@ -1,4 +1,4 @@
-import { copyFile, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -12,7 +12,12 @@ import type {
 import { RepoReaderError } from "../runtime/errors.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
 import { CleanupService } from "./cleanup-service.js";
-import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
+import {
+  decodeDiscoveredPathBytes,
+  PathSandbox,
+  validateDiscoveredRepoPath,
+  validateRepoPath
+} from "./path-sandbox.js";
 import { OperationsPolicy } from "./operations-policy.js";
 import { SecretScanner } from "./secret-scanner.js";
 import { DelegationGateService } from "./delegation-gate-service.js";
@@ -407,33 +412,32 @@ export class GitOperationsService {
   }
 
   private async stagedPaths(): Promise<string[]> {
-    return (await this.git(["diff", "--name-only", "--cached"]))
-      .split("\n")
-      .filter(Boolean)
-      .sort();
+    const output = await this.gitPathBytes(["diff", "--name-only", "--cached", "-z"]);
+    return splitNulSeparatedPaths(output).map(decodeGitPath).sort();
   }
 
   /** Lists staged status entries without rename detection, keeping both paths visible to preflight. */
   private async stagedMutationEntries(): Promise<StagedMutationEntry[]> {
-    const fields = (await this.git(["diff", "--name-status", "--cached", "--no-renames", "-z"]))
-      .split("\0")
-      .filter(Boolean);
+    const fields = splitNulSeparatedPaths(
+      await this.gitPathBytes(["diff", "--name-status", "--cached", "--no-renames", "-z"])
+    );
     const entries: StagedMutationEntry[] = [];
     for (let index = 0; index < fields.length;) {
-      const status = fields[index++];
+      const statusField = fields[index++];
+      const status = statusField?.toString("ascii");
       if (!status) break;
-      const path = fields[index++];
-      if (path === undefined) {
+      const pathField = fields[index++];
+      if (pathField === undefined) {
         throw new RepoReaderError("GIT_ERROR", "Could not parse staged paths for mutation preflight.");
       }
-      entries.push({ status, path });
+      entries.push({ status, path: decodeGitPath(pathField) });
     }
     return entries.sort((left, right) => left.path.localeCompare(right.path) || left.status.localeCompare(right.status));
   }
 
   private async authorizeStagedMutationPaths(expectedPaths: string[]): Promise<StagedMutationEntry[]> {
     const entries = await this.stagedMutationEntries();
-    const mutationPaths = await this.validateExplicitPaths(entries.map(({ path }) => path), {
+    const mutationPaths = await this.validateDiscoveredPaths(entries.map(({ path }) => path), {
       scanEnvTemplateContent: false
     });
     await this.assertPathsAllowed([...expectedPaths, ...mutationPaths], this.sandbox.createOperation());
@@ -504,6 +508,14 @@ export class GitOperationsService {
     return normalized;
   }
 
+  private async validateDiscoveredPaths(
+    paths: string[],
+    options: { scanEnvTemplateContent?: boolean } = {}
+  ): Promise<string[]> {
+    const identityPreserved = paths.map(validateDiscoveredRepoPath);
+    return this.validateExplicitPaths(identityPreserved, options);
+  }
+
   /** Authorizes every path Git can restore into the index for an unstage pathspec. */
   private async validateUnstagePaths(paths: string[], sandbox: PathSandbox): Promise<string[]> {
     const normalized = await this.validateExplicitPaths(paths, { scanEnvTemplateContent: false });
@@ -511,9 +523,10 @@ export class GitOperationsService {
     if (normalized.length === 0) return normalized;
 
     const indexPaths = await this.indexEntryPaths(normalized);
-    const headPaths = (await this.git([
+    const headOutput = await this.gitPathBytes([
       "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...normalized
-    ])).split("\0").filter(Boolean);
+    ]);
+    const headPaths = splitNulSeparatedPaths(headOutput).map(decodeGitPath);
     await this.assertPathsAllowed([...new Set([...indexPaths, ...headPaths])], sandbox);
     for (const path of normalized) {
       await this.assertSafeEnvTemplateContent(path);
@@ -532,12 +545,15 @@ export class GitOperationsService {
     const sandbox = this.sandbox.createOperation();
     await this.assertPathsAllowed(normalized, sandbox);
     const tracked = await this.indexEntryPaths(normalized);
-    const untracked = await this.git([
+    const untracked = await this.gitPathBytes([
       "ls-files", "--others", "--exclude-standard", "-z", "--", ...normalized
     ]);
     const footprint = new Set([...normalized, ...tracked]);
-    for (const path of untracked.split("\0")) {
-      if (path) footprint.add(path.replace(/\/+$/, ""));
+    for (const pathField of splitNulSeparatedPaths(untracked)) {
+      const pathBytes = pathField[pathField.length - 1] === 0x2f
+        ? pathField.subarray(0, pathField.length - 1)
+        : pathField;
+      footprint.add(decodeGitPath(pathBytes));
     }
 
     await this.assertPathsAllowed([...footprint], sandbox);
@@ -572,6 +588,68 @@ export class GitOperationsService {
     return discarded;
   }
 
+  /** Authorizes index paths and scans replacement directories for nested repositories. */
+  private async assertRestoreFootprint(paths: string[], sandbox: PathSandbox): Promise<void> {
+    await this.assertRestorePathsAllowed(paths, sandbox);
+    for (const path of paths) {
+      let stat: Awaited<ReturnType<typeof lstat>>;
+      try {
+        stat = await lstat(join(this.root, path));
+      } catch (error) {
+        if (isNotFoundError(error) || isNotDirectoryError(error)) {
+          continue;
+        }
+        throw error;
+      }
+      if (stat.isDirectory()) {
+        await this.assertDirectoryRemovalFootprint(path, sandbox);
+      }
+    }
+  }
+
+  /** Walks indexed path prefixes and stops after an ordinary file obstruction Git can replace. */
+  private async assertRestorePathsAllowed(paths: string[], sandbox: PathSandbox): Promise<void> {
+    for (const path of paths) {
+      const parts = path.split("/");
+      for (let index = 0; index < parts.length; index += 1) {
+        const prefix = parts.slice(0, index + 1).join("/");
+        let resolved: Awaited<ReturnType<PathSandbox["resolve"]>>;
+        try {
+          resolved = await sandbox.resolve(prefix);
+        } catch (error) {
+          if (isNotFoundError(error)) break;
+          throw error;
+        }
+
+        if (index < parts.length - 1) {
+          const stat = resolved.stat.isSymbolicLink()
+            ? await lstat(resolved.absolutePath)
+            : resolved.stat;
+          if (stat.isDirectory()) continue;
+          if (stat.isFile()) break;
+          throw new RepoReaderError("UNSUPPORTED_FILE_TYPE", `Restore path has a non-file, non-directory ancestor: ${prefix}`);
+        }
+      }
+    }
+  }
+
+  private async assertDirectoryRemovalFootprint(repoPath: string, sandbox: PathSandbox): Promise<void> {
+    const absolutePath = join(this.root, repoPath);
+    const entries = await readdir(absolutePath, { withFileTypes: true, encoding: "buffer" });
+    for (const entry of entries) {
+      const name = decodeDiscoveredPathBytes(entry.name);
+      const childPath = validateDiscoveredRepoPath(repoPath + "/" + name);
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+      await sandbox.assertPathAllowed(childPath);
+      const childStat = await lstat(join(absolutePath, name));
+      if (childStat.isDirectory()) {
+        await this.assertDirectoryRemovalFootprint(childPath, sandbox);
+      }
+    }
+  }
+
   /** Rejects paths at or below a nested repository root before mutation. */
   private async assertPathsAllowed(paths: string[], sandbox: PathSandbox): Promise<void> {
     for (const path of paths) {
@@ -582,8 +660,9 @@ export class GitOperationsService {
   private async reviewStateFingerprint(): Promise<string> {
     const gitService = new GitService(this.root);
     const paths = await gitService.reviewStatePaths();
-    await this.assertPathsAllowed(paths, this.sandbox.createOperation());
-    return gitService.reviewStateFingerprint(paths);
+    const discoveredPaths = paths.map(validateDiscoveredRepoPath);
+    await this.assertPathsAllowed(discoveredPaths, this.sandbox.createOperation());
+    return gitService.reviewStateFingerprint(discoveredPaths);
   }
 
   /** Creates the index snapshot used to authorize and run a restore operation. */
@@ -606,7 +685,8 @@ export class GitOperationsService {
       if (unstagePaths.length > 0) {
         await this.git(["restore", "--staged", "--", ...unstagePaths], { GIT_INDEX_FILE: temporaryIndex });
       }
-      await this.assertPathsAllowed(await this.indexEntryPaths(paths, temporaryIndex), sandbox);
+      const restoreEntries = await this.indexEntryPaths(paths, temporaryIndex);
+      await this.assertRestoreFootprint(restoreEntries, sandbox);
       ready = true;
       return { directory: temporaryDirectory, indexFile: temporaryIndex };
     } finally {
@@ -617,16 +697,16 @@ export class GitOperationsService {
   }
 
   private async indexEntryPaths(paths: string[], indexFile?: string): Promise<string[]> {
-    const output = await this.git(
+    const output = await this.gitPathBytes(
       ["ls-files", "--stage", "-z", "--", ...paths],
       indexFile ? { GIT_INDEX_FILE: indexFile } : {}
     );
-    return output.split("\0").filter(Boolean).map((entry) => {
-      const separator = entry.indexOf("\t");
+    return splitNulSeparatedPaths(output).map((entry) => {
+      const separator = entry.indexOf(0x09);
       if (separator < 0) {
         throw new RepoReaderError("GIT_ERROR", "Could not parse Git index entries for restore preflight.");
       }
-      return entry.slice(separator + 1);
+      return decodeGitPath(entry.subarray(separator + 1));
     });
   }
 
@@ -715,4 +795,45 @@ export class GitOperationsService {
     });
     return result.stdout;
   }
+
+  private async gitPathBytes(args: string[], environment: Record<string, string> = {}): Promise<Buffer> {
+    const result = await runGitBounded({
+      root: this.root,
+      args,
+      max_stdout_bytes: 16 * 1024 * 1024,
+      max_stderr_bytes: 256 * 1024,
+      capture_stdout_bytes: true,
+      env: { ...gitOperationEnv(), ...environment }
+    });
+    if (!result.stdout_bytes) {
+      throw new RepoReaderError("GIT_ERROR", "Git path output was not captured as bytes.");
+    }
+    return result.stdout_bytes;
+  }
+}
+
+function splitNulSeparatedPaths(output: Buffer): Buffer[] {
+  const fields: Buffer[] = [];
+  let start = 0;
+  while (start < output.length) {
+    const end = output.indexOf(0, start);
+    if (end < 0) {
+      throw new RepoReaderError("GIT_ERROR", "Git path output is missing its NUL terminator.");
+    }
+    if (end > start) {
+      fields.push(output.subarray(start, end));
+    }
+    start = end + 1;
+  }
+  return fields;
+}
+
+function decodeGitPath(pathBytes: Buffer): string {
+  return validateDiscoveredRepoPath(decodeDiscoveredPathBytes(pathBytes));
+}
+
+function isNotDirectoryError(error: unknown): boolean {
+  return error instanceof Error
+    && "code" in error
+    && (error as NodeJS.ErrnoException).code === "ENOTDIR";
 }
