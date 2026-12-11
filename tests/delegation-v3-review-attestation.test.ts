@@ -325,7 +325,7 @@ async function productRun(root: string, runId: string) {
     baseline: {
       head_sha: status.head_sha,
       worktree_fingerprint: await git.worktreeFingerprint(),
-      initial_changed_paths: baselinePaths(status.files)
+      initial_changed_paths: await baselinePaths(git, status.files)
     }
   });
   await writeFile(join(root, "src", "app.ts"), "export const attested = true;\n");
@@ -342,7 +342,7 @@ async function technicalRun(root: string, runId: string, technicalStatus: "passe
     baseline: {
       head_sha: status.head_sha,
       worktree_fingerprint: await git.worktreeFingerprint(),
-      initial_changed_paths: baselinePaths(status.files)
+      initial_changed_paths: await baselinePaths(git, status.files)
     }
   });
   await writeFile(join(root, "src", "app.ts"), `export const technicalAttestation = ${technicalStatus === "passed"};\n`);
@@ -352,11 +352,19 @@ async function technicalRun(root: string, runId: string, technicalStatus: "passe
   });
 }
 
-function baselinePaths(files: Array<{ path: string; original_path?: string }>): string[] {
-  return [...new Set(files.flatMap((file) => [
+async function baselinePaths(
+  git: GitService,
+  files: Array<{ path: string; original_path?: string; index: string; worktree: string }>
+): Promise<string[]> {
+  const paths = [...new Set(files.flatMap((file) => [
     ...(file.original_path ? [file.original_path] : []),
     file.path
   ]))].sort();
+  const untracked = files
+    .filter((file) => file.index === "?" && file.worktree === "?")
+    .flatMap((file) => [file.original_path, file.path])
+    .filter((path): path is string => typeof path === "string");
+  return (await git.fingerprintStatusPaths(paths, untracked)).paths;
 }
 
 function productPacIds(manifest: Awaited<ReturnType<typeof writeQueuedV3Run>>): string[] {

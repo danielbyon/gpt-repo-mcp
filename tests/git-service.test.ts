@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { describe, expect, test, vi } from "vitest";
 import { RepoReaderError } from "../src/runtime/errors.js";
 import { GitService } from "../src/services/git-service.js";
+import { PathSandbox } from "../src/services/path-sandbox.js";
 import * as gitExec from "../src/services/git-exec.js";
 
 const execFileAsync = promisify(execFile);
@@ -67,12 +68,38 @@ describe("GitService", () => {
 
     await expect(service.reviewStatePaths()).resolves.toContain("nested-repo");
     await expect(service.reviewStatePaths()).resolves.not.toContain("nested-repo/");
-    await expect(service.worktreeFingerprint()).resolves.toMatch(/^[a-f0-9]{64}$/);
+    await expect(service.worktreeFingerprint()).resolves.toBe("clean");
+  });
+
+  test("does not fingerprint untracked files beneath a nested repository marker", async () => {
+    const root = await createGitFixture();
+    const nestedRoot = join(root, "docs", "nested");
+    const nestedFile = join(nestedRoot, "owned.md");
+    await mkdir(join(nestedRoot, ".git"), { recursive: true });
+    await writeFile(nestedFile, "nested-only content\n");
+    await writeFile(join(root, "aaa-eligible.md"), "ordinary parent change\n");
+
+    const service = new GitService(root);
+    const status = await service.status();
+    expect(status.files).toContainEqual(expect.objectContaining({ path: "docs/nested/owned.md", index: "?", worktree: "?" }));
+    const pathState = vi.spyOn(GitService.prototype as unknown as {
+      pathState(path: string): Promise<unknown>;
+    }, "pathState");
+    try {
+      await expect(service.worktreeFingerprint()).resolves.toMatch(/^[a-f0-9]{64}$/);
+      expect(pathState.mock.calls.map(([path]) => path)).toContain("aaa-eligible.md");
+      expect(pathState.mock.calls.map(([path]) => path)).not.toContain("docs/nested/owned.md");
+    } finally {
+      pathState.mockRestore();
+    }
   });
 
   test("uses one bounded NUL-delimited status query for a worktree fingerprint", async () => {
     const root = await createGitFixture();
+    await writeFile(join(root, "q11-one.txt"), "first changed file\n");
+    await writeFile(join(root, "q11-two.txt"), "second changed file\n");
     const runGit = vi.spyOn(gitExec, "runGitBounded");
+    const pathChecks = vi.spyOn(PathSandbox.prototype, "assertPathAllowed");
 
     try {
       await new GitService(root).worktreeFingerprint();
@@ -83,8 +110,43 @@ describe("GitService", () => {
         max_stdout_bytes: 16 * 1024 * 1024,
         capture_stdout_bytes: true
       }));
+      expect(pathChecks).toHaveBeenCalledTimes(2);
+      expect(pathChecks.mock.calls.map(([path]) => path)).toEqual(["q11-one.txt", "q11-two.txt"]);
     } finally {
       runGit.mockRestore();
+      pathChecks.mockRestore();
+    }
+  });
+
+  test("rejects fingerprinting a tracked file beneath a nested repository before hashing it", async () => {
+    const root = await createGitFixture();
+    const nestedRoot = join(root, "docs", "nested");
+    const nestedFile = join(nestedRoot, "owned.md");
+    await writeFile(join(root, "aaa-eligible.md"), "ordinary parent path\n");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "parent baseline\n");
+    await git(root, ["add", "-f", "--", "docs/nested/owned.md"]);
+    await git(root, ["commit", "-m", "track nested fingerprint target"]);
+    await git(nestedRoot, ["init"]);
+    await writeFile(nestedFile, "nested changed content\n");
+
+    const service = new GitService(root);
+    const pathState = vi.spyOn(GitService.prototype as unknown as {
+      pathState(path: string): Promise<unknown>;
+    }, "pathState");
+    try {
+      await expect(service.worktreeFingerprint()).rejects.toMatchObject({
+        code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+      });
+      await expect(service.pathStates(["aaa-eligible.md", "docs/nested/owned.md"])).rejects.toMatchObject({
+        code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+      });
+      expect(pathState).not.toHaveBeenCalled();
+      await expect(service.pathStates(["src/app.ts"])).resolves.toEqual([
+        expect.objectContaining({ path: "src/app.ts", kind: "file" })
+      ]);
+    } finally {
+      pathState.mockRestore();
     }
   });
 
@@ -144,6 +206,76 @@ describe("GitService", () => {
         hunks: [expect.stringContaining("@@")]
       })
     ]));
+  });
+
+  test.skipIf(process.platform === "win32")("preserves quoted and delimiter-containing Git paths in diff results", async () => {
+    const root = await createGitFixture();
+    const paths = ["src/line\nbreak.ts", "src/directory b/name.ts"];
+    await mkdir(join(root, "src", "directory b"), { recursive: true });
+    for (const path of paths) await writeFile(join(root, path), "export const line = 1;\n");
+    await git(root, ["add", "-f", "--", ...paths]);
+    await git(root, ["commit", "-m", "track unusual filenames"]);
+    for (const path of paths) await writeFile(join(root, path), "export const line = 2;\n");
+
+    const result = await new GitService(root).diff({ paths }, DEFAULT_DIFF_BUDGET);
+
+    expect(result.files.map((file) => file.path)).toEqual(paths.slice().sort());
+    expect(result.files.every((file) => file.status === "modified" && file.hunks.some((hunk) => hunk.includes("@@")))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("disambiguates overlapping unquoted diff headers from Git path pairs", async () => {
+    const root = await createGitFixture();
+    const paths = ["foo b/bar", "foo", "bar b/foo b/bar"];
+    await mkdir(join(root, "foo b"), { recursive: true });
+    await mkdir(join(root, "bar b", "foo b"), { recursive: true });
+    await git(root, ["config", "core.quotePath", "false"]);
+    for (const path of paths) await writeFile(join(root, path), "before\n");
+    await git(root, ["add", "-f", "--", ...paths]);
+    await git(root, ["commit", "-m", "track overlapping path names"]);
+    for (const path of paths) await writeFile(join(root, path), "after\n");
+
+    const result = await new GitService(root).diff({}, DEFAULT_DIFF_BUDGET);
+
+    expect(result.files.map((file) => file.path)).toHaveLength(paths.length);
+    expect(result.files.map((file) => file.path)).toEqual(expect.arrayContaining(paths));
+    expect(result.files.every((file) => file.status === "modified")).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("preserves raw supplementary Unicode in a Git-quoted diff path", async () => {
+    const root = await createGitFixture();
+    const path = "src/line\n😀.ts";
+    await git(root, ["config", "core.quotePath", "false"]);
+    await writeFile(join(root, path), "before\n");
+    await git(root, ["add", "-f", "--", path]);
+    await git(root, ["commit", "-m", "track supplementary filename"]);
+    await writeFile(join(root, path), "after\n");
+
+    const result = await new GitService(root).diff({ paths: [path] }, DEFAULT_DIFF_BUDGET);
+
+    expect(result.files).toEqual([
+      expect.objectContaining({ path, status: "modified", hunks: [expect.stringContaining("@@")] })
+    ]);
+  });
+
+  test("keeps bounded diff output when truncation ends inside rename metadata", async () => {
+    const root = await createGitFixture();
+    await git(root, ["mv", "src/app.ts", "src/main.ts"]);
+    const complete = await execFileAsync("git", ["diff", "--cached", "--find-renames", "--unified=3", "--", "src/app.ts", "src/main.ts"], {
+      cwd: root,
+      encoding: "utf8"
+    });
+    const renameLine = complete.stdout.indexOf("rename from ");
+    expect(renameLine).toBeGreaterThanOrEqual(0);
+    const maxBytes = Buffer.byteLength(complete.stdout.slice(0, renameLine + "rename from ".length + 3), "utf8");
+
+    const result = await new GitService(root).diff({ staged: true, paths: ["src/main.ts"], max_bytes: maxBytes }, DEFAULT_DIFF_BUDGET);
+
+    expect(result).toMatchObject({ truncated: true, truncation_reason: "max_bytes" });
+    expect(result.files).toContainEqual(expect.objectContaining({
+      path: "src/main.ts",
+      original_path: "src/app.ts",
+      status: "renamed"
+    }));
   });
 
   test("validates path filters through repo-relative policy", async () => {

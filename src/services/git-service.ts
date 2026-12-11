@@ -74,7 +74,7 @@ export class GitService {
     for (const path of requestedPaths ?? []) await this.assertDiffPathAllowed(path, sandbox);
     await this.assertDiffPathsetAllowed(options, requestedPaths, sandbox);
     const pathInventory = requestedPaths?.length === 0
-      ? { candidatePaths: [], authorizedPaths: [] }
+      ? { candidatePaths: [], authorizedPaths: [], pathPairs: [] }
       : await this.diffPathNames(options, requestedPaths);
     for (const path of pathInventory.authorizedPaths) await this.assertDiffPathAllowed(path, sandbox);
     const candidatePaths = requestedPaths ?? pathInventory.candidatePaths;
@@ -90,9 +90,20 @@ export class GitService {
       };
     }
     const args = this.diffArgs(options, false);
+    const diffAuthorizedPaths = new Set(pathInventory.authorizedPaths);
+    let expectedPathPairs = pathInventory.pathPairs;
+    let commandPaths: string[] | undefined;
     if (requestedPaths || fileLimitTruncated) {
       const expandedPaths = await this.expandRenamePaths(selectedPaths);
-      for (const path of expandedPaths) await this.assertDiffPathAllowed(path, sandbox);
+      commandPaths = expandedPaths;
+      for (const path of expandedPaths) {
+        await this.assertDiffPathAllowed(path, sandbox);
+        diffAuthorizedPaths.add(path);
+      }
+      if (fileLimitTruncated) {
+        const selected = new Set(selectedPaths);
+        expectedPathPairs = expectedPathPairs.filter((pair) => selected.has(pair.newPath));
+      }
       args.push("--", ...expandedPaths);
     } else {
       args.push("--", ".", ...delegationControlArtifactGitExcludes());
@@ -104,7 +115,13 @@ export class GitService {
       max_stdout_bytes: maxBytes,
       allow_stdout_truncation: true
     });
-    const files = parseDiff(result.stdout).filter(
+    let parsedFiles = parseDiff(result.stdout, expectedPathPairs, diffAuthorizedPaths, result.stdout_truncated);
+    if (!parsedFiles && commandPaths) {
+      const expandedInventory = await this.diffPathNames(options, commandPaths);
+      parsedFiles = parseDiff(result.stdout, expandedInventory.pathPairs, diffAuthorizedPaths, result.stdout_truncated);
+    }
+    if (!parsedFiles) throw pathIdentityRejected();
+    const files = parsedFiles.filter(
       (file) => !isDelegationControlArtifact(file.path) && !isDelegationControlArtifact(file.original_path ?? "")
     );
     const truncated = fileLimitTruncated || result.stdout_truncated;
@@ -127,22 +144,79 @@ export class GitService {
 
   async pathStates(paths: readonly string[]): Promise<GitPathState[]> {
     const normalized = [...new Set(paths.map(validateRepoPath))].sort((a, b) => a.localeCompare(b));
+    const allowed = await this.preflightFingerprintPaths(normalized, new Set());
+    return this.readPathStates(allowed);
+  }
+
+  /** Filters discovered status paths without reading their contents. */
+  async filterFingerprintPaths(paths: readonly string[], untrackedPaths: readonly string[] = []): Promise<string[]> {
+    const normalized = [...new Set(paths.map(validateDiscoveredRepoPath))].sort((a, b) => a.localeCompare(b));
+    const untracked = new Set(untrackedPaths.map(validateDiscoveredRepoPath));
+    return this.preflightFingerprintPaths(normalized, untracked);
+  }
+
+  /** Preflights Git status paths and omits only untracked paths inside nested repositories. */
+  async fingerprintStatusPaths(
+    paths: readonly string[],
+    untrackedPaths: readonly string[] = []
+  ): Promise<{ paths: string[]; states: GitPathState[] }> {
+    const normalized = [...new Set(paths.map(validateDiscoveredRepoPath))].sort((a, b) => a.localeCompare(b));
+    const untracked = new Set(untrackedPaths.map(validateDiscoveredRepoPath));
+    const allowed = await this.preflightFingerprintPaths(normalized, untracked);
+    return { paths: allowed, states: await this.readPathStates(allowed) };
+  }
+
+  private async preflightFingerprintPaths(
+    normalized: readonly string[],
+    untrackedPaths: ReadonlySet<string>
+  ): Promise<string[]> {
+    const sandbox = new PathSandbox(this.root);
+    const allowed: string[] = [];
+    for (const path of normalized) {
+      try {
+        await this.assertFingerprintPathAllowed(path, sandbox);
+        allowed.push(path);
+      } catch (error) {
+        if (untrackedPaths.has(path) && error instanceof RepoReaderError && error.code === "NESTED_REPOSITORY_BOUNDARY_REJECTED") {
+          continue;
+        }
+        throw error;
+      }
+    }
+    return allowed;
+  }
+
+  private async readPathStates(paths: readonly string[]): Promise<GitPathState[]> {
     const states: GitPathState[] = [];
-    for (const path of normalized) states.push(await this.pathState(path));
+    for (const path of paths) states.push(await this.pathState(path));
     return states;
   }
 
+  /** Resolves each ancestor and leaves a final symlink as a link-text-only entry. */
+  private async assertFingerprintPathAllowed(path: string, sandbox: PathSandbox): Promise<void> {
+    const parent = dirname(path);
+    if (parent !== ".") await sandbox.assertPathAllowed(parent);
+
+    let stat: Awaited<ReturnType<typeof lstat>>;
+    try {
+      stat = await lstat(join(this.root, path));
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
+      await sandbox.assertPathAllowed(path);
+      return;
+    }
+    // pathState reads link text only, so it can record the requested symlink entry safely.
+    if (stat.isSymbolicLink()) return;
+
+    await sandbox.assertPathAllowed(path);
+  }
+
   async contentFingerprint(paths: readonly string[]): Promise<string> {
-    const states = await this.pathStates(paths);
-    if (states.length === 0) return "clean";
-    const hash = createHash("sha256");
-    for (const state of states) hash.update(JSON.stringify(state)).update("\0");
-    return hash.digest("hex");
+    return fingerprintStates(await this.pathStates(paths));
   }
 
   async reviewStateFingerprint(paths?: readonly string[]): Promise<string> {
-    const selected = paths ? [...paths] : await this.reviewStatePaths();
-    return this.contentFingerprint(selected);
+    return paths ? this.contentFingerprint(paths) : this.fingerprintChangedPaths(true);
   }
 
   /** Returns the changed paths included in the delegation review fingerprint. */
@@ -152,7 +226,22 @@ export class GitService {
 
   /** Fingerprints supplied, already-authorized paths or enumerates the changed project paths. */
   async worktreeFingerprint(paths?: readonly string[]): Promise<string> {
-    return this.contentFingerprint(paths ?? await this.changedProjectPaths(true));
+    return paths ? this.contentFingerprint(paths) : this.fingerprintChangedPaths(true);
+  }
+
+  private async fingerprintChangedPaths(excludeChatgpt: boolean): Promise<string> {
+    const files = await this.gitStatusFiles();
+    const visible = (path: string): boolean => !excludeChatgpt || !path.startsWith(".chatgpt/");
+    const changed = files.flatMap((file) => [file.original_path, file.path]
+      .filter((path): path is string => Boolean(path))
+      .filter(visible));
+    const untracked = files
+      .filter((file) => file.index === "?" && file.worktree === "?")
+      .flatMap((file) => [file.original_path, file.path]
+        .filter((path): path is string => Boolean(path))
+        .filter(visible));
+    const result = await this.fingerprintStatusPaths(changed, untracked);
+    return fingerprintStates(result.states);
   }
 
   /** Classify untracked ignores in one query, including absent paths.
@@ -320,12 +409,13 @@ export class GitService {
   private async diffPathNames(
     options: { base?: string; compare?: string; staged?: boolean },
     paths?: readonly string[]
-  ): Promise<{ candidatePaths: string[]; authorizedPaths: string[] }> {
+  ): Promise<{ candidatePaths: string[]; authorizedPaths: string[]; pathPairs: DiffPathPair[] }> {
     const args = this.diffArgs(options, true);
     args.push("--", ...(paths ?? [".", ...delegationControlArtifactGitExcludes()]));
     const fields = splitNulFields(await this.gitBytes(args, STATUS_LIMIT));
     const candidatePaths: string[] = [];
     const authorizedPaths: string[] = [];
+    const pathPairs: DiffPathPair[] = [];
     for (let index = 0; index < fields.length;) {
       const status = fields[index]!.toString("ascii");
       index += 1;
@@ -341,10 +431,12 @@ export class GitService {
       if (isDelegationControlArtifact(sourcePath) || isDelegationControlArtifact(target)) continue;
       candidatePaths.push(target);
       authorizedPaths.push(sourcePath, target);
+      pathPairs.push({ oldPath: sourcePath, newPath: target });
     }
     return {
       candidatePaths: [...new Set(candidatePaths)].sort((a, b) => a.localeCompare(b)),
-      authorizedPaths: [...new Set(authorizedPaths)].sort((a, b) => a.localeCompare(b))
+      authorizedPaths: [...new Set(authorizedPaths)].sort((a, b) => a.localeCompare(b)),
+      pathPairs
     };
   }
 
@@ -388,9 +480,16 @@ async function hashFile(path: string): Promise<string> {
   });
 }
 
+function fingerprintStates(states: readonly GitPathState[]): string {
+  if (states.length === 0) return "clean";
+  const hash = createHash("sha256");
+  for (const state of states) hash.update(JSON.stringify(state)).update("\0");
+  return hash.digest("hex");
+}
 
 type StatusFile = { path: string; original_path?: string; index: string; worktree: string };
 type DiffFile = { path: string; original_path?: string; status?: string; hunks: string[] };
+type DiffPathPair = { oldPath: string; newPath: string };
 
 function splitNulFields(output: Buffer): Buffer[] {
   const fields: Buffer[] = [];
@@ -413,24 +512,63 @@ function decodeGitStatusPath(pathBytes: Buffer): string {
   return validateDiscoveredRepoPath(decodeDiscoveredPathBytes(pathWithoutDirectoryMarker));
 }
 
-function parseDiff(diff: string): DiffFile[] {
+function parseDiff(
+  diff: string,
+  expectedPathPairs: readonly DiffPathPair[],
+  authorizedPaths: ReadonlySet<string>,
+  allowTruncated: boolean
+): DiffFile[] | undefined {
   const files: DiffFile[] = [];
   let current: DiffFile | undefined;
   let currentHunk: string[] = [];
-  for (const line of diff.split("\n")) {
+  const lines = diff.split("\n");
+  const incompleteFinalLine = allowTruncated && !diff.endsWith("\n");
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex]!;
     if (line.startsWith("diff --git ")) {
       if (current) {
         if (currentHunk.length) current.hunks.push(currentHunk.join("\n"));
         files.push(current);
       }
-      const match = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
-      current = { path: match?.[2] ?? "unknown", hunks: [] };
+      const paths = parseDiffHeaderPaths(line, expectedPathPairs, authorizedPaths);
+      if (!paths) {
+        if (incompleteFinalLine && lineIndex === lines.length - 1) {
+          current = undefined;
+          break;
+        }
+        return undefined;
+      }
+      current = {
+        path: paths.newPath,
+        ...(paths.oldPath !== paths.newPath ? { original_path: paths.oldPath, status: "renamed" } : {}),
+        hunks: []
+      };
       currentHunk = [];
       continue;
     }
     if (!current) continue;
-    if (line.startsWith("rename from ")) { current.original_path = line.slice(12); current.status = "renamed"; continue; }
-    if (line.startsWith("rename to ")) { current.path = line.slice(10); current.status = "renamed"; continue; }
+    if (line.startsWith("rename from ")) {
+      try {
+        const path = decodeGitPathToken(line.slice(12));
+        if (!authorizedPaths.has(path) || path !== current.original_path) throw pathIdentityRejected();
+      } catch (error) {
+        if (incompleteFinalLine && lineIndex === lines.length - 1) break;
+        throw error;
+      }
+      current.status = "renamed";
+      continue;
+    }
+    if (line.startsWith("rename to ")) {
+      try {
+        const path = decodeGitPathToken(line.slice(10));
+        if (!authorizedPaths.has(path) || path !== current.path) throw pathIdentityRejected();
+      } catch (error) {
+        if (incompleteFinalLine && lineIndex === lines.length - 1) break;
+        throw error;
+      }
+      current.status = "renamed";
+      continue;
+    }
     if (line.startsWith("new file mode ")) { current.status = "added"; continue; }
     if (line.startsWith("deleted file mode ")) { current.status = "deleted"; continue; }
     if (line.startsWith("@@")) {
@@ -446,4 +584,90 @@ function parseDiff(diff: string): DiffFile[] {
     files.push(current);
   }
   return files;
+}
+
+/** Matches display headers to NUL-delimited paths already checked for access. */
+function parseDiffHeaderPaths(
+  line: string,
+  expectedPathPairs: readonly DiffPathPair[],
+  authorizedPaths: ReadonlySet<string>
+): { oldPath: string; newPath: string } | undefined {
+  const header = line.slice("diff --git ".length);
+  const matches = new Map<string, { oldPath: string; newPath: string }>();
+  const expected = new Set(expectedPathPairs.map((pair) => `${pair.oldPath}\0${pair.newPath}`));
+  let separator = header.indexOf(" ");
+  while (separator >= 0) {
+    const oldToken = header.slice(0, separator);
+    const newToken = header.slice(separator + 1);
+    if (newToken.startsWith("b/") || newToken.startsWith('"b/')) {
+      try {
+        const oldPath = decodePrefixedDiffPath(oldToken, "a/");
+        const newPath = decodePrefixedDiffPath(newToken, "b/");
+        const key = `${oldPath}\0${newPath}`;
+        if (authorizedPaths.has(oldPath) && authorizedPaths.has(newPath) && expected.has(key)) {
+          matches.set(key, { oldPath, newPath });
+        }
+      } catch {
+        // Other spaces in unquoted pathnames are candidate separators too.
+      }
+    }
+    separator = header.indexOf(" ", separator + 1);
+  }
+  if (matches.size !== 1) return undefined;
+  return matches.values().next().value!;
+}
+
+function decodePrefixedDiffPath(token: string, prefix: "a/" | "b/"): string {
+  const decoded = decodeGitPathToken(token);
+  if (!decoded.startsWith(prefix) || decoded.length === prefix.length) throw pathIdentityRejected();
+  return validateDiscoveredRepoPath(decoded.slice(prefix.length));
+}
+
+function decodeGitPathToken(token: string): string {
+  if (!token.startsWith('"')) return validateDiscoveredRepoPath(token);
+  if (token.length < 2 || token[token.length - 1] !== '"') throw pathIdentityRejected();
+
+  const bytes: number[] = [];
+  for (let index = 1; index < token.length - 1;) {
+    const codePoint = token.codePointAt(index);
+    if (codePoint === undefined) throw pathIdentityRejected();
+    const character = String.fromCodePoint(codePoint);
+    if (character !== "\\") {
+      bytes.push(...Buffer.from(character, "utf8"));
+      index += character.length;
+      continue;
+    }
+    index += 1;
+    const escaped = token[index];
+    if (escaped === undefined) throw pathIdentityRejected();
+    const simpleEscapes: Record<string, number> = {
+      '"': 0x22,
+      "\\": 0x5c,
+      a: 0x07,
+      b: 0x08,
+      t: 0x09,
+      n: 0x0a,
+      v: 0x0b,
+      f: 0x0c,
+      r: 0x0d
+    };
+    if (escaped in simpleEscapes) {
+      bytes.push(simpleEscapes[escaped]!);
+      index += 1;
+      continue;
+    }
+    if (!/[0-7]/.test(escaped)) throw pathIdentityRejected();
+    const octal = token.slice(index, index + 3);
+    if (!/^[0-7]{3}$/.test(octal)) throw pathIdentityRejected();
+    const byte = Number.parseInt(octal, 8);
+    if (byte > 0xff) throw pathIdentityRejected();
+    bytes.push(byte);
+    index += 2;
+    index += 1;
+  }
+  return decodeDiscoveredPathBytes(Buffer.from(bytes));
+}
+
+function pathIdentityRejected(): RepoReaderError {
+  return new RepoReaderError("PATH_IDENTITY_REJECTED", "A Git diff path cannot be represented safely.");
 }

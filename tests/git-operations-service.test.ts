@@ -1589,6 +1589,35 @@ describe("GitOperationsService", () => {
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
   });
 
+  test.skipIf(process.platform !== "linux").each([true, false])("restore rejects a replacement directory with an undecodable child name (dry_run=%s)", async (dryRun) => {
+    const fixture = await createGitFixture();
+    const restorePath = "restore-target";
+    await writeFile(join(fixture.root, restorePath), "parent indexed file\n");
+    await git(fixture.root, ["add", "--", restorePath]);
+    await git(fixture.root, ["commit", "-m", "track restore target"]);
+    const head = await headSha(fixture.root);
+    await rm(join(fixture.root, restorePath));
+    await mkdir(join(fixture.root, restorePath));
+    const invalidEntry = Buffer.concat([
+      Buffer.from(join(fixture.root, restorePath) + "/"),
+      Buffer.from([0xff])
+    ]);
+    await writeFile(invalidEntry, "unrepresentable filename\n");
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+    const siblingBefore = await readFile(join(fixture.root, "docs", "a.md"), "utf8");
+
+    await expect(createService(fixture.root).restorePaths({
+      paths: [restorePath],
+      expected_head_sha: head,
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(head);
+    await expect(readFile(invalidEntry, "utf8")).resolves.toBe("unrepresentable filename\n");
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe(siblingBefore);
+  });
+
   test.each([true, false])("restore preserves a BOM-prefixed nested repository boundary (dry_run=%s)", async (dryRun) => {
     const fixture = await createRestoreFootprintFixture({ nestedName: "\uFEFFnested", ordinaryAlias: true });
 

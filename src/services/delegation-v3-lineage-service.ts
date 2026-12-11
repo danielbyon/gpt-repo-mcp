@@ -446,11 +446,16 @@ export class DelegationV3LineageService {
       });
     }
     const preExisting = new Set(parent.baseline.initial_changed_paths);
-    const newlyObserved = [...new Set(status.files
+    const discoveredPaths = status.files
       .flatMap(({ original_path, path }) => [original_path, path])
       .filter((path): path is string => typeof path === "string")
-      .filter((path) => !path.startsWith(".chatgpt/"))
-      .filter((path) => !preExisting.has(path)))];
+      .filter((path) => !path.startsWith(".chatgpt/"));
+    const untrackedPaths = status.files
+      .filter((file) => file.index === "?" && file.worktree === "?")
+      .flatMap(({ original_path, path }) => [original_path, path])
+      .filter((path): path is string => typeof path === "string" && !path.startsWith(".chatgpt/"));
+    const authorizedPaths = await this.git.filterFingerprintPaths(discoveredPaths, untrackedPaths);
+    const newlyObserved = [...new Set(authorizedPaths.filter((path) => !preExisting.has(path)))];
     const unauthorized = newlyObserved.filter((path) =>
       !parent.authorization.effective_scope.some((pattern) => matchesGlob(path, pattern))
       || parent.authorization.effective_forbidden_paths.some((pattern) => matchesGlob(path, pattern))
