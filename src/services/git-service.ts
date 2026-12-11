@@ -443,7 +443,7 @@ export class GitService {
   private diffArgs(options: { base?: string; compare?: string; staged?: boolean; context_lines?: number }, namesOnly: boolean): string[] {
     const args = ["diff", "--find-renames"];
     if (namesOnly) args.push("--name-status", "-z");
-    else args.push(`--unified=${options.context_lines ?? 3}`);
+    else args.push("--src-prefix=a/", "--dst-prefix=b/", `--unified=${options.context_lines ?? 3}`);
     if (options.staged) args.push("--cached");
     if (options.base && options.compare) args.push(`${options.base}...${options.compare}`);
     else if (options.base) args.push(options.base);

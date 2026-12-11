@@ -170,6 +170,18 @@ describe("GitService", () => {
     }
   });
 
+  test("preserves diff paths when Git mnemonic prefixes are configured", async () => {
+    const root = await createGitFixture();
+    await git(root, ["config", "diff.mnemonicPrefix", "true"]);
+    await writeFile(join(root, "src", "app.ts"), "export const app = 2;\n");
+
+    const result = await new GitService(root).diff({ base: "HEAD" }, DEFAULT_DIFF_BUDGET);
+
+    expect(result.files).toEqual([
+      expect.objectContaining({ path: "src/app.ts", status: "modified", hunks: [expect.stringContaining("@@")] })
+    ]);
+  });
+
   test.skipIf(process.platform !== "linux")("rejects a Git-discovered path with invalid UTF-8 bytes", async () => {
     const root = await createGitFixture();
     const path = Buffer.concat([Buffer.from(join(root, "src") + "/"), Buffer.from([0xff])]);
