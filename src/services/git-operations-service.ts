@@ -128,6 +128,8 @@ export class GitOperationsService {
     this.policy.assertRestoreAllowed(input.paths);
     const headSha = await this.assertExpectedHead(input.expected_head_sha);
     const paths = await this.validateExplicitPaths(input.paths, { scanEnvTemplateContent: false });
+    const sandbox = this.sandbox.createOperation();
+    await this.assertPathsAllowed(paths, sandbox);
 
     if (!input.dry_run) {
       await this.git(["restore", "--", ...paths]);
@@ -299,6 +301,7 @@ export class GitOperationsService {
     }
 
     const headSha = await this.assertExpectedHead(input.expected_head_sha);
+    const sandbox = this.sandbox.createOperation();
     if (unstagePathsInput.length > 0) {
       this.policy.assertStageAllowed(unstagePathsInput);
     }
@@ -308,7 +311,8 @@ export class GitOperationsService {
 
     const unstagePaths = unstagePathsInput.length > 0 ? await this.validateExplicitPaths(unstagePathsInput) : [];
     const restorePaths = restorePathsInput.length > 0 ? await this.validateExplicitPaths(restorePathsInput, { scanEnvTemplateContent: false }) : [];
-    const discardPreview = discardPathsInput.length > 0 ? await this.validateDiscardPaths(discardPathsInput) : [];
+    await this.assertPathsAllowed(restorePaths, sandbox);
+    const discardPreview = discardPathsInput.length > 0 ? await this.validateDiscardPaths(discardPathsInput, sandbox) : [];
     const cleanupService = new CleanupService(this.root, this.policy);
     const cleanupPreview = cleanupPathsInput.length > 0
       ? await cleanupService.cleanup({ paths: cleanupPathsInput, dry_run: true })
@@ -387,12 +391,12 @@ export class GitOperationsService {
     return normalized;
   }
 
-  private async validateDiscardPaths(paths: string[]): Promise<Array<{ path: string; type: "file" | "directory" }>> {
+  private async validateDiscardPaths(paths: string[], sandbox: PathSandbox): Promise<Array<{ path: string; type: "file" | "directory" }>> {
     this.policy.assertRestoreAllowed(paths);
     const normalized = paths.map((path) => this.validateExplicitPath(path));
     const discarded: Array<{ path: string; type: "file" | "directory" }> = [];
     for (const path of normalized) {
-      await this.sandbox.assertPathAllowed(path);
+      await sandbox.assertPathAllowed(path);
       if (isGeneratedOrDependencyPath(path)) {
         throw new RepoReaderError("DISCARD_PATH_NOT_ALLOWED", `Discard path is generated, cached, or dependency-owned: ${path}`);
       }
@@ -410,6 +414,13 @@ export class GitOperationsService {
       discarded.push({ path, type: "file" });
     }
     return discarded;
+  }
+
+  /** Rejects paths at or below a nested repository root before mutation. */
+  private async assertPathsAllowed(paths: string[], sandbox: PathSandbox): Promise<void> {
+    for (const path of paths) {
+      await sandbox.assertPathAllowed(path);
+    }
   }
 
   private validateExplicitPath(path: string): string {

@@ -755,7 +755,7 @@ describe("GitOperationsService", () => {
     await expect(headSha(nestedRoot)).resolves.toBe(nestedHead);
   });
 
-  test("recover leaves nested-repository restore paths to Git's parent-root checks", async () => {
+  test("recover rejects nested restore paths absent from the parent index", async () => {
     const fixture = await createRecoverFixture({ changedPath: undefined });
     const service = createService(fixture.root);
     const nestedRoot = join(fixture.root, "nested");
@@ -773,11 +773,38 @@ describe("GitOperationsService", () => {
     await expect(service.recover({
       restore_paths: ["nested/owned.txt"],
       expected_head_sha: fixture.head
-    })).rejects.not.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
 
     await expect(readFile(nestedFile, "utf8")).resolves.toBe("nested worktree change\n");
     await expect(headSha(nestedRoot)).resolves.toBe(nestedHead);
     await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+  });
+
+  test("recover rejects parent-tracked restore paths inside a nested repository before mutation", async () => {
+    const fixture = await createParentTrackedNestedFixture();
+
+    await expect(createService(fixture.root).recover({
+      restore_paths: ["docs/a.md", "nested/owned.txt"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
+  test("restorePaths rejects parent-tracked paths inside a nested repository before mutation", async () => {
+    const fixture = await createParentTrackedNestedFixture();
+
+    await expect(createService(fixture.root).restorePaths({
+      paths: ["nested/owned.txt"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
   });
 
   test("actual recover handles staged, unstaged, and cleanup paths in one call", async () => {
@@ -953,6 +980,34 @@ async function createRecoverFixture(options: { changedPath?: "docs/a.md" | undef
     await writeFile(join(root, ".chatgpt", "tool-tests", "recover.txt"), "temporary\n");
   }
   return { root, head };
+}
+
+async function createParentTrackedNestedFixture(): Promise<{
+  root: string;
+  parentHead: string;
+  nestedRoot: string;
+  nestedFile: string;
+  nestedHead: string;
+}> {
+  const fixture = await createRecoverFixture({ changedPath: undefined });
+  const nestedRoot = join(fixture.root, "nested");
+  const nestedFile = join(nestedRoot, "owned.txt");
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(nestedFile, "parent baseline\n");
+  await git(fixture.root, ["add", "--", "nested/owned.txt"]);
+  await git(fixture.root, ["commit", "-m", "parent tracks nested path"]);
+  const parentHead = await headSha(fixture.root);
+
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  const nestedHead = await headSha(nestedRoot);
+  await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
+  await writeFile(nestedFile, "nested working change\n");
+
+  return { ...fixture, parentHead, nestedRoot, nestedFile, nestedHead };
 }
 
 async function stagedPaths(root: string): Promise<string[]> {

@@ -196,9 +196,11 @@ be committed.
 
 Recovery is deliberately narrow. It operates on explicit reviewed paths and
 does not hide broad `reset`, `stash`, `checkout`, or `git clean` behavior.
-Server-side discard deletes only after nested-repository boundary checks pass.
-Git restore runs against the approved repository root and follows Git's own
-path and index rules.
+The server checks all discard targets against nested repository boundaries
+before deleting any target. Dry runs run the same checks. The server also
+checks Git restore paths before calling Git, including paths tracked by both
+the parent and nested repositories. Git then applies its own path and index
+rules.
 
 ## External Agent Boundary
 
