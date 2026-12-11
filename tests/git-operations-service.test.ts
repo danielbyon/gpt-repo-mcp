@@ -328,6 +328,43 @@ describe("GitOperationsService", () => {
     await expect(stagedPaths(fixture.root)).resolves.toEqual([]);
   });
 
+  test("unstage rejects a directory pathspec whose parent index includes a nested repository path", async () => {
+    const fixture = await createParentTrackedNestedDirectoryFixture();
+    const path = "docs/nested/owned.txt";
+    await git(fixture.root, ["add", "--", path]);
+    const service = createService(fixture.root);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+
+    await expect(service.unstage({
+      paths: ["docs"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+  });
+
+  test("dry-run unstage rejects a parent-index path that belongs to a nested repository", async () => {
+    const fixture = await createParentTrackedNestedFixture();
+    const path = "nested/owned.txt";
+    await git(fixture.root, ["add", "--", path]);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+
+    await expect(createService(fixture.root).unstage({
+      paths: [path],
+      expected_head_sha: fixture.parentHead,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
   test("unstage rejects unsafe paths", async () => {
     const fixture = await createGitFixture();
     const service = createService(fixture.root);
@@ -542,6 +579,31 @@ describe("GitOperationsService", () => {
     await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
     await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
     await expect(readFile(join(fixture.nestedRoot, "owned.txt"), "utf8")).resolves.toBe("nested content changed\n");
+  });
+
+  test("commit rejects a staged .chatgpt path that belongs to a nested repository", async () => {
+    const fixture = await createParentTrackedNestedChatgptFixture();
+    const service = createService(fixture.root);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+    const fingerprintSpy = vi.spyOn(GitService.prototype, "contentFingerprint");
+
+    try {
+      await expect(service.commit({
+        message: "Commit nested control data",
+        expected_head_sha: fixture.parentHead,
+        expected_staged_paths: [fixture.nestedPath]
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      expect(fingerprintSpy).not.toHaveBeenCalled();
+    } finally {
+      fingerprintSpy.mockRestore();
+    }
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested content changed\n");
   });
 
   test("actual commit creates local commit and returns commit sha", async () => {
@@ -950,7 +1012,7 @@ describe("GitOperationsService", () => {
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
   });
 
-  test("recover preflights the post-unstage footprint before changing files or index", async () => {
+  test("recover rejects a nested unstage path before preparing other recovery operations", async () => {
     const fixture = await createParentTrackedNestedDirectoryFixture({ cleanupArtifact: true });
     await git(fixture.root, ["rm", "--cached", "--", "docs/nested/owned.txt"]);
     const discardPath = join(fixture.root, "docs", "discard.md");
@@ -970,7 +1032,7 @@ describe("GitOperationsService", () => {
     const scratchIndexPaths = commands
       .filter(({ environment }) => environment.GIT_INDEX_FILE)
       .map(({ environment }) => environment.GIT_INDEX_FILE!);
-    expect(scratchIndexPaths.length).toBeGreaterThan(0);
+    expect(scratchIndexPaths).toEqual([]);
     for (const path of new Set(scratchIndexPaths)) {
       await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     }
@@ -981,6 +1043,42 @@ describe("GitOperationsService", () => {
     await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
     await expect(readFile(join(fixture.root, ".chatgpt", "tool-tests", "recover.txt"), "utf8")).resolves.toBe("temporary\n");
     await expect(readFile(discardPath, "utf8")).resolves.toBe("eligible discard target\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
+  test("recover rejects a nested directory unstage path before changing the parent index", async () => {
+    const fixture = await createParentTrackedNestedDirectoryFixture();
+    const path = "docs/nested/owned.txt";
+    await git(fixture.root, ["add", "--", path]);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+
+    await expect(createService(fixture.root).recover({
+      unstage_paths: ["docs"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+  });
+
+  test("dry-run recover rejects a nested-only unstage request", async () => {
+    const fixture = await createParentTrackedNestedFixture();
+    const path = "nested/owned.txt";
+    await git(fixture.root, ["add", "--", path]);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+
+    await expect(createService(fixture.root).recover({
+      unstage_paths: [path],
+      expected_head_sha: fixture.parentHead,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
     await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
   });
@@ -1016,7 +1114,7 @@ describe("GitOperationsService", () => {
     await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A\n");
   });
 
-  test("bounds Git path probes for restore and stage preflights", async () => {
+  test("bounds Git path probes for restore, unstage, and stage preflights", async () => {
     const restoreFixture = await createGitFixture();
     const restoreService = createService(restoreFixture.root);
     const restoreCommands = recordGitCommands(restoreService);
@@ -1030,6 +1128,16 @@ describe("GitOperationsService", () => {
     expect(restoreScratchCommands[1]?.environment.GIT_INDEX_FILE)
       .toBe(restoreScratchCommands[0]?.environment.GIT_INDEX_FILE);
     await expect(access(restoreScratchCommands[0]!.environment.GIT_INDEX_FILE!)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const unstageFixture = await createGitFixture();
+    const unstageService = createService(unstageFixture.root);
+    const unstageCommands = recordGitCommands(unstageService);
+    await unstageService.unstage({ paths: ["docs"], expected_head_sha: unstageFixture.head, dry_run: true });
+    expect(unstageCommands.map(({ args }) => args)).toEqual([
+      ["rev-parse", "HEAD"],
+      ["ls-files", "--stage", "-z", "--", "docs"],
+      ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", "docs"]
+    ]);
 
     const stageFixture = await createGitFixture();
     const stageService = createService(stageFixture.root);
@@ -1070,18 +1178,18 @@ describe("GitOperationsService", () => {
     await expect(headSha(recoverFixture.linkedRoot)).resolves.toBe(recoverFixture.head);
   });
 
-  test("recover restores an ordinary directory after unstaging a nested staged addition", async () => {
+  test("recover rejects unstaging a nested staged addition before a directory restore", async () => {
     const fixture = await createStagedAdditionNestedDirectoryFixture();
 
-    const result = await createService(fixture.root).recover({
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    await expect(createService(fixture.root).recover({
       unstage_paths: ["docs/nested/added.txt"],
       restore_paths: ["docs"],
       expected_head_sha: fixture.parentHead
-    });
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
 
-    expect(result.restored_paths).toEqual(["docs"]);
-    await expect(stagedPaths(fixture.root)).resolves.toEqual([]);
-    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A\n");
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
     await expect(readFile(fixture.addedFile, "utf8")).resolves.toBe("staged addition\n");
     await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
@@ -1352,6 +1460,36 @@ async function createParentTrackedNestedFixture(): Promise<{
   await writeFile(nestedFile, "nested working change\n");
 
   return { ...fixture, parentHead, nestedRoot, nestedFile, nestedHead };
+}
+
+async function createParentTrackedNestedChatgptFixture(): Promise<{
+  root: string;
+  parentHead: string;
+  nestedRoot: string;
+  nestedFile: string;
+  nestedPath: string;
+  nestedHead: string;
+}> {
+  const fixture = await createRecoverFixture({ changedPath: undefined });
+  const nestedPath = ".chatgpt/tool-tests/nested-repo/owned.txt";
+  const nestedRoot = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo");
+  const nestedFile = join(nestedRoot, "owned.txt");
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(nestedFile, "parent baseline\n");
+  await git(fixture.root, ["add", "-f", "--", nestedPath]);
+  await git(fixture.root, ["commit", "-m", "parent tracks chatgpt nested path"]);
+  const parentHead = await headSha(fixture.root);
+
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  const nestedHead = await headSha(nestedRoot);
+
+  await writeFile(nestedFile, "nested content changed\n");
+  await git(fixture.root, ["add", "-f", "--", nestedPath]);
+  return { root: fixture.root, parentHead, nestedRoot, nestedFile, nestedPath, nestedHead };
 }
 
 async function createParentTrackedNestedDirectoryFixture(options: { cleanupArtifact?: boolean } = {}): Promise<{

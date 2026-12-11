@@ -115,7 +115,7 @@ export class GitOperationsService {
   async unstage(input: StageInput): Promise<GitUnstageResult> {
     this.policy.assertStageAllowed(input.paths);
     const headSha = await this.assertExpectedHead(input.expected_head_sha);
-    const paths = await this.validateExplicitPaths(input.paths);
+    const paths = await this.validateUnstagePaths(input.paths, this.sandbox.createOperation());
 
     if (!input.dry_run) {
       await this.git(["restore", "--staged", "--", ...paths]);
@@ -166,6 +166,7 @@ export class GitOperationsService {
       throw new RepoReaderError("GIT_NOTHING_STAGED", "No staged changes are available to commit.");
     }
     await this.validateExplicitPaths(actualPaths);
+    await this.assertPathsAllowed(actualPaths, this.sandbox.createOperation());
     if (!samePathSet(actualPaths, expectedPaths)) {
       throw new RepoReaderError("GIT_STAGED_PATHS_MISMATCH", "Actual staged paths do not match expected_staged_paths.", {
         diagnostics: { actual_paths: actualPaths, expected_paths: expectedPaths }
@@ -321,7 +322,9 @@ export class GitOperationsService {
       this.policy.assertRestoreAllowed(restorePathsInput);
     }
 
-    const unstagePaths = unstagePathsInput.length > 0 ? await this.validateExplicitPaths(unstagePathsInput) : [];
+    const unstagePaths = unstagePathsInput.length > 0
+      ? await this.validateUnstagePaths(unstagePathsInput, sandbox)
+      : [];
     const restorePaths = restorePathsInput.length > 0 ? await this.validateExplicitPaths(restorePathsInput, { scanEnvTemplateContent: false }) : [];
     const restoreIndex = await this.prepareRestoreIndex(restorePaths, unstagePaths, sandbox);
 
@@ -407,6 +410,19 @@ export class GitOperationsService {
         await this.assertSafeEnvTemplateContent(path);
       }
     }
+    return normalized;
+  }
+
+  private async validateUnstagePaths(paths: string[], sandbox: PathSandbox): Promise<string[]> {
+    const normalized = await this.validateExplicitPaths(paths);
+    await this.assertPathsAllowed(normalized, sandbox);
+    if (normalized.length === 0) return normalized;
+
+    const indexPaths = await this.indexEntryPaths(normalized);
+    const headPaths = (await this.git([
+      "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...normalized
+    ])).split("\0").filter(Boolean);
+    await this.assertPathsAllowed([...new Set([...indexPaths, ...headPaths])], sandbox);
     return normalized;
   }
 

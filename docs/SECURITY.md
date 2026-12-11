@@ -124,7 +124,10 @@ Cleanup checks every target before deleting any. It checks regular targets and
 their ancestors through `PathSandbox`. For a symlink, it checks the containing
 directory and confirms the referent stays inside the root, then deletes the
 requested link entry. A link may point into a nested repository; cleanup leaves
-that referent untouched.
+that referent untouched. Recursive cleanup also visits symlink children. It
+confirms each target stays inside the approved root, then removes the link
+without following it. A link to a nested-repository file is safe to unlink;
+the file itself remains.
 
 Secret scanning is defense in depth, not a replacement for a secret manager.
 Do not place real credentials in prompts, source files, examples, or handoff
@@ -166,7 +169,10 @@ require `ship`-level configuration and use explicit repo-relative paths.
 
 Before staging or committing, GPT Repo MCP verifies the expected HEAD, the
 reviewed path set, current staged state, and applicable validation or review
-evidence. The normal completion path stages only the reviewed files and creates
+evidence. Before calculating the delegation fingerprint, commit checks every
+path in the actual staged set with `PathSandbox`. That check covers
+`.chatgpt/` entries, even though the fingerprint excludes them from review
+state. The normal completion path stages only the reviewed files and creates
 one local commit.
 
 GPT Repo MCP does not push, pull, merge, rebase, reset, switch branches, stash,
@@ -202,11 +208,16 @@ be committed.
 Recovery is deliberately narrow. It operates on explicit reviewed paths and
 does not hide broad `reset`, `stash`, `checkout`, or `git clean` behavior.
 The server checks all discard targets against nested repository boundaries
-before deleting any target. Dry runs run the same checks. Before Git restores
-paths, the server checks every tracked entry selected by the restore pathspec.
-During recovery, it accounts for the requested unstage operation before
-checking the later restore. This prevents an ancestor directory pathspec from
-reaching a nested repository while preserving ordinary directory restores.
+before deleting any target. Dry runs run the same checks. Before unstage, the
+server checks each requested path and matching paths in the current index and
+`HEAD`. The index lookup catches staged additions; the `HEAD` lookup catches
+staged removals. Together they cover directory pathspecs. Recovery runs this
+preflight before mutation, including in dry runs. For a combined unstage and
+restore, it applies the unstage to a temporary index, checks every path selected
+by the restore pathspec in that projected index, and uses the same snapshot for
+the worktree restore. An unstage that crosses into a nested repository is
+rejected. Ordinary directory restores remain available when their selected
+paths stay within the parent repository.
 Git stage and stage-and-commit operations also check the tracked and untracked
 entries selected by each pathspec before invoking `git add`. Dry runs use the
 same preflight, so an ordinary directory pathspec cannot include a nested

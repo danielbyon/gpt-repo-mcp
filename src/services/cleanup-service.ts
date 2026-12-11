@@ -115,8 +115,12 @@ export class CleanupService {
     for (const entry of entries) {
       const childRepoPath = `${repoPath}/${entry.name}`;
       const childAbsolutePath = join(absolutePath, entry.name);
-      await sandbox.assertPathAllowed(childRepoPath);
       const stat = await lstat(childAbsolutePath);
+      if (stat.isSymbolicLink()) {
+        await sandbox.assertSymlinkTargetContained(childRepoPath);
+        continue;
+      }
+      await sandbox.assertPathAllowed(childRepoPath);
       if (stat.isBlockDevice() || stat.isCharacterDevice() || stat.isFIFO() || stat.isSocket()) {
         throw new RepoReaderError("UNSUPPORTED_FILE_TYPE", `Unsupported cleanup target: ${childRepoPath}`);
       }

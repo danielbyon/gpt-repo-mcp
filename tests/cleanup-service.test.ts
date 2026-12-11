@@ -83,6 +83,23 @@ describe("CleanupService", () => {
     await expect(readFile(target, "utf8")).resolves.toBe("owned by nested repository\n");
   });
 
+  test.skipIf(process.platform === "win32")("cleanup removes a directory containing a symlink into a nested repository", async () => {
+    const fixture = await createNestedCleanupFixture();
+    const service = createService(fixture.root);
+    const directory = join(fixture.root, ".chatgpt", "tool-tests", "bundle");
+    const link = join(directory, "nested-content-link.txt");
+    const target = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo", "owned.txt");
+    await mkdir(directory, { recursive: true });
+    await symlink(target, link);
+
+    await expect(service.cleanup({ paths: [".chatgpt/tool-tests/bundle"] })).resolves.toMatchObject({
+      deleted: [{ path: ".chatgpt/tool-tests/bundle", type: "directory" }]
+    });
+
+    await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(target, "utf8")).resolves.toBe("owned by nested repository\n");
+  });
+
   test("cleanup deletes allowed .chatgpt/tool-tests directory recursively", async () => {
     const fixture = await createCleanupFixture();
     const service = createService(fixture.root);
