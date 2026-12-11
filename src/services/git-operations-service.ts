@@ -523,6 +523,7 @@ export class GitOperationsService {
     return normalized;
   }
 
+  /** Checks every untracked entry so Git cannot hide a nested repository behind a directory summary. */
   private async validateStagePaths(paths: string[]): Promise<string[]> {
     const normalized = await this.validateExplicitPaths(paths, { scanEnvTemplateContent: false });
     if (normalized.length === 0) return normalized;
@@ -531,7 +532,7 @@ export class GitOperationsService {
     await this.assertPathsAllowed(normalized, sandbox);
     const tracked = await this.indexEntryPaths(normalized);
     const untracked = await this.git([
-      "ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", ...normalized
+      "ls-files", "--others", "--exclude-standard", "-z", "--", ...normalized
     ]);
     const footprint = new Set([...normalized, ...tracked]);
     for (const path of untracked.split("\0")) {

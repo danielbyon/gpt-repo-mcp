@@ -688,6 +688,57 @@ describe("GitOperationsService", () => {
     await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested content changed\n");
   });
 
+  test("stage and stageCommit reject a nested repository below an untracked directory before mutation", async () => {
+    const fixture = await createUntrackedIntermediateNestedRepoFixture();
+    const service = createService(fixture.root);
+    const commands = recordGitCommands(service);
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+    const nestedIndexBefore = await git(fixture.nestedRoot, ["ls-files", "--stage", "-z"]);
+    const parentHeadBefore = await headSha(fixture.root);
+    const nestedHeadBefore = await headSha(fixture.nestedRoot);
+    const nestedContentBefore = await readFile(fixture.nestedFile, "utf8");
+    const siblingContentBefore = await readFile(join(fixture.root, "docs", "a.md"), "utf8");
+
+    for (const dryRun of [false, true]) {
+      await expect(service.stage({
+        paths: ["docs"],
+        expected_head_sha: fixture.head,
+        dry_run: dryRun
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      await expect(service.stageCommit({
+        paths: ["docs"],
+        message: "Stage ordinary directory",
+        expected_head_sha: fixture.head,
+        dry_run: dryRun
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    }
+
+    expect(commands.some(({ args }) => args[0] === "add" || args[0] === "commit")).toBe(false);
+    await expect(headSha(fixture.root)).resolves.toBe(parentHeadBefore);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(nestedHeadBefore);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(git(fixture.nestedRoot, ["ls-files", "--stage", "-z"])).resolves.toBe(nestedIndexBefore);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe(nestedContentBefore);
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe(siblingContentBefore);
+  });
+
+  test("stage skips an ignored nested repository while staging eligible files", async () => {
+    const fixture = await createIgnoredNestedRepositoryFixture();
+    const service = createService(fixture.root);
+    const nestedIndexBefore = await git(fixture.nestedRoot, ["ls-files", "--stage", "-z"]);
+    const nestedHeadBefore = await headSha(fixture.nestedRoot);
+    const nestedContentBefore = await readFile(fixture.nestedFile, "utf8");
+    const parentHeadBefore = await headSha(fixture.root);
+
+    await service.stage({ paths: ["docs"], expected_head_sha: fixture.head });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(["docs/a.md", "docs/b.md", fixture.eligiblePath]);
+    await expect(headSha(fixture.root)).resolves.toBe(parentHeadBefore);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(nestedHeadBefore);
+    await expect(git(fixture.nestedRoot, ["ls-files", "--stage", "-z"])).resolves.toBe(nestedIndexBefore);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe(nestedContentBefore);
+  });
+
   test("commit rejects a nested source hidden by staged rename detection and preserves the sibling", async () => {
     const fixture = await createStagedNestedChatgptRenameFixture();
     const service = createService(fixture.root);
@@ -1518,7 +1569,7 @@ describe("GitOperationsService", () => {
     expect(stageCommands.map(({ args }) => args)).toEqual([
       ["rev-parse", "HEAD"],
       ["ls-files", "--stage", "-z", "--", "docs"],
-      ["ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", "docs"]
+      ["ls-files", "--others", "--exclude-standard", "-z", "--", "docs"]
     ]);
 
     const commitFixture = await createStagedNestedChatgptRenameFixture();
@@ -1603,7 +1654,7 @@ describe("GitOperationsService", () => {
       ["diff", "--name-only", "--cached"],
       ["diff", "--name-status", "--cached", "--no-renames", "-z"],
       ["ls-files", "--stage", "-z", "--", "docs/a.md"],
-      ["ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", "docs/a.md"]
+      ["ls-files", "--others", "--exclude-standard", "-z", "--", "docs/a.md"]
     ]);
 
     const recoverFixture = await createLinkedWorktreeFixture();
@@ -1855,6 +1906,52 @@ async function createNestedTrackedFileFixture(): Promise<{
   await writeFile(nestedFile, "nested content changed\n");
 
   return { root: fixture.root, nestedRoot, parentHead, nestedHead };
+}
+
+/** Places a nested repository below an untracked ordinary directory. */
+async function createUntrackedIntermediateNestedRepoFixture(): Promise<{
+  root: string;
+  head: string;
+  nestedRoot: string;
+  nestedFile: string;
+}> {
+  const fixture = await createGitFixture();
+  const nestedRoot = join(fixture.root, "docs", "untracked", "nested");
+  const nestedFile = join(nestedRoot, "owned.txt");
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(nestedFile, "nested repository content\n");
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  return { root: fixture.root, head: fixture.head, nestedRoot, nestedFile };
+}
+
+async function createIgnoredNestedRepositoryFixture(): Promise<{
+  root: string;
+  head: string;
+  nestedRoot: string;
+  nestedFile: string;
+  eligiblePath: string;
+}> {
+  const fixture = await createGitFixture();
+  await writeFile(join(fixture.root, ".gitignore"), "docs/ignored/\n");
+  await git(fixture.root, ["add", "--", ".gitignore"]);
+  await git(fixture.root, ["commit", "-m", "ignore nested fixture directory"]);
+  const head = await headSha(fixture.root);
+  const eligiblePath = "docs/eligible.md";
+  const nestedRoot = join(fixture.root, "docs", "ignored", "nested");
+  const nestedFile = join(nestedRoot, "owned.txt");
+  await writeFile(join(fixture.root, eligiblePath), "eligible content\n");
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(nestedFile, "nested repository content\n");
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  return { root: fixture.root, head, nestedRoot, nestedFile, eligiblePath };
 }
 
 async function createGitFixtureWithoutLocalIdentity(): Promise<{ root: string; head: string }> {
