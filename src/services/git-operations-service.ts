@@ -93,6 +93,7 @@ export class GitOperationsService {
     this.policy.assertStageAllowed(input.paths);
     const headSha = await this.assertExpectedHead(input.expected_head_sha);
     const paths = await this.validateStagePaths(input.paths);
+    await this.authorizeStagedMutationPaths(paths);
     const gate = await this.delegationGate.assertAllowed({
       repo_id: input.repo_id ?? "unknown",
       paths,

@@ -688,6 +688,27 @@ describe("GitOperationsService", () => {
     await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested content changed\n");
   });
 
+  test.each([false, true])("stage rejects an unrelated staged .chatgpt nested repository path (dry_run=%s)", async (dryRun) => {
+    const fixture = await createParentTrackedNestedChatgptFixture();
+    const service = createService(fixture.root);
+    await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+
+    await expect(service.stage({
+      paths: ["docs/a.md"],
+      expected_head_sha: fixture.parentHead,
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested content changed\n");
+  });
+
   test("stage and stageCommit reject a nested repository below an untracked directory before mutation", async () => {
     const fixture = await createUntrackedIntermediateNestedRepoFixture();
     const service = createService(fixture.root);
@@ -1569,7 +1590,8 @@ describe("GitOperationsService", () => {
     expect(stageCommands.map(({ args }) => args)).toEqual([
       ["rev-parse", "HEAD"],
       ["ls-files", "--stage", "-z", "--", "docs"],
-      ["ls-files", "--others", "--exclude-standard", "-z", "--", "docs"]
+      ["ls-files", "--others", "--exclude-standard", "-z", "--", "docs"],
+      ["diff", "--name-status", "--cached", "--no-renames", "-z"]
     ]);
 
     const commitFixture = await createStagedNestedChatgptRenameFixture();
