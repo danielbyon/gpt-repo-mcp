@@ -188,7 +188,7 @@ export class PathSandbox {
 
       let canonicalPath: string;
       try {
-        canonicalPath = await realpath(lexicalAbsolutePath);
+        canonicalPath = await realpathLosslessly(lexicalAbsolutePath);
       } catch (error) {
         if (stat.isSymbolicLink() && isErrorCode(error, "ENOENT")) {
           throw new RepoReaderError("SYMLINK_ESCAPE_REJECTED", `Cannot authorize an unresolved symlink: ${lexicalPrefix}`);
@@ -261,7 +261,7 @@ export class PathSandbox {
   }
 
   private async resolveRoot(): Promise<string> {
-    const pending = this.rootRealPromise ?? (this.rootRealPromise = realpath(this.root));
+    const pending = this.rootRealPromise ?? (this.rootRealPromise = realpathLosslessly(this.root));
     try {
       return await pending;
     } catch (error) {
@@ -363,6 +363,12 @@ export function decodeDiscoveredPathBytes(pathBytes: Buffer): string {
   } catch {
     throw new RepoReaderError("PATH_IDENTITY_REJECTED", "A discovered path contains bytes that are not valid UTF-8.");
   }
+}
+
+/** Rejects undecodable canonical paths before string-based containment checks. */
+async function realpathLosslessly(path: string): Promise<string> {
+  const pathBytes = await realpath(path, { encoding: "buffer" });
+  return decodeDiscoveredPathBytes(pathBytes);
 }
 
 /** Rejects discovered paths that change under the public repository path rules. */
