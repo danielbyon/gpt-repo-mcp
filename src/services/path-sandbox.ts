@@ -36,8 +36,42 @@ type PathInspection = {
   exact: boolean;
 };
 
+type RepositoryBoundaryKind = "nested_repo" | "submodule";
+
+type CanonicalPathInspection = {
+  stat: Awaited<ReturnType<typeof lstat>>;
+  markerKind: RepositoryBoundaryKind | undefined;
+};
+
+type CachedLexicalPath =
+  | {
+      kind: "path";
+      stat: Awaited<ReturnType<typeof lstat>>;
+      canonicalPath: string;
+      canonicalPathIsDirectory: boolean;
+    }
+  | {
+      kind: "boundary";
+      stat: Awaited<ReturnType<typeof lstat>>;
+      canonicalPath: string;
+      boundary: { kind: RepositoryBoundaryKind; canonicalPath: string };
+    };
+
+/**
+ * Create one sandbox for each tool operation. Its path facts are shared only
+ * for that operation and discarded with the sandbox.
+ */
 export class PathSandbox {
+  private rootRealPromise: Promise<string> | undefined;
+  private readonly canonicalPathInspections = new Map<string, Promise<CanonicalPathInspection>>();
+  private readonly lexicalPathInspections = new Map<string, CachedLexicalPath>();
+
   constructor(private readonly root: string) {}
+
+  /** Starts an independent operation with fresh filesystem inspection caches. */
+  createOperation(): PathSandbox {
+    return new PathSandbox(this.root);
+  }
 
   async resolve(repoPath: string): Promise<ResolvedSandboxPath> {
     const inspection = await this.inspectPath(repoPath);
@@ -91,7 +125,7 @@ export class PathSandbox {
     }
 
     const absolutePath = join(this.root, normalized);
-    const rootReal = await realpath(this.root);
+    const rootReal = await this.resolveRoot();
     const boundary = { kind: "normal" as const, path: normalized };
     if (normalized === ".") {
       const stat = await lstat(absolutePath);
@@ -99,13 +133,35 @@ export class PathSandbox {
     }
 
     const parts = normalized.split("/");
-    const checkedCanonicalPaths = new Map<string, Awaited<ReturnType<typeof lstat>>>();
     let resolved: ResolvedSandboxPath | undefined;
     let previousPathIsDirectory = true;
 
     for (let index = 0; index < parts.length; index += 1) {
       const lexicalPrefix = parts.slice(0, index + 1).join("/");
       const lexicalAbsolutePath = join(this.root, lexicalPrefix);
+      const cachedPath = this.lexicalPathInspections.get(lexicalPrefix);
+      if (cachedPath) {
+        if (cachedPath.kind === "boundary") {
+          const exactBoundary = index === parts.length - 1
+            && cachedPath.canonicalPath === cachedPath.boundary.canonicalPath;
+          const boundaryPath = exactBoundary
+            ? normalized
+            : normalizeRepoPath(relative(rootReal, cachedPath.boundary.canonicalPath));
+          return {
+            kind: "boundary",
+            boundary: { kind: cachedPath.boundary.kind, path: boundaryPath },
+            exact: exactBoundary
+          };
+        }
+        previousPathIsDirectory = cachedPath.canonicalPathIsDirectory;
+        resolved = {
+          repoPath: normalized,
+          absolutePath: cachedPath.canonicalPath,
+          stat: cachedPath.stat
+        };
+        continue;
+      }
+
       let stat: Awaited<ReturnType<typeof lstat>>;
       try {
         stat = await lstat(lexicalAbsolutePath);
@@ -144,31 +200,44 @@ export class PathSandbox {
       let canonicalPathIsDirectory = canonicalPath === rootReal;
       for (const canonicalPart of canonicalParts) {
         canonicalPrefix = join(canonicalPrefix, canonicalPart);
-        let canonicalStat = checkedCanonicalPaths.get(canonicalPrefix);
-        if (!canonicalStat) {
-          canonicalStat = await lstat(canonicalPrefix);
-          checkedCanonicalPaths.set(canonicalPrefix, canonicalStat);
-          if (canonicalStat.isDirectory()) {
-            const markerKind = await this.markerKind(canonicalPrefix);
-            if (markerKind) {
-              const exactBoundary = index === parts.length - 1 && canonicalPrefix === canonicalPath;
-              const boundaryPath = exactBoundary
-                ? normalized
-                : normalizeRepoPath(relative(rootReal, canonicalPrefix));
-              return {
-                kind: "boundary",
-                boundary: { kind: markerKind, path: boundaryPath },
-                exact: exactBoundary
-              };
-            }
-          }
+        const canonicalInspection = await this.inspectCanonicalPath(
+          canonicalPrefix,
+          canonicalPrefix === canonicalPath && lexicalAbsolutePath === canonicalPath ? stat : undefined
+        );
+        if (canonicalInspection.markerKind) {
+          const exactBoundary = index === parts.length - 1 && canonicalPrefix === canonicalPath;
+          const boundaryPath = exactBoundary
+            ? normalized
+            : normalizeRepoPath(relative(rootReal, canonicalPrefix));
+          this.lexicalPathInspections.set(lexicalPrefix, {
+            kind: "boundary",
+            stat,
+            canonicalPath,
+            boundary: { kind: canonicalInspection.markerKind, canonicalPath: canonicalPrefix }
+          });
+          return {
+            kind: "boundary",
+            boundary: { kind: canonicalInspection.markerKind, path: boundaryPath },
+            exact: exactBoundary
+          };
         }
         if (canonicalPrefix === canonicalPath) {
-          canonicalPathIsDirectory = canonicalStat.isDirectory();
+          canonicalPathIsDirectory = canonicalInspection.stat.isDirectory();
         }
       }
 
       previousPathIsDirectory = canonicalPathIsDirectory;
+      if (index === parts.length - 1 && (
+        stat.isBlockDevice() || stat.isCharacterDevice() || stat.isFIFO() || stat.isSocket()
+      )) {
+        throw new RepoReaderError("UNSUPPORTED_FILE_TYPE", `Unsupported file type: ${normalized}`);
+      }
+      this.lexicalPathInspections.set(lexicalPrefix, {
+        kind: "path",
+        stat,
+        canonicalPath,
+        canonicalPathIsDirectory
+      });
       resolved = { repoPath: normalized, absolutePath: canonicalPath, stat };
     }
 
@@ -182,7 +251,43 @@ export class PathSandbox {
     return { kind: "resolved", boundary, resolved };
   }
 
-  private async markerKind(path: string): Promise<"nested_repo" | "submodule" | undefined> {
+  private async resolveRoot(): Promise<string> {
+    const pending = this.rootRealPromise ?? (this.rootRealPromise = realpath(this.root));
+    try {
+      return await pending;
+    } catch (error) {
+      if (this.rootRealPromise === pending) {
+        this.rootRealPromise = undefined;
+      }
+      throw error;
+    }
+  }
+
+  private async inspectCanonicalPath(
+    path: string,
+    lexicalStat?: Awaited<ReturnType<typeof lstat>>
+  ): Promise<CanonicalPathInspection> {
+    let pending = this.canonicalPathInspections.get(path);
+    if (!pending) {
+      pending = (async () => {
+        const stat = lexicalStat ?? await lstat(path);
+        const markerKind = stat.isDirectory() ? await this.markerKind(path) : undefined;
+        return { stat, markerKind };
+      })();
+      this.canonicalPathInspections.set(path, pending);
+    }
+
+    try {
+      return await pending;
+    } catch (error) {
+      if (this.canonicalPathInspections.get(path) === pending) {
+        this.canonicalPathInspections.delete(path);
+      }
+      throw error;
+    }
+  }
+
+  private async markerKind(path: string): Promise<RepositoryBoundaryKind | undefined> {
     let marker: Awaited<ReturnType<typeof lstat>>;
     try {
       marker = await lstat(join(path, ".git"));

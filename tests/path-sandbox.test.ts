@@ -46,6 +46,22 @@ describe("PathSandbox", () => {
     expect(result).toEqual({ kind: "nested_repo", path: "vendor/lib" });
   });
 
+  test("keeps a cached exact boundary as a tree marker and denies its descendants", async () => {
+    const root = await createTempDir("repo-reader-");
+    const nestedRoot = join(root, "vendor", "lib");
+    await mkdir(join(nestedRoot, ".git"), { recursive: true });
+    await writeFile(join(nestedRoot, "private.txt"), "nested content");
+    const sandbox = new PathSandbox(root);
+
+    await expect(sandbox.resolveForTree("vendor/lib")).resolves.toEqual({
+      kind: "boundary",
+      boundary: { kind: "nested_repo", path: "vendor/lib" }
+    });
+    await expect(sandbox.resolve("vendor/lib/private.txt")).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+  });
+
   test("rejects existing files beneath a nested repository", async () => {
     const root = await createTempDir("repo-reader-");
     await mkdir(join(root, "vendor", "lib", ".git"), { recursive: true });
@@ -83,6 +99,26 @@ describe("PathSandbox", () => {
     await symlink(nested, join(root, "nested-alias"), "dir");
 
     await expect(new PathSandbox(root).resolve("nested-alias/private.txt")).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+  });
+
+  test("keeps a cached descendant alias blocked during tree resolution", async () => {
+    const root = await createTempDir("repo-reader-");
+    const nested = join(root, "vendor", "lib");
+    await mkdir(join(nested, ".git"), { recursive: true });
+    await mkdir(join(nested, "src"));
+    await writeFile(join(nested, "src", "private.ts"), "nested content");
+    await symlink(join(nested, "src"), join(root, "nested-source"), "dir");
+
+    const sandbox = new PathSandbox(root);
+    await expect(sandbox.resolve("nested-source/private.ts")).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+    await expect(sandbox.resolveForTree("nested-source")).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+    await expect(sandbox.resolveForTree("nested-source/private.ts")).rejects.toMatchObject({
       code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
     });
   });
