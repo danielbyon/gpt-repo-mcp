@@ -264,6 +264,39 @@ describe("PathSandbox", () => {
     await expect(new PathSandbox(root).resolve("missing.txt")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  test.skipIf(process.platform !== "linux")("rejects a registered root whose canonical name contains invalid UTF-8", async () => {
+    const root = await createTempDir("repo-reader-");
+    const invalidRoot = Buffer.concat([Buffer.from(join(root, "root-")), Buffer.from([0xff])]);
+    const replacementAlias = join(root, "root-\uFFFD");
+    await mkdir(invalidRoot);
+    await mkdir(replacementAlias);
+    await symlink(invalidRoot, join(root, "root-link"), "dir");
+
+    await expect(new PathSandbox(join(root, "root-link")).resolve("."))
+      .rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+  });
+
+  test.skipIf(process.platform !== "linux")("rejects a canonical target whose name decodes to another path", async () => {
+    const root = await createTempDir("repo-reader-");
+    const invalidNestedRoot = Buffer.concat([Buffer.from(join(root, "nested-")), Buffer.from([0xff])]);
+    const replacementAlias = join(root, "nested-\uFFFD");
+    await mkdir(Buffer.concat([invalidNestedRoot, Buffer.from("/.git")]), { recursive: true });
+    await writeFile(Buffer.concat([invalidNestedRoot, Buffer.from("/owned.txt")]), "nested repository file\n");
+    await mkdir(replacementAlias);
+    await writeFile(join(replacementAlias, "owned.txt"), "ordinary alias file\n");
+    await symlink(invalidNestedRoot, join(root, "nested-link"), "dir");
+
+    await expect(new PathSandbox(root).resolve("nested-link/owned.txt"))
+      .rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+  });
+
+  test.each(["valid-\uFFFD.txt", "\uFEFFvalid.txt"])("accepts the valid UTF-8 filename %s", async (filename) => {
+    const root = await createTempDir("repo-reader-");
+    await writeFile(join(root, filename), "ordinary content\n");
+
+    await expect(new PathSandbox(root).resolve(filename)).resolves.toMatchObject({ repoPath: filename });
+  });
+
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("propagates unexpected repository marker probe errors", async () => {
     const root = await createTempDir("repo-reader-");
     const locked = join(root, "locked");

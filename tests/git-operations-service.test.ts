@@ -1343,6 +1343,34 @@ describe("GitOperationsService", () => {
     await expect(headSha(nestedRoot)).resolves.toBe(nestedHead);
   });
 
+  test.skipIf(process.platform !== "linux").each([true, false])("recover rejects a lossy canonical alias before earlier or discard phases (dry_run=%s)", async (dryRun) => {
+    const fixture = await createRecoverFixture();
+    const nestedRoot = Buffer.concat([Buffer.from(join(fixture.root, "docs", "nested-")), Buffer.from([0xff])]);
+    const replacementAlias = join(fixture.root, "docs", "nested-\uFFFD");
+    const nestedFile = Buffer.concat([nestedRoot, Buffer.from("/owned.txt")]);
+    const sibling = join(fixture.root, "docs", "safe-discard.txt");
+    await mkdir(Buffer.concat([nestedRoot, Buffer.from("/.git")]), { recursive: true });
+    await writeFile(nestedFile, "nested repository file\n");
+    await mkdir(replacementAlias);
+    await writeFile(join(replacementAlias, "owned.txt"), "ordinary alias file\n");
+    await symlink(nestedRoot, join(fixture.root, "docs", "nested-link"), "dir");
+    await writeFile(sibling, "eligible sibling\n");
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+
+    await expect(createService(fixture.root).recover({
+      restore_paths: ["docs/a.md"],
+      discard_paths: ["docs/safe-discard.txt", "docs/nested-link/owned.txt"],
+      expected_head_sha: fixture.head,
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("nested repository file\n");
+    await expect(readFile(sibling, "utf8")).resolves.toBe("eligible sibling\n");
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+  });
+
   test("recover rejects nested restore paths absent from the parent index", async () => {
     const fixture = await createRecoverFixture({ changedPath: undefined });
     const service = createService(fixture.root);

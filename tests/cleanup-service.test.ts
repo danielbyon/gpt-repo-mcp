@@ -320,6 +320,31 @@ describe("CleanupService", () => {
     await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
   });
 
+  test.skipIf(process.platform !== "linux").each([true, false])("cleanup rejects a lossy canonical alias before deleting any target (dry_run=%s)", async (dryRun) => {
+    const fixture = await createCleanupFixture();
+    const nestedRoot = Buffer.concat([
+      Buffer.from(join(fixture.root, ".chatgpt", "tool-tests", "nested-")),
+      Buffer.from([0xff])
+    ]);
+    const replacementAlias = join(fixture.root, ".chatgpt", "tool-tests", "nested-\uFFFD");
+    const nestedFile = Buffer.concat([nestedRoot, Buffer.from("/owned.txt")]);
+    const sibling = join(fixture.root, ".chatgpt", "tool-tests", "safe.txt");
+    await mkdir(Buffer.concat([nestedRoot, Buffer.from("/.git")]), { recursive: true });
+    await writeFile(nestedFile, "nested repository file\n");
+    await mkdir(replacementAlias);
+    await writeFile(join(replacementAlias, "owned.txt"), "ordinary alias file\n");
+    await symlink(nestedRoot, join(fixture.root, ".chatgpt", "tool-tests", "nested-link"), "dir");
+    await writeFile(sibling, "eligible sibling\n");
+
+    await expect(createService(fixture.root).cleanup({
+      paths: [".chatgpt/tool-tests/safe.txt", ".chatgpt/tool-tests/nested-link/owned.txt"],
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("nested repository file\n");
+    await expect(readFile(sibling, "utf8")).resolves.toBe("eligible sibling\n");
+  });
+
   test("cleanup refreshes boundary checks for each operation", async () => {
     const fixture = await createCleanupFixture();
     const service = createService(fixture.root);
