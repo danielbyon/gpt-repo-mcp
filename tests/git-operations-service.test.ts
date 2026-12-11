@@ -692,8 +692,8 @@ describe("GitOperationsService", () => {
     const fixture = await createParentTrackedNestedChatgptFixture();
     const service = createService(fixture.root);
     await writeFile(join(fixture.root, "docs", "a.md"), "A changed\n");
-    const parentIndexBefore = await stagedPaths(fixture.root);
-    const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+    const nestedIndexBefore = await git(fixture.nestedRoot, ["ls-files", "--stage", "-z"]);
 
     await expect(service.stage({
       paths: ["docs/a.md"],
@@ -703,8 +703,8 @@ describe("GitOperationsService", () => {
 
     await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
-    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
-    await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(git(fixture.nestedRoot, ["ls-files", "--stage", "-z"])).resolves.toBe(nestedIndexBefore);
     await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
     await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested content changed\n");
   });
@@ -1427,7 +1427,8 @@ describe("GitOperationsService", () => {
     await git(fixture.root, ["rm", "--cached", "--", "docs/nested/owned.txt"]);
     const discardPath = join(fixture.root, "docs", "discard.md");
     await writeFile(discardPath, "eligible discard target\n");
-    const stagedBefore = await stagedPaths(fixture.root);
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+    const nestedIndexBefore = await git(fixture.nestedRoot, ["ls-files", "--stage", "-z"]);
     const service = createService(fixture.root);
     const commands = recordGitCommands(service);
 
@@ -1448,7 +1449,8 @@ describe("GitOperationsService", () => {
     }
     expect(commands.some(({ args, environment }) => args[0] === "restore" && args[1] === "--staged" && !environment.GIT_INDEX_FILE))
       .toBe(false);
-    await expect(stagedPaths(fixture.root)).resolves.toEqual(stagedBefore);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(git(fixture.nestedRoot, ["ls-files", "--stage", "-z"])).resolves.toBe(nestedIndexBefore);
     await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
     await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
     await expect(readFile(join(fixture.root, ".chatgpt", "tool-tests", "recover.txt"), "utf8")).resolves.toBe("temporary\n");
