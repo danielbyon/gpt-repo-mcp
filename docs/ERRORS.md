@@ -34,6 +34,7 @@ All tool errors return:
 | `ABSOLUTE_PATH_REJECTED` | A repo-relative path field received an absolute path. |
 | `PATH_TRAVERSAL_REJECTED` | A path attempted to traverse outside the approved repository root. |
 | `SYMLINK_ESCAPE_REJECTED` | A symlink resolved outside the approved repository root. |
+| `NESTED_REPOSITORY_BOUNDARY_REJECTED` | The requested path or operation crosses a nested Git repository boundary that is not the root registered for the supplied `repo_id`. Use that repository's own `repo_id` when accessing paths within that repository. |
 | `UNSUPPORTED_FILE_TYPE` | The resolved path is not a supported regular file. |
 | `BINARY_FILE_REJECTED` | A file read was blocked because the target appears to be binary. |
 | `SECRET_CANDIDATE_BLOCKED` | A file read was blocked because the path looks secret-sensitive, or a public environment template contains a secret-looking value. |
