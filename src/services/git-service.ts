@@ -113,8 +113,13 @@ export class GitService {
   }
 
   async reviewStateFingerprint(paths?: readonly string[]): Promise<string> {
-    const selected = paths ? [...paths] : await this.changedProjectPaths(true);
+    const selected = paths ? [...paths] : await this.reviewStatePaths();
     return this.contentFingerprint(selected);
+  }
+
+  /** Returns the changed paths included in the delegation review fingerprint. */
+  async reviewStatePaths(): Promise<string[]> {
+    return this.changedProjectPaths(true);
   }
 
   async worktreeFingerprint(): Promise<string> {

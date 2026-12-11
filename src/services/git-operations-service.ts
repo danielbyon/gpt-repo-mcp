@@ -96,7 +96,7 @@ export class GitOperationsService {
       paths,
       operation: "stage",
       head_sha: headSha,
-      review_state_fingerprint: await new GitService(this.root).reviewStateFingerprint()
+      review_state_fingerprint: await this.reviewStateFingerprint()
     });
 
     if (!input.dry_run) {
@@ -176,7 +176,7 @@ export class GitOperationsService {
       paths: actualPaths,
       operation: "commit",
       head_sha: headBefore,
-      review_state_fingerprint: await new GitService(this.root).reviewStateFingerprint()
+      review_state_fingerprint: await this.reviewStateFingerprint()
     });
 
     if (input.dry_run) {
@@ -233,7 +233,7 @@ export class GitOperationsService {
       paths,
       operation: "stage_commit",
       head_sha: headBefore,
-      review_state_fingerprint: await new GitService(this.root).reviewStateFingerprint()
+      review_state_fingerprint: await this.reviewStateFingerprint()
     });
 
     if (input.dry_run) {
@@ -276,7 +276,7 @@ export class GitOperationsService {
         paths: actualPaths,
         operation: "stage_commit",
         head_sha: headBefore,
-        review_state_fingerprint: await new GitService(this.root).reviewStateFingerprint()
+        review_state_fingerprint: await this.reviewStateFingerprint()
       });
     } catch (error) {
       if (preStagedPaths.length === 0) {
@@ -462,6 +462,13 @@ export class GitOperationsService {
     for (const path of paths) {
       await sandbox.assertPathAllowed(path);
     }
+  }
+
+  private async reviewStateFingerprint(): Promise<string> {
+    const gitService = new GitService(this.root);
+    const paths = await gitService.reviewStatePaths();
+    await this.assertPathsAllowed(paths, this.sandbox.createOperation());
+    return gitService.reviewStateFingerprint(paths);
   }
 
   /** Creates the index snapshot used to authorize and run a restore operation. */

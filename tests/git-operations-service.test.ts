@@ -87,6 +87,30 @@ describe("GitOperationsService", () => {
     await expect(readFile(join(fixture.nestedRoot, "owned.txt"), "utf8")).resolves.toBe("nested content changed\n");
   });
 
+  test("stage and stageCommit reject an ordinary sibling when another changed path belongs to a nested repository", async () => {
+    const fixture = await createNestedTrackedFileFixture();
+    const service = createService(fixture.root);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+
+    await expect(service.stage({
+      paths: ["docs/a.md"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    await expect(service.stageCommit({
+      paths: ["docs/a.md"],
+      message: "Stage an ordinary sibling",
+      expected_head_sha: fixture.parentHead,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
+    await expect(readFile(join(fixture.nestedRoot, "owned.txt"), "utf8")).resolves.toBe("nested content changed\n");
+  });
+
   test("stageCommit rejects nested repository content before staging or committing it", async () => {
     const fixture = await createNestedTrackedFileFixture();
     const service = createService(fixture.root);
@@ -485,6 +509,26 @@ describe("GitOperationsService", () => {
     });
     expect(result.head_after).toBeUndefined();
     await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+  });
+
+  test("commit rejects staged sibling paths when another changed path belongs to a nested repository", async () => {
+    const fixture = await createNestedTrackedFileFixture();
+    const service = createService(fixture.root);
+    await git(fixture.root, ["add", "--", "docs/a.md"]);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+
+    await expect(service.commit({
+      message: "Commit an ordinary sibling",
+      expected_head_sha: fixture.parentHead,
+      expected_staged_paths: ["docs/a.md"]
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
+    await expect(readFile(join(fixture.nestedRoot, "owned.txt"), "utf8")).resolves.toBe("nested content changed\n");
   });
 
   test("actual commit creates local commit and returns commit sha", async () => {

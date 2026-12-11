@@ -231,10 +231,10 @@ export class IntegrationReviewService {
     if (!samePathSet(currentPaths, artifact.reviewed_paths)) {
       throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", "Integration pathset no longer matches the worktree.");
     }
+    await new GitOperationsService(this.root, this.operationsPolicy).validateReviewBoundPaths(artifact.reviewed_paths);
     if (await this.git.contentFingerprint(artifact.reviewed_paths) !== artifact.pathset_fingerprint) {
       throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", "Integration path content changed after review.");
     }
-    await new GitOperationsService(this.root, this.operationsPolicy).validateReviewBoundPaths(artifact.reviewed_paths);
     const gate = await this.gate.evaluate({ repo_id: input.repo_id, paths: artifact.reviewed_paths, operation: "stage_commit", head_sha: status.head_sha });
     if (gate.status === "blocked") {
       throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", "Delegation state changed after integration review.", {

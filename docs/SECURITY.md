@@ -210,7 +210,10 @@ reaching a nested repository while preserving ordinary directory restores.
 Git stage and stage-and-commit operations also check the tracked and untracked
 entries selected by each pathspec before invoking `git add`. Dry runs use the
 same preflight, so an ordinary directory pathspec cannot include a nested
-repository. Git then applies its own path and index rules.
+repository. Before calculating the delegation review fingerprint for stage,
+stage-and-commit, or commit, the server checks every changed path against the
+same boundary. Review pathsets are checked before the server hashes their
+current file contents. Git then applies its own path and index rules.
 
 ## External Agent Boundary
 
