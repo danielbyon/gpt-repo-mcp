@@ -195,9 +195,16 @@ export class CodexResultService {
       integrity.head_matches_baseline = gitReview.head_sha === manifest.baseline.head_sha;
       if (!integrity.head_matches_baseline) warnings.push("CODEX_BASELINE_HEAD_MISMATCH");
     }
-    const currentPaths = status
+    const discoveredCurrentPaths = status
       ? status.files.flatMap((entry) => [entry.original_path, entry.path]).filter((path): path is string => Boolean(path))
       : gitReview.changed_paths.flatMap((entry) => [entry.original_path, entry.path]).filter((path): path is string => Boolean(path));
+    const untrackedCurrentPaths = status?.files
+      .filter((entry) => entry.index === "?" && entry.worktree === "?")
+      .flatMap((entry) => [entry.original_path, entry.path])
+      .filter((path): path is string => Boolean(path)) ?? [];
+    const currentPaths = git
+      ? await git.filterFingerprintPaths(discoveredCurrentPaths, untrackedCurrentPaths)
+      : discoveredCurrentPaths;
     const currentClaimedPaths = codexResult.changed_files.filter((path) => currentPaths.includes(path));
     const currentPathStates = git && modernBinding ? await git.pathStates(currentClaimedPaths) : undefined;
     const scopeEvidence = correlateCodexReviewPaths({

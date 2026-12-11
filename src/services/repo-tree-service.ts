@@ -2,7 +2,12 @@ import { readdir } from "node:fs/promises";
 import { DEFAULT_LIMITS } from "../policies/limits.js";
 import { RepoReaderError } from "../runtime/errors.js";
 import { IgnoreEngine } from "./ignore-engine.js";
-import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
+import {
+  decodeDiscoveredPathBytes,
+  PathSandbox,
+  validateDiscoveredRepoPath,
+  validateRepoPath
+} from "./path-sandbox.js";
 
 export type TreeOptions = {
   path?: string;
@@ -85,15 +90,15 @@ export class RepoTreeService {
         return;
       }
 
-      const resolved = await this.resolveForTree(repoPath, excludedSummary);
-      if (!resolved) {
+      const resolution = await this.resolveForTree(repoPath, excludedSummary);
+      if (!resolution) {
         return;
       }
-      const boundary = await this.sandbox.classifyBoundary(repoPath);
-      if (boundary.kind !== "normal" && repoPath !== ".") {
-        addEntry({ path: boundary.path, type: boundary.kind });
+      if (resolution.kind === "boundary") {
+        addEntry({ path: resolution.boundary.path, type: resolution.boundary.kind });
         return;
       }
+      const resolved = resolution.resolved;
       if (resolved.stat.isDirectory()) {
         if (repoPath !== ".") {
           addEntry({ path: repoPath, type: "directory" });
@@ -101,9 +106,22 @@ export class RepoTreeService {
             return;
           }
         }
-        const children = await readdir(resolved.absolutePath, { withFileTypes: true });
-        for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
-          const childRepoPath = repoPath === "." ? child.name : `${repoPath}/${child.name}`;
+        const children = await readdir(resolved.absolutePath, { withFileTypes: true, encoding: "buffer" });
+        const decodedChildren: Array<{ path: string }> = [];
+        for (const child of children) {
+          try {
+            const childName = decodeDiscoveredPathBytes(child.name);
+            const childRepoPath = validateDiscoveredRepoPath(
+              repoPath === "." ? childName : repoPath + "/" + childName
+            );
+            decodedChildren.push({ path: childRepoPath });
+          } catch (error) {
+            if (!(error instanceof RepoReaderError)) throw error;
+            excludedSummary[error.code] = (excludedSummary[error.code] ?? 0) + 1;
+          }
+        }
+
+        for (const { path: childRepoPath } of decodedChildren.sort((a, b) => a.path.localeCompare(b.path))) {
           if (isExcludedPrefix(childRepoPath, excludePrefixes)) {
             excludedSummary.consumer_excludes = (excludedSummary.consumer_excludes ?? 0) + 1;
             continue;
@@ -160,9 +178,9 @@ export class RepoTreeService {
   private async resolveForTree(
     repoPath: string,
     excludedSummary: Record<string, number>
-  ): Promise<Awaited<ReturnType<PathSandbox["resolve"]>> | undefined> {
+  ): Promise<Awaited<ReturnType<PathSandbox["resolveForTree"]>> | undefined> {
     try {
-      return await this.sandbox.resolve(repoPath);
+      return await this.sandbox.resolveForTree(repoPath);
     } catch (error) {
       if (error instanceof RepoReaderError) {
         excludedSummary[error.code] = (excludedSummary[error.code] ?? 0) + 1;

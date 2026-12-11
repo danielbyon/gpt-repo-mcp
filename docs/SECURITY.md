@@ -70,7 +70,10 @@ write, validation, Git, or cleanup policy for a repository or path.
 ChatGPT supplies a `repo_id`; the server resolves it to a locally approved
 root. Unknown repository ids are rejected.
 
-Every requested path must be relative to that root. The server rejects:
+Every requested path must be relative to that root. The server checks both the
+requested path and its canonical filesystem location. For a missing destination,
+it checks every existing ancestor before creating any missing path segments.
+The server rejects:
 
 - absolute paths and parent-directory traversal;
 - symlinks that escape the approved repository;
@@ -80,8 +83,13 @@ Every requested path must be relative to that root. The server rejects:
 - paths that look like real secrets, credentials, private keys, or environment
   files.
 
-Nested Git repositories and submodules are separate trust boundaries. Register
-them as their own repository id if ChatGPT should access them.
+Nested Git repositories and submodules are separate trust boundaries. The
+server recognizes `.git` directories, gitfiles, and symlinked or unusual
+`.git` markers without following a marker symlink to inspect its destination.
+A tree request can show an exact nested root as a marker, but requests through
+the parent repository cannot read or mutate that root or its descendants.
+Register each nested repository or submodule as a separate `repo_id` to access
+it.
 
 ## Read Protection
 
@@ -111,6 +119,15 @@ Writes are opt-in per repository. Before changing a file, the server checks:
 Multi-file changes are validated before the first write. If a later write
 fails, GPT Repo MCP attempts to restore files already changed by that operation
 and returns bounded recovery information.
+
+Cleanup checks every target before deleting any. It checks regular targets and
+their ancestors through `PathSandbox`. For a symlink, it checks the containing
+directory and confirms the referent stays inside the root, then deletes the
+requested link entry. A link may point into a nested repository; cleanup leaves
+that referent untouched. Recursive cleanup also visits symlink children. It
+confirms each target stays inside the approved root, then removes the link
+without following it. A link to a nested-repository file is safe to unlink;
+the file itself remains.
 
 Secret scanning is defense in depth, not a replacement for a secret manager.
 Do not place real credentials in prompts, source files, examples, or handoff
@@ -152,7 +169,10 @@ require `ship`-level configuration and use explicit repo-relative paths.
 
 Before staging or committing, GPT Repo MCP verifies the expected HEAD, the
 reviewed path set, current staged state, and applicable validation or review
-evidence. The normal completion path stages only the reviewed files and creates
+evidence. Before calculating the delegation fingerprint, commit checks every
+path in the actual staged set with `PathSandbox`. That check covers
+`.chatgpt/` entries, even though the fingerprint excludes them from review
+state. The normal completion path stages only the reviewed files and creates
 one local commit.
 
 GPT Repo MCP does not push, pull, merge, rebase, reset, switch branches, stash,
@@ -187,6 +207,24 @@ be committed.
 
 Recovery is deliberately narrow. It operates on explicit reviewed paths and
 does not hide broad `reset`, `stash`, `checkout`, or `git clean` behavior.
+The server checks all discard targets against nested repository boundaries
+before deleting any target. Dry runs run the same checks. Before unstage, the
+server checks each requested path and matching paths in the current index and
+`HEAD`. The index lookup catches staged additions; the `HEAD` lookup catches
+staged removals. Together they cover directory pathspecs. Recovery runs this
+preflight before mutation, including in dry runs. For a combined unstage and
+restore, it applies the unstage to a temporary index, checks every path selected
+by the restore pathspec in that projected index, and uses the same snapshot for
+the worktree restore. An unstage that crosses into a nested repository is
+rejected. Ordinary directory restores remain available when their selected
+paths stay within the parent repository.
+Git stage and stage-and-commit operations also check the tracked and untracked
+entries selected by each pathspec before invoking `git add`. Dry runs use the
+same preflight, so an ordinary directory pathspec cannot include a nested
+repository. Before calculating the delegation review fingerprint for stage,
+stage-and-commit, or commit, the server checks every changed path against the
+same boundary. Review pathsets are checked before the server hashes their
+current file contents. Git then applies its own path and index rules.
 
 ## External Agent Boundary
 

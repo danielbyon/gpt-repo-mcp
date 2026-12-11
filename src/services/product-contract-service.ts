@@ -52,8 +52,9 @@ export class ProductContractService {
   }
 
   async load(): Promise<ProductContractLoadResult> {
+    const sandbox = this.sandbox.createOperation();
     try {
-      const resolved = await this.sandbox.resolve(PRODUCT_CONTRACT_PATH);
+      const resolved = await sandbox.resolve(PRODUCT_CONTRACT_PATH);
       if (!resolved.stat.isFile() || resolved.stat.isSymbolicLink()) {
         return this.invalid(diagnostic("PRODUCT_CONTRACT_UNSUPPORTED"));
       }
@@ -106,7 +107,7 @@ export class ProductContractService {
 
       let canonicalDocuments: Array<{ path: string; size_bytes: number }>;
       try {
-        canonicalDocuments = await this.validateCanonicalDocuments(contract);
+        canonicalDocuments = await this.validateCanonicalDocuments(contract, sandbox);
       } catch (error) {
         if (error instanceof ProductContractLoadFailure) {
           return this.invalid(error.diagnostic);
@@ -180,7 +181,10 @@ export class ProductContractService {
     };
   }
 
-  private async validateCanonicalDocuments(contract: ProductContract): Promise<Array<{ path: string; size_bytes: number }>> {
+  private async validateCanonicalDocuments(
+    contract: ProductContract,
+    sandbox: PathSandbox
+  ): Promise<Array<{ path: string; size_bytes: number }>> {
     const documents: Array<{ path: string; size_bytes: number }> = [];
     for (const path of contract.canonical_docs) {
       if (
@@ -191,7 +195,7 @@ export class ProductContractService {
         throw canonicalDocumentFailure();
       }
       try {
-        const resolved = await this.sandbox.resolve(path);
+        const resolved = await sandbox.resolve(path);
         if (!resolved.stat.isFile() || resolved.stat.isSymbolicLink()) {
           throw canonicalDocumentFailure();
         }

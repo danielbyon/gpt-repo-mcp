@@ -3,17 +3,17 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { ProductContract } from "../src/contracts/product-contract.contract.js";
 import { GitStageCommitInputSchema } from "../src/contracts/git-operations.contract.js";
-import { IntegrationReviewWriteInputSchema } from "../src/contracts/integration-review.contract.js";
+import { IntegrationReviewArtifactSchema, IntegrationReviewWriteInputSchema } from "../src/contracts/integration-review.contract.js";
 import { CodexResultService } from "../src/services/codex-result-service.js";
 import { CodexReviewAttestationService } from "../src/services/codex-review-attestation-service.js";
 import { DelegationV3TaskService } from "../src/services/delegation-v3-task-service.js";
 import { GitOperationsService } from "../src/services/git-operations-service.js";
 import { GitReviewService } from "../src/services/git-review-service.js";
 import { GitService } from "../src/services/git-service.js";
-import { IntegrationReviewService } from "../src/services/integration-review-service.js";
+import { integrationArtifactSha256, IntegrationReviewService } from "../src/services/integration-review-service.js";
 import { OperationsPolicy } from "../src/services/operations-policy.js";
 import { PathSandbox } from "../src/services/path-sandbox.js";
 import { WritePolicy } from "../src/services/write-policy.js";
@@ -109,6 +109,65 @@ describe("IntegrationReviewService", () => {
       dry_run: true
     })).rejects.toMatchObject({ code: "DELEGATION_REVIEW_GATE_BLOCKED" });
   }, 30_000);
+
+  test("stageCommit rejects a newly nested review path before fingerprinting its contents", async () => {
+    const fixture = await baseFixture();
+    const reviewedPath = "src/nested/owned.txt";
+    const nestedRoot = join(fixture.root, "src", "nested");
+    const nestedFile = join(nestedRoot, "owned.txt");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "parent baseline\n");
+    await git(fixture.root, ["add", "--", reviewedPath]);
+    await git(fixture.root, ["commit", "-m", "track nested candidate path"]);
+    const head = (await git(fixture.root, ["rev-parse", "HEAD"])).trim();
+    await writeFile(nestedFile, "reviewed parent change\n");
+    const pathsetFingerprint = await new GitService(fixture.root).contentFingerprint([reviewedPath]);
+    const integrationId = "integration-boundary-test";
+    const unsigned = IntegrationReviewArtifactSchema.parse({
+      schema_version: 1,
+      integration_id: integrationId,
+      repo_id: "fixture",
+      head_sha: head,
+      run_bindings: [
+        { run_id: RUNS[0], review_sha256: "a".repeat(64), product_verdict: "not_applicable", paths: [reviewedPath] },
+        { run_id: RUNS[1], review_sha256: "b".repeat(64), product_verdict: "not_applicable", paths: [reviewedPath] }
+      ],
+      reviewed_paths: [reviewedPath],
+      pathset_fingerprint: pathsetFingerprint,
+      validation: { validation_id: VALIDATION_ID, profile: "all", artifact_sha256: "c".repeat(64) },
+      semantic_review: { status: "ready", blocking_finding_ids: [] },
+      commit_message: "Integrate reviewed nested path",
+      created_at: "2026-12-10T12:00:00.000Z",
+      artifact_sha256: "0".repeat(64)
+    });
+    const artifact = IntegrationReviewArtifactSchema.parse({
+      ...unsigned,
+      artifact_sha256: integrationArtifactSha256(unsigned)
+    });
+    const integrationDirectory = join(fixture.root, ".chatgpt", "integration-reviews");
+    await mkdir(integrationDirectory, { recursive: true });
+    await writeFile(join(integrationDirectory, `${integrationId}.json`), `${JSON.stringify(artifact)}\n`);
+
+    await git(nestedRoot, ["init"]);
+    await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+    await git(nestedRoot, ["config", "user.name", "Nested User"]);
+    await git(nestedRoot, ["add", "--", "owned.txt"]);
+    await git(nestedRoot, ["commit", "-m", "nested initial"]);
+
+    const fingerprintSpy = vi.spyOn(GitService.prototype, "contentFingerprint");
+    try {
+      await expect(operations(fixture.root).stageCommit({
+        repo_id: "fixture",
+        review_pathset_id: integrationId,
+        message: "Integrate reviewed nested path",
+        expected_head_sha: head,
+        dry_run: true
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      expect(fingerprintSpy).not.toHaveBeenCalled();
+    } finally {
+      fingerprintSpy.mockRestore();
+    }
+  });
 
   test("a failed product verdict cannot be hidden by integration review", async () => {
     const fixture = await baseFixture();

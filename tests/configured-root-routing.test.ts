@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -17,6 +17,7 @@ const notesPath = "docs/notes.md";
 const primaryMarker = "routing marker in primary";
 const linkedMarker = "routing marker in linked";
 const archiveMarker = "routing marker in archive";
+const nestedMarker = "marker available through nested identity";
 
 test("configured roots expose canonical paths and route reads and searches by repository ID", async () => {
   const { primary, linked, archive, call, callResult } = await createFixture();
@@ -42,6 +43,78 @@ test("configured roots expose canonical paths and route reads and searches by re
   expect(await call("repo_git_status", { repo_id: "archive" })).toMatchObject({
     isError: true,
     structuredContent: { ok: false, error: { code: "GIT_ERROR", message: expect.stringContaining("not a git repository") } }
+  });
+});
+
+test.skipIf(process.platform === "win32")("MCP reads deny symlink-marked nested paths through the parent ID and allow the nested ID", async () => {
+  const { nestedRoot, call, callResult } = await createNestedRootFixture({ symlinkNestedGitMarker: true });
+  expect(await git(nestedRoot, "rev-parse", "--show-toplevel")).toBe(nestedRoot);
+  const parentNestedPath = `nested-repo/${markerPath}`;
+
+  const deniedRead = await call("repo_fetch_file", { repo_id: "primary", path: parentNestedPath });
+  expect(deniedRead).toMatchObject({
+    isError: true,
+    structuredContent: { ok: false, error: { code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" } }
+  });
+
+  expect(await callResult("repo_read_many", {
+    repo_id: "primary",
+    paths: [markerPath, parentNestedPath]
+  })).toMatchObject({
+    files: [{ path: markerPath, text: primaryMarker + "\n" }],
+    skipped: [{ path: parentNestedPath, reason: "NESTED_REPOSITORY_BOUNDARY_REJECTED" }]
+  });
+
+  expect(await callResult("repo_fetch_file", { repo_id: "nested", path: markerPath })).toMatchObject({
+    path: markerPath,
+    text: nestedMarker + "\n"
+  });
+});
+
+test.skipIf(process.platform !== "win32")("MCP reads deny a nested repository reached through a Windows junction", async () => {
+  const { primary, nestedRoot, call, callResult } = await createNestedRootFixture();
+  await symlink(nestedRoot, join(primary, "nested-junction"), "junction");
+  const junctionPath = `nested-junction/${markerPath}`;
+
+  expect(await call("repo_fetch_file", { repo_id: "primary", path: junctionPath })).toMatchObject({
+    isError: true,
+    structuredContent: { ok: false, error: { code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" } }
+  });
+  expect(await callResult("repo_read_many", {
+    repo_id: "primary",
+    paths: [junctionPath]
+  })).toMatchObject({
+    files: [],
+    skipped: [{ path: junctionPath, reason: "NESTED_REPOSITORY_BOUNDARY_REJECTED" }]
+  });
+  expect(await callResult("repo_fetch_file", { repo_id: "nested", path: markerPath })).toMatchObject({
+    path: markerPath,
+    text: nestedMarker + "\n"
+  });
+});
+
+test("MCP reads deny Git metadata and gitfile paths through the parent ID", async () => {
+  const { call, callResult } = await createNestedRootFixture();
+  const deniedPaths = [
+    { path: ".git/HEAD", reason: "DEFAULT_EXCLUDE_BLOCKED" },
+    { path: "nested-repo/.git/HEAD", reason: "NESTED_REPOSITORY_BOUNDARY_REJECTED" },
+    { path: "submodule/.git", reason: "NESTED_REPOSITORY_BOUNDARY_REJECTED" },
+    { path: "submodule/docs/private.md", reason: "NESTED_REPOSITORY_BOUNDARY_REJECTED" }
+  ];
+
+  for (const entry of deniedPaths) {
+    expect(await call("repo_fetch_file", { repo_id: "primary", path: entry.path })).toMatchObject({
+      isError: true,
+      structuredContent: { ok: false, error: { code: entry.reason } }
+    });
+  }
+
+  expect(await callResult("repo_read_many", {
+    repo_id: "primary",
+    paths: deniedPaths.map((entry) => entry.path)
+  })).toMatchObject({
+    files: [],
+    skipped: deniedPaths.map(({ path, reason }) => ({ path, reason }))
   });
 });
 
@@ -193,6 +266,67 @@ async function createFixture(codeIntelligence?: CodeIntelligenceService) {
   }
 
   return { primary, linked, archive, call, callResult };
+}
+
+async function createNestedRootFixture(options: { symlinkNestedGitMarker?: boolean } = {}) {
+  const parent = await realpath(await createTempDir("nested-repository-routing-"));
+  const primary = join(parent, "primary");
+  const nestedRoot = join(primary, "nested-repo");
+  const submoduleRoot = join(primary, "submodule");
+  await mkdir(join(primary, "docs"), { recursive: true });
+  await mkdir(join(nestedRoot, "docs"), { recursive: true });
+  await mkdir(join(submoduleRoot, "docs"), { recursive: true });
+  await writeFile(join(primary, markerPath), primaryMarker + "\n");
+  await writeFile(join(nestedRoot, markerPath), nestedMarker + "\n");
+  await writeFile(join(submoduleRoot, ".git"), "gitdir: ../.git/modules/submodule\n");
+  await writeFile(join(submoduleRoot, "docs", "private.md"), "owned by the submodule\n");
+
+  for (const [root, branch, name, email, path] of [
+    [primary, "parent", "Parent Fixture", "parent@example.invalid", markerPath],
+    [nestedRoot, "nested", "Nested Fixture", "nested@example.invalid", markerPath]
+  ]) {
+    await git(root, "init", `--initial-branch=${branch}`, "--template=");
+    await git(root, "config", "user.name", name);
+    await git(root, "config", "user.email", email);
+    await git(root, "config", "commit.gpgsign", "false");
+    await git(root, "add", "--", path);
+    await git(root, "commit", "-m", "Seed routing marker");
+  }
+
+  if (options.symlinkNestedGitMarker) {
+    const metadataPath = join(parent, "nested-repository-metadata");
+    await rename(join(nestedRoot, ".git"), metadataPath);
+    await symlink(metadataPath, join(nestedRoot, ".git"), "dir");
+  }
+
+  const configPath = join(parent, "config.json");
+  await writeFile(configPath, JSON.stringify({
+    repos: [
+      { repo_id: "primary", display_name: "Primary", root: primary },
+      { repo_id: "nested", display_name: "Nested", root: nestedRoot }
+    ]
+  }));
+  const server = createMcpServer({ registry: await RootRegistry.fromFile(configPath) });
+  const client = new Client({ name: "nested-repository-routing-test", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  onTestFinished(async () => {
+    await client.close();
+    await server.close();
+  });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  function call(name: string, args: Record<string, unknown> = {}) {
+    return client.callTool({ name, arguments: args });
+  }
+
+  async function callResult(name: string, args?: Record<string, unknown>) {
+    const result = await call(name, args);
+    expect(result.isError, JSON.stringify(result.structuredContent)).toBeUndefined();
+    return result.structuredContent;
+  }
+
+  return { primary, nestedRoot, call, callResult };
 }
 
 async function primaryState(root: string) {

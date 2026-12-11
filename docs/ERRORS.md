@@ -3,8 +3,9 @@
 Use this reference when troubleshooting a tool call or integrating an MCP
 client with GPT Repo MCP.
 
-This inventory documents the stable error codes returned through the shared
-error envelope.
+This page is a selected guide to stable error codes returned through the shared
+error envelope; it is not exhaustive. The complete set is defined by
+[`RepoReaderErrorCode`](../src/runtime/errors.ts).
 
 All tool errors return:
 
@@ -26,14 +27,16 @@ All tool errors return:
 
 `error.diagnostics` is optional. Some write and git-operation errors include safe machine-readable diagnostics such as repo-relative applied or rolled-back paths, HEAD SHAs, or recovery hints. Diagnostics never include file contents, snippets, raw diffs, secret values, absolute paths, environment values, raw command output, or stack traces.
 
-## Inventory
+## Selected codes
 
 | Code | Meaning |
 | --- | --- |
 | `UNKNOWN_REPO` | The requested `repo_id` is not registered as an approved repository root. |
 | `ABSOLUTE_PATH_REJECTED` | A repo-relative path field received an absolute path. |
 | `PATH_TRAVERSAL_REJECTED` | A path attempted to traverse outside the approved repository root. |
+| `PATH_IDENTITY_REJECTED` | A path discovered from Git or the filesystem cannot be represented safely under the repository path rules. |
 | `SYMLINK_ESCAPE_REJECTED` | A symlink resolved outside the approved repository root. |
+| `NESTED_REPOSITORY_BOUNDARY_REJECTED` | The requested path or operation crosses a nested Git repository boundary that is not the root registered for the supplied `repo_id`. Use that repository's own `repo_id` when accessing paths within that repository. |
 | `UNSUPPORTED_FILE_TYPE` | The resolved path is not a supported regular file. |
 | `BINARY_FILE_REJECTED` | A file read was blocked because the target appears to be binary. |
 | `SECRET_CANDIDATE_BLOCKED` | A file read was blocked because the path looks secret-sensitive, or a public environment template contains a secret-looking value. |

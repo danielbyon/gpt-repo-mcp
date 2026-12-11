@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
@@ -60,6 +60,35 @@ describe("PatchsetService", () => {
     await expect(access(join(fixture.root, "docs", "new.md"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(join(fixture.root, "src", "app.ts"), "utf8")).resolves.toContain("rawFetch");
     await expect(readFile(join(fixture.root, result.manifest_path), "utf8")).resolves.toContain(result.patchset_id);
+  });
+
+  test.skipIf(process.platform === "win32")("apply rejects rename below a symlinked nested repository marker with missing parents", async () => {
+    const fixture = await createRepoFixture();
+    const nestedRoot = join(fixture.root, "docs", "nested");
+    await mkdir(nestedRoot, { recursive: true });
+    await symlink(fixture.outside, join(nestedRoot, ".git"), "dir");
+    const head = await initGitRepo(fixture.root);
+    const service = createService(fixture.root);
+    const prepared = await service.prepare({
+      repo_id: "fixture",
+      intent: "Reject nested repository destination",
+      base_head_sha: head,
+      files: [{
+        path: "docs/guide.md",
+        new_path: "docs/nested/missing/deeper/guide.md",
+        operation: "rename",
+        expected_old_sha256: sha256("# Guide\nSearchable docs\n")
+      }]
+    });
+
+    await expect(service.apply({
+      repo_id: "fixture",
+      patchset_id: prepared.patchset_id,
+      expected_head_sha: head
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(join(fixture.root, "docs", "guide.md"), "utf8")).resolves.toBe("# Guide\nSearchable docs\n");
+    await expect(access(join(fixture.root, "docs", "nested", "missing"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("prepare rejects duplicate paths", async () => {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { FileWriter } from "../src/services/file-writer.js";
@@ -30,6 +30,20 @@ describe("FileWriter", () => {
       warnings: []
     });
     await expect(readFile(join(fixture.root, ".chatgpt", "notes.md"), "utf8")).resolves.toBe("# Notes\n");
+  });
+
+  test("write refuses to create missing parents below a nested repository", async () => {
+    const fixture = await createRepoFixture();
+    const writer = createWriter(fixture.root, { enabled: true, allowed_globs: ["vendor/**"] });
+
+    await expect(writer.write({
+      path: "vendor/nested/missing/deeper/file.ts",
+      content: "export const owned = true;\n",
+      create_dirs: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(join(fixture.root, "vendor", "nested", "index.ts"), "utf8")).resolves.toContain("nested = true");
+    await expect(readFile(join(fixture.root, "vendor", "nested", "missing"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("write overwrites existing file without expected_sha256", async () => {
@@ -510,6 +524,21 @@ describe("FileWriter", () => {
       path: "docs/outside-dir/escape.md",
       content: "escape\n"
     })).rejects.toMatchObject({ code: "SYMLINK_ESCAPE_REJECTED" });
+  });
+
+  test.skipIf(process.platform === "win32")("write rejects a symlinked nested repository marker", async () => {
+    const fixture = await createRepoFixture();
+    const nestedRoot = join(fixture.root, "docs", "linked-repo");
+    await mkdir(nestedRoot, { recursive: true });
+    await symlink(fixture.outside, join(nestedRoot, ".git"), "dir");
+    await writeFile(join(nestedRoot, "owned.md"), "nested content\n");
+    const writer = createWriter(fixture.root, { enabled: true, allowed_globs: ["docs/**"] });
+
+    await expect(writer.write({
+      path: "docs/linked-repo/owned.md",
+      content: "changed\n"
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    await expect(readFile(join(nestedRoot, "owned.md"), "utf8")).resolves.toBe("nested content\n");
   });
 
   test("invalid UTF-8 edit target is rejected", async () => {

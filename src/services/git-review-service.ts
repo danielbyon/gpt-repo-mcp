@@ -45,23 +45,39 @@ export class GitReviewService {
     const scopePaths = input.paths ? [...new Set(input.paths.map((path) => validateRepoPath(path)))].sort() : undefined;
     const scopeSet = scopePaths ? new Set(scopePaths) : undefined;
     const status = await git.status();
-    const changedPathsAll = status.files.map((file) => ({
+    const statusPaths = status.files.map((file) => ({
       ...file,
       status: classifyStatus(file.index, file.worktree),
       staged: file.index !== " " && file.index !== "?",
       unstaged: file.worktree !== " " || file.index === "?"
     }));
+    const allowedPaths = new Set(await git.filterDiffPathsAllowed(statusPaths.flatMap((path) => [
+      path.path,
+      ...(path.original_path ? [path.original_path] : [])
+    ])));
+    const changedPathsAll: StatusFile[] = [];
+    for (const path of statusPaths) {
+      const endpoints = [path.path, ...(path.original_path ? [path.original_path] : [])];
+      if (endpoints.some((endpoint) => !allowedPaths.has(endpoint))) {
+        if (path.status === "untracked") continue;
+        await git.assertDiffPathsAllowed(endpoints);
+      }
+      changedPathsAll.push(path);
+    }
     const changedPaths = scopeSet ? changedPathsAll.filter((path) => scopeSet.has(path.path)) : changedPathsAll;
     const diffCandidatePaths = [...new Set(changedPaths
       .filter((path) => path.status !== "untracked")
       .map((path) => path.path))].sort();
     const maxFiles = input.max_files ?? diffCandidatePaths.length;
     const selectedDiffPaths = diffCandidatePaths.slice(0, maxFiles);
+    const fingerprintPaths = [...new Set(changedPathsAll
+      .flatMap((path) => [path.path, ...(path.original_path ? [path.original_path] : [])])
+      .filter((path) => !path.startsWith(".chatgpt/")))].sort();
     const [unstagedDiff, stagedDiff, worktreeFingerprint, reviewStateFingerprint] = await Promise.all([
       git.diff({ paths: selectedDiffPaths }, maxDiffBytes),
       git.diff({ staged: true, paths: selectedDiffPaths }, maxDiffBytes),
-      git.worktreeFingerprint(),
-      git.reviewStateFingerprint()
+      git.worktreeFingerprint(fingerprintPaths),
+      git.reviewStateFingerprint(fingerprintPaths)
     ]);
     const diff = mergeDiffs(stagedDiff, unstagedDiff);
     const byteTruncated = [stagedDiff, unstagedDiff]

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -41,6 +41,63 @@ describe("CleanupService", () => {
     await expect(access(join(fixture.root, ".chatgpt", "tool-tests", "result.txt"))).rejects.toMatchObject({
       code: "ENOENT"
     });
+  });
+
+  test("cleanup skips a missing allowed target", async () => {
+    const fixture = await createCleanupFixture();
+    const service = createService(fixture.root);
+
+    await expect(service.cleanup({ paths: [".chatgpt/tool-tests/missing.txt"] })).resolves.toMatchObject({
+      deleted: [],
+      skipped: [{ path: ".chatgpt/tool-tests/missing.txt", reason: "NOT_FOUND" }]
+    });
+  });
+
+  test("cleanup unlinks an in-root symlink without deleting its target", async () => {
+    const fixture = await createCleanupFixture();
+    const service = createService(fixture.root);
+    const target = join(fixture.root, ".chatgpt", "tool-tests", "result.txt");
+    const link = join(fixture.root, ".chatgpt", "tool-tests", "result-link.txt");
+    await symlink(target, link);
+
+    const result = await service.cleanup({ paths: [".chatgpt/tool-tests/result-link.txt"] });
+
+    expect(result.deleted).toEqual([{ path: ".chatgpt/tool-tests/result-link.txt", type: "file" }]);
+    await expect(access(link)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(target, "utf8")).resolves.toBe("temporary\n");
+  });
+
+  test.skipIf(process.platform === "win32")("cleanup unlinks a symlink to nested content without deleting the target", async () => {
+    const fixture = await createNestedCleanupFixture();
+    const service = createService(fixture.root);
+    const linkPath = ".chatgpt/tool-tests/nested-content-link.txt";
+    const link = join(fixture.root, linkPath);
+    const target = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo", "owned.txt");
+    await symlink(target, link);
+
+    await expect(service.cleanup({ paths: [linkPath] })).resolves.toMatchObject({
+      deleted: [{ path: linkPath, type: "file" }]
+    });
+
+    await expect(access(link)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(target, "utf8")).resolves.toBe("owned by nested repository\n");
+  });
+
+  test.skipIf(process.platform === "win32")("cleanup removes a directory containing a symlink into a nested repository", async () => {
+    const fixture = await createNestedCleanupFixture();
+    const service = createService(fixture.root);
+    const directory = join(fixture.root, ".chatgpt", "tool-tests", "bundle");
+    const link = join(directory, "nested-content-link.txt");
+    const target = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo", "owned.txt");
+    await mkdir(directory, { recursive: true });
+    await symlink(target, link);
+
+    await expect(service.cleanup({ paths: [".chatgpt/tool-tests/bundle"] })).resolves.toMatchObject({
+      deleted: [{ path: ".chatgpt/tool-tests/bundle", type: "directory" }]
+    });
+
+    await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(target, "utf8")).resolves.toBe("owned by nested repository\n");
   });
 
   test("cleanup deletes allowed .chatgpt/tool-tests directory recursively", async () => {
@@ -149,6 +206,163 @@ describe("CleanupService", () => {
     });
   });
 
+  test.skipIf(process.platform === "win32")("cleanup rejects a recursive target containing a symlink outside the root", async () => {
+    const fixture = await createCleanupFixture({ includeSymlink: true });
+    const service = createService(fixture.root);
+    const siblingPath = join(fixture.root, ".chatgpt", "backups", "repo_write_file", "old.bak");
+    const linkPath = join(fixture.root, ".chatgpt", "tool-tests", "outside-link.txt");
+    const outsideTarget = join(fixture.outside, "outside.txt");
+
+    await expect(service.cleanup({
+      paths: [".chatgpt/tool-tests", ".chatgpt/backups/repo_write_file/old.bak"]
+    })).rejects.toMatchObject({ code: "SYMLINK_ESCAPE_REJECTED" });
+
+    await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
+    await expect(access(linkPath)).resolves.toBeUndefined();
+    await expect(readFile(outsideTarget, "utf8")).resolves.toBe("outside\n");
+  });
+
+  test.skipIf(process.platform === "win32")("cleanup rejects a symlinked nested repository during all-target preflight", async () => {
+    const fixture = await createNestedCleanupFixture();
+    const service = createService(fixture.root);
+    const siblingPath = join(fixture.root, ".chatgpt", "backups", "repo_write_file", "old.bak");
+    const nestedFile = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo", "owned.txt");
+
+    await expect(service.cleanup({
+      paths: [".chatgpt/backups/repo_write_file/old.bak", ".chatgpt/tool-tests"]
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("owned by nested repository\n");
+
+    await expect(service.cleanup({ paths: [".chatgpt/tool-tests"], dry_run: true })).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+    await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("owned by nested repository\n");
+  });
+
+  test.skipIf(process.platform === "win32").each([true, false])("cleanup rejects a recursively discovered path that contains a literal backslash (dry_run=%s)", async (dryRun) => {
+    const fixture = await createCleanupFixture();
+    const service = createService(fixture.root);
+    const bundlePath = ".chatgpt/tool-tests/backslash-bundle";
+    const bundle = join(fixture.root, ".chatgpt", "tool-tests", "backslash-bundle");
+    const nestedRoot = join(bundle, "nested\\repo");
+    const nestedFile = join(nestedRoot, "owned.txt");
+    const siblingPath = join(fixture.root, ".chatgpt", "backups", "repo_write_file", "old.bak");
+    await mkdir(bundle, { recursive: true });
+    await writeFile(join(bundle, "eligible.txt"), "eligible bundle file\n");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "owned by nested repository\n");
+    await git(nestedRoot, ["init"]);
+    await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+    await git(nestedRoot, ["config", "user.name", "Nested User"]);
+    await git(nestedRoot, ["add", "--", "owned.txt"]);
+    await git(nestedRoot, ["commit", "-m", "nested initial"]);
+
+    await expect(service.cleanup({
+      paths: [bundlePath, ".chatgpt/backups/repo_write_file/old.bak"],
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+
+    await expect(readFile(join(bundle, "eligible.txt"), "utf8")).resolves.toBe("eligible bundle file\n");
+    await expect(access(join(nestedRoot, ".git"))).resolves.toBeUndefined();
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("owned by nested repository\n");
+    await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
+  });
+
+  test.each([true, false])("cleanup preserves a BOM-prefixed nested repository boundary (dry_run=%s)", async (dryRun) => {
+    const fixture = await createCleanupFixture();
+    const service = createService(fixture.root);
+    const bundlePath = ".chatgpt/tool-tests/bom-bundle";
+    const bundle = join(fixture.root, ".chatgpt", "tool-tests", "bom-bundle");
+    const nestedRoot = join(bundle, "\uFEFFnested");
+    const ordinaryAlias = join(bundle, "nested");
+    const siblingPath = join(fixture.root, ".chatgpt", "backups", "repo_write_file", "old.bak");
+    await mkdir(nestedRoot, { recursive: true });
+    await mkdir(ordinaryAlias, { recursive: true });
+    await writeFile(join(bundle, "eligible.txt"), "eligible bundle file\n");
+    await writeFile(join(ordinaryAlias, "ordinary.txt"), "ordinary directory\n");
+    await writeFile(join(nestedRoot, "owned.txt"), "owned by nested repository\n");
+    await git(nestedRoot, ["init"]);
+    await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+    await git(nestedRoot, ["config", "user.name", "Nested User"]);
+    await git(nestedRoot, ["add", "--", "owned.txt"]);
+    await git(nestedRoot, ["commit", "-m", "nested initial"]);
+
+    await expect(service.cleanup({
+      paths: [bundlePath, ".chatgpt/backups/repo_write_file/old.bak"],
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(access(join(nestedRoot, ".git"))).resolves.toBeUndefined();
+    await expect(readFile(join(nestedRoot, "owned.txt"), "utf8")).resolves.toBe("owned by nested repository\n");
+    await expect(readFile(join(ordinaryAlias, "ordinary.txt"), "utf8")).resolves.toBe("ordinary directory\n");
+    await expect(readFile(join(bundle, "eligible.txt"), "utf8")).resolves.toBe("eligible bundle file\n");
+    await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
+  });
+
+  test.skipIf(process.platform !== "linux")("cleanup rejects a recursively discovered filename that cannot be decoded as UTF-8", async () => {
+    const fixture = await createCleanupFixture();
+    const service = createService(fixture.root);
+    const bundle = join(fixture.root, ".chatgpt", "tool-tests", "invalid-name-bundle");
+    const invalidEntry = Buffer.concat([Buffer.from(bundle + "/"), Buffer.from([0xff])]);
+    const siblingPath = join(fixture.root, ".chatgpt", "backups", "repo_write_file", "old.bak");
+    await mkdir(bundle, { recursive: true });
+    await writeFile(invalidEntry, "unrepresentable filename\n");
+
+    await expect(service.cleanup({
+      paths: [".chatgpt/tool-tests/invalid-name-bundle", ".chatgpt/backups/repo_write_file/old.bak"]
+    })).rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+
+    await expect(access(bundle)).resolves.toBeUndefined();
+    await expect(readFile(invalidEntry, "utf8")).resolves.toBe("unrepresentable filename\n");
+    await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
+  });
+
+  test.skipIf(process.platform !== "linux").each([true, false])("cleanup rejects a lossy canonical alias before deleting any target (dry_run=%s)", async (dryRun) => {
+    const fixture = await createCleanupFixture();
+    const nestedRoot = Buffer.concat([
+      Buffer.from(join(fixture.root, ".chatgpt", "tool-tests", "nested-")),
+      Buffer.from([0xff])
+    ]);
+    const replacementAlias = join(fixture.root, ".chatgpt", "tool-tests", "nested-\uFFFD");
+    const nestedFile = Buffer.concat([nestedRoot, Buffer.from("/owned.txt")]);
+    const sibling = join(fixture.root, ".chatgpt", "tool-tests", "safe.txt");
+    await mkdir(Buffer.concat([nestedRoot, Buffer.from("/.git")]), { recursive: true });
+    await writeFile(nestedFile, "nested repository file\n");
+    await mkdir(replacementAlias);
+    await writeFile(join(replacementAlias, "owned.txt"), "ordinary alias file\n");
+    await symlink(nestedRoot, join(fixture.root, ".chatgpt", "tool-tests", "nested-link"), "dir");
+    await writeFile(sibling, "eligible sibling\n");
+
+    await expect(createService(fixture.root).cleanup({
+      paths: [".chatgpt/tool-tests/safe.txt", ".chatgpt/tool-tests/nested-link/owned.txt"],
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("nested repository file\n");
+    await expect(readFile(sibling, "utf8")).resolves.toBe("eligible sibling\n");
+  });
+
+  test("cleanup refreshes boundary checks for each operation", async () => {
+    const fixture = await createCleanupFixture();
+    const service = createService(fixture.root);
+    const nestedPath = ".chatgpt/tool-tests/nested-repo-cache-check";
+    const nestedRoot = join(fixture.root, nestedPath);
+    const nestedFile = join(nestedRoot, "owned.txt");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "nested content\n");
+
+    await service.cleanup({ paths: [nestedPath], dry_run: true });
+    await git(nestedRoot, ["init"]);
+
+    await expect(service.cleanup({ paths: [`${nestedPath}/owned.txt`] })).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("nested content\n");
+  });
+
   test("cleanup disabled by default", async () => {
     const fixture = await createCleanupFixture();
     const service = new CleanupService(fixture.root, new OperationsPolicy());
@@ -234,6 +448,22 @@ async function createGitCleanupFixture(): Promise<{ root: string }> {
   await git(root, ["add", "--", ".chatgpt/audits/tracked.md"]);
   await git(root, ["commit", "-m", "initial"]);
   return { root };
+}
+
+async function createNestedCleanupFixture(): Promise<{ root: string }> {
+  const fixture = await createCleanupFixture();
+  const nestedRoot = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo");
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(join(nestedRoot, "owned.txt"), "owned by nested repository\n");
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  const metadataPath = join(fixture.outside, "nested-repository-metadata");
+  await rename(join(nestedRoot, ".git"), metadataPath);
+  await symlink(metadataPath, join(nestedRoot, ".git"), "dir");
+  return { root: fixture.root };
 }
 
 async function git(cwd: string, args: string[]) {

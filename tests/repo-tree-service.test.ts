@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PathSandbox } from "../src/services/path-sandbox.js";
 import { RepoTreeService } from "../src/services/repo-tree-service.js";
@@ -35,6 +35,87 @@ describe("RepoTreeService", () => {
     expect(result.entries).toContainEqual({ path: "vendor/submodule", type: "submodule" });
     expect(result.entries.some((entry) => entry.path === "vendor/nested/index.ts")).toBe(false);
     expect(result.entries.some((entry) => entry.path === "vendor/submodule/README.md")).toBe(false);
+  });
+
+  test("keeps exact nested root markers available when the tree starts there", async () => {
+    const fixture = await createRepoFixture();
+    const service = new RepoTreeService(new PathSandbox(fixture.root));
+
+    const nested = await service.tree({ path: "vendor/nested", include_files: true });
+    const submodule = await service.tree({ path: "vendor/submodule", include_files: true });
+
+    expect(nested.entries).toEqual([{ path: "vendor/nested", type: "nested_repo" }]);
+    expect(submodule.entries).toEqual([{ path: "vendor/submodule", type: "submodule" }]);
+  });
+
+  test.skipIf(process.platform === "win32")("excludes filesystem names that the repository path contract would redirect", async () => {
+    const fixture = await createRepoFixture();
+    const nestedRoot = join(fixture.root, "docs", "nested\\repo");
+    await mkdir(join(nestedRoot, ".git"), { recursive: true });
+    await writeFile(join(nestedRoot, "private.md"), "nested content\n");
+    await writeFile(join(fixture.root, "docs", "ordinary.md"), "ordinary content\n");
+
+    const result = await new RepoTreeService(new PathSandbox(fixture.root)).tree({
+      path: "docs",
+      include_files: true,
+      respect_default_excludes: false
+    });
+
+    expect(result.entries).toContainEqual({
+      path: "docs/ordinary.md",
+      type: "file",
+      size_bytes: expect.any(Number)
+    });
+    expect(result.entries.some((entry) => entry.path.includes("nested\\repo"))).toBe(false);
+    expect(result.excluded_summary).toMatchObject({ PATH_IDENTITY_REJECTED: 1 });
+  });
+
+  test("preserves a BOM-prefixed nested repository name when listing the tree", async () => {
+    const fixture = await createRepoFixture();
+    const nestedName = "\uFEFFnested";
+    const nestedRoot = join(fixture.root, "docs", nestedName);
+    const ordinaryAlias = join(fixture.root, "docs", "nested");
+    await mkdir(join(nestedRoot, ".git"), { recursive: true });
+    await mkdir(ordinaryAlias, { recursive: true });
+    await writeFile(join(nestedRoot, "private.md"), "nested content\n");
+    await writeFile(join(ordinaryAlias, "ordinary.md"), "ordinary content\n");
+
+    const result = await new RepoTreeService(new PathSandbox(fixture.root)).tree({
+      path: "docs",
+      include_files: true,
+      respect_default_excludes: false
+    });
+
+    expect(result.entries).toContainEqual({ path: `docs/${nestedName}`, type: "nested_repo" });
+    expect(result.entries).toContainEqual({
+      path: "docs/nested/ordinary.md",
+      type: "file",
+      size_bytes: expect.any(Number)
+    });
+    expect(result.entries.some((entry) => entry.path === `docs/${nestedName}/private.md`)).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("presents a symlinked .git marker without traversing the nested repository", async () => {
+    const fixture = await createRepoFixture();
+    const nestedRoot = join(fixture.root, "docs", "linked-repo");
+    await mkdir(nestedRoot, { recursive: true });
+    await symlink(fixture.outside, join(nestedRoot, ".git"), "dir");
+    await writeFile(join(nestedRoot, "private.md"), "nested content\n");
+
+    const result = await new RepoTreeService(new PathSandbox(fixture.root)).tree({ include_files: true });
+
+    expect(result.entries).toContainEqual({ path: "docs/linked-repo", type: "nested_repo" });
+    expect(result.entries.some((entry) => entry.path === "docs/linked-repo/private.md")).toBe(false);
+  });
+
+  test("reports explicit descendant starts as excluded without returning nested contents", async () => {
+    const fixture = await createRepoFixture();
+    const service = new RepoTreeService(new PathSandbox(fixture.root));
+
+    const result = await service.tree({ path: "vendor/nested/index.ts", include_files: true });
+
+    expect(result.entries).toEqual([]);
+    expect(result.excluded_summary).toMatchObject({ NESTED_REPOSITORY_BOUNDARY_REJECTED: 1 });
   });
 
   test("respects max_depth", async () => {

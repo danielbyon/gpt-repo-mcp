@@ -3,9 +3,8 @@ import { execFileSync, fork } from "node:child_process";
 import process from "node:process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { watch } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { clearTimeout, setTimeout } from "node:timers";
 import { setImmediate } from "node:timers/promises";
@@ -1327,7 +1326,7 @@ describe("connector runtime", () => {
     try {
       await readyPromise;
       await waitForManagedTarget(child, { timeoutMs: 2_000 });
-      const markerPromise = waitForFile(marker);
+      const markerPromise = waitForFile(marker, "stopped");
       runtime.shutdown("SIGTERM", "Stop the isolated process tree.");
       await expect(Promise.all([exitPromise, markerPromise, runtimeExit])).resolves.toEqual([
         expect.any(Array),
@@ -1341,35 +1340,18 @@ describe("connector runtime", () => {
   });
 });
 
-async function waitForFile(path) {
-  try {
-    return await readFile(path, "utf8");
-  } catch {
-    // Install the watcher before checking again so the signal marker cannot race the wait.
+async function waitForFile(path, expectedContent) {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    try {
+      const content = await readFile(path, "utf8");
+      if (content === expectedContent) return content;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  return new Promise((resolve, reject) => {
-    const watcher = watch(dirname(path), async () => {
-      try {
-        const content = await readFile(path, "utf8");
-        watcher.close();
-        resolve(content);
-      } catch (error) {
-        if (error?.code !== "ENOENT") {
-          watcher.close();
-          reject(error);
-        }
-      }
-    });
-    void readFile(path, "utf8").then((content) => {
-      watcher.close();
-      resolve(content);
-    }).catch((error) => {
-      if (error?.code !== "ENOENT") {
-        watcher.close();
-        reject(error);
-      }
-    });
-  });
+  throw new Error(`Timed out waiting for ${path} to contain the expected content.`);
 }
 
 function fakeChild() {

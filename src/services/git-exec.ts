@@ -6,6 +6,7 @@ const DEFAULT_STDERR_LIMIT = 128 * 1024;
 
 export type BoundedProcessResult = {
   stdout: string;
+  stdout_bytes?: Buffer;
   stderr: string;
   exit_code: number;
   stdout_truncated: boolean;
@@ -18,6 +19,7 @@ export async function runGitBounded(input: {
   max_stdout_bytes: number;
   max_stderr_bytes?: number;
   allow_stdout_truncation?: boolean;
+  capture_stdout_bytes?: boolean;
   env?: NodeJS.ProcessEnv;
   /** Caller-bounded input for Git commands supporting --stdin. */
   stdin?: string;
@@ -62,8 +64,10 @@ export async function runGitBounded(input: {
     });
     child.on("error", (error) => reject(new RepoReaderError("GIT_ERROR", error.message)));
     child.on("close", (code, signal) => {
+      const stdoutBuffer = Buffer.concat(stdout);
       const result = {
-        stdout: Buffer.concat(stdout).toString("utf8"),
+        stdout: stdoutBuffer.toString("utf8"),
+        ...(input.capture_stdout_bytes ? { stdout_bytes: stdoutBuffer } : {}),
         stderr: Buffer.concat(stderr).toString("utf8"),
         exit_code: code ?? 1,
         stdout_truncated: stdoutTruncated,

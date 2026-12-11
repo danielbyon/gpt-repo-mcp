@@ -1,12 +1,17 @@
 import ignore from "ignore";
 import { execFile } from "node:child_process";
-import { lstat, readdir, realpath, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { RepoReaderError } from "../runtime/errors.js";
-import { isNotFoundError, isPathWithinRoot } from "../runtime/fs-helpers.js";
+import { isNotFoundError } from "../runtime/fs-helpers.js";
 import { IgnoreEngine } from "./ignore-engine.js";
-import { validateRepoPath } from "./path-sandbox.js";
+import {
+  decodeDiscoveredPathBytes,
+  PathSandbox,
+  validateDiscoveredRepoPath,
+  validateRepoPath
+} from "./path-sandbox.js";
 import { OperationsPolicy } from "./operations-policy.js";
 
 const execFileAsync = promisify(execFile);
@@ -30,7 +35,8 @@ export class CleanupService {
   async cleanup(input: CleanupInput) {
     this.policy.assertCleanupAllowed(input.paths);
     const matcher = ignore().add(this.policy.config.cleanup_allowed_globs);
-    const targets = await Promise.all(input.paths.map((path) => this.resolveTarget(path, matcher)));
+    const sandbox = new PathSandbox(this.root);
+    const targets = await Promise.all(input.paths.map((path) => this.resolveTarget(path, matcher, sandbox)));
     const existingTargets = targets.filter((target): target is CleanupTarget => target !== undefined);
 
     if (!input.dry_run) {
@@ -48,8 +54,14 @@ export class CleanupService {
     };
   }
 
-  private async resolveTarget(path: string, matcher: ReturnType<typeof ignore>): Promise<CleanupTarget | undefined> {
+  private async resolveTarget(
+    path: string,
+    matcher: ReturnType<typeof ignore>,
+    sandbox: PathSandbox
+  ): Promise<CleanupTarget | undefined> {
     const repoPath = this.validateCleanupPath(path, matcher);
+    await sandbox.assertPathAllowed(dirname(repoPath));
+    // Authorization may resolve a symlink, but deletion always targets this requested entry.
     const absolutePath = join(this.root, repoPath);
     let stat: Awaited<ReturnType<typeof lstat>>;
     try {
@@ -61,14 +73,19 @@ export class CleanupService {
       throw error;
     }
 
+    if (stat.isSymbolicLink()) {
+      await sandbox.assertSymlinkTargetContained(repoPath);
+    } else {
+      await sandbox.assertPathAllowed(repoPath);
+    }
+
     if (stat.isBlockDevice() || stat.isCharacterDevice() || stat.isFIFO() || stat.isSocket()) {
       throw new RepoReaderError("UNSUPPORTED_FILE_TYPE", `Unsupported cleanup target: ${repoPath}`);
     }
-    await assertWithinRoot(this.root, absolutePath);
     await this.assertUntracked(repoPath);
 
     if (stat.isDirectory()) {
-      await this.assertDirectorySafe(repoPath, absolutePath);
+      await this.assertDirectorySafe(repoPath, absolutePath, sandbox);
       return { path: repoPath, absolutePath, type: "directory" };
     }
     return { path: repoPath, absolutePath, type: "file" };
@@ -98,18 +115,24 @@ export class CleanupService {
     return repoPath;
   }
 
-  private async assertDirectorySafe(repoPath: string, absolutePath: string): Promise<void> {
-    const entries = await readdir(absolutePath, { withFileTypes: true });
+  private async assertDirectorySafe(repoPath: string, absolutePath: string, sandbox: PathSandbox): Promise<void> {
+    const entries = await readdir(absolutePath, { withFileTypes: true, encoding: "buffer" });
     for (const entry of entries) {
-      const childRepoPath = `${repoPath}/${entry.name}`;
-      const childAbsolutePath = join(absolutePath, entry.name);
+      const childName = decodeDiscoveredPathBytes(entry.name);
+      const childRepoPath = validateDiscoveredRepoPath(repoPath + "/" + childName);
+      const childAbsolutePath = join(absolutePath, childName);
       const stat = await lstat(childAbsolutePath);
+      if (stat.isSymbolicLink()) {
+        // Recursive removal unlinks child links; it must not traverse their referents.
+        await sandbox.assertSymlinkTargetContained(childRepoPath);
+        continue;
+      }
+      await sandbox.assertPathAllowed(childRepoPath);
       if (stat.isBlockDevice() || stat.isCharacterDevice() || stat.isFIFO() || stat.isSocket()) {
         throw new RepoReaderError("UNSUPPORTED_FILE_TYPE", `Unsupported cleanup target: ${childRepoPath}`);
       }
-      await assertWithinRoot(this.root, childAbsolutePath);
       if (stat.isDirectory()) {
-        await this.assertDirectorySafe(childRepoPath, childAbsolutePath);
+        await this.assertDirectorySafe(childRepoPath, childAbsolutePath, sandbox);
       }
     }
   }
@@ -134,15 +157,5 @@ export class CleanupService {
     } catch {
       return [];
     }
-  }
-}
-
-async function assertWithinRoot(root: string, target: string): Promise<void> {
-  const [rootReal, targetReal] = await Promise.all([
-    realpath(root),
-    realpath(target)
-  ]);
-  if (!isPathWithinRoot(rootReal, targetReal)) {
-    throw new RepoReaderError("SYMLINK_ESCAPE_REJECTED", "Path escapes approved repository.");
   }
 }

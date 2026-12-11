@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { CleanupService } from "../src/services/cleanup-service.js";
 import { GitOperationsService } from "../src/services/git-operations-service.js";
 import { GitReviewService } from "../src/services/git-review-service.js";
@@ -237,6 +237,27 @@ describe("GitReviewService", () => {
       dry_run: true
     });
     expectNoGeneratedReasons(result.next_tool_payloads);
+  });
+
+  test("rejects nested changed paths before review fingerprints read file content", async () => {
+    const fixture = await createGitFixture();
+    const nestedRoot = join(fixture.root, "docs", "nested");
+    const nestedFile = join(nestedRoot, "owned.md");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "parent baseline\n");
+    await git(fixture.root, ["add", "-f", "--", "docs/nested/owned.md"]);
+    await git(fixture.root, ["commit", "-m", "track nested path"]);
+    await git(nestedRoot, ["init"]);
+    await writeFile(nestedFile, "nested changed content\n");
+    const fingerprint = vi.spyOn(GitService.prototype, "contentFingerprint");
+
+    try {
+      await expect(new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET))
+        .rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      expect(fingerprint).not.toHaveBeenCalled();
+    } finally {
+      fingerprint.mockRestore();
+    }
   });
 
   test("staged Codex run artifacts are excluded from commit and stage payloads", async () => {

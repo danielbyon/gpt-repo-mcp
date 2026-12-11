@@ -300,12 +300,17 @@ export class DelegationV3TaskService {
       .flatMap((file) => [file.original_path, file.path])
       .filter((path): path is string => typeof path === "string")
       .filter((path) => !isCodexRunArtifact(path, runId) && !path.startsWith(".chatgpt/"));
-    const paths = [...new Set(initialChangedPaths)].sort((left, right) => left.localeCompare(right));
+    const changedPathSet = new Set(initialChangedPaths);
+    const untrackedPaths = status.files
+      .filter((file) => file.index === "?" && file.worktree === "?")
+      .flatMap((file) => [file.original_path, file.path])
+      .filter((path): path is string => typeof path === "string" && changedPathSet.has(path));
+    const fingerprint = await this.git.fingerprintStatusPaths(initialChangedPaths, untrackedPaths);
     return {
       head_sha: status.head_sha,
       worktree_fingerprint: worktreeFingerprint,
-      initial_changed_paths: paths,
-      initial_path_states: await this.git.pathStates(paths)
+      initial_changed_paths: fingerprint.paths,
+      initial_path_states: fingerprint.states
     };
   }
 }
