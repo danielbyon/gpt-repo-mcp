@@ -117,6 +117,7 @@ export class CleanupService {
       const childAbsolutePath = join(absolutePath, entry.name);
       const stat = await lstat(childAbsolutePath);
       if (stat.isSymbolicLink()) {
+        // Recursive removal unlinks child links; it must not traverse their referents.
         await sandbox.assertSymlinkTargetContained(childRepoPath);
         continue;
       }

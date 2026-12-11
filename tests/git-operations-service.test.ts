@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test, vi } from "vitest";
 import { GitOperationsService } from "../src/services/git-operations-service.js";
 import { GitService } from "../src/services/git-service.js";
+import { IntegrationReviewService } from "../src/services/integration-review-service.js";
 import { OperationsPolicy } from "../src/services/operations-policy.js";
 
 const execFileAsync = promisify(execFile);
@@ -348,6 +349,24 @@ describe("GitOperationsService", () => {
     await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
   });
 
+  test("unstage rejects a directory pathspec whose HEAD footprint includes a staged removal in a nested repository", async () => {
+    const fixture = await createParentTrackedNestedDirectoryFixture();
+    const path = "docs/nested/owned.txt";
+    await git(fixture.root, ["rm", "--cached", "--", path]);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    expect((await git(fixture.root, ["ls-files", "--stage", "--", path])).trim()).toBe("");
+
+    await expect(createService(fixture.root).unstage({
+      paths: ["docs"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+  });
+
   test("dry-run unstage rejects a parent-index path that belongs to a nested repository", async () => {
     const fixture = await createParentTrackedNestedFixture();
     const path = "nested/owned.txt";
@@ -363,6 +382,69 @@ describe("GitOperationsService", () => {
     await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
     await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+  });
+
+  test("unstage rejects a nested env template before scanning its contents", async () => {
+    const fixture = await createNestedEnvTemplateSymlinkFixture();
+    const indexBefore = await stagedPaths(fixture.root);
+
+    await expect(createService(fixture.root).unstage({
+      paths: [".env.example"],
+      expected_head_sha: fixture.parentHead,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(indexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("OPENAI_API_KEY=sk-realSecretValue123\n");
+  });
+
+  test("unstage still scans an authorized env template", async () => {
+    const fixture = await createGitFixture();
+    const service = createService(fixture.root);
+    const path = ".env.example";
+    await writeFile(join(fixture.root, path), "OPENAI_API_KEY=replace-me\n");
+    await git(fixture.root, ["add", "--", path]);
+    await writeFile(join(fixture.root, path), "OPENAI_API_KEY=sk-realSecretValue123\n");
+    const indexBefore = await stagedPaths(fixture.root);
+
+    await expect(service.unstage({
+      paths: [path],
+      expected_head_sha: fixture.head
+    })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(indexBefore);
+  });
+
+  test.each([true, false])("unstage scans the HEAD template before restoring index entries (dry_run=%s)", async (dryRun) => {
+    const fixture = await createHeadSecretEnvTemplateFixture();
+    const indexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+
+    await expect(createService(fixture.root).unstage({
+      paths: [fixture.path],
+      expected_head_sha: fixture.head,
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(indexBefore);
+    await expect(readFile(join(fixture.root, fixture.path), "utf8")).resolves.toBe(fixture.safeContent);
+  });
+
+  test.each([true, false])("recover scans the HEAD template before restoring index entries (dry_run=%s)", async (dryRun) => {
+    const fixture = await createHeadSecretEnvTemplateFixture();
+    const indexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+
+    await expect(createService(fixture.root).recover({
+      unstage_paths: [fixture.path],
+      expected_head_sha: fixture.head,
+      dry_run: dryRun
+    })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(indexBefore);
+    await expect(readFile(join(fixture.root, fixture.path), "utf8")).resolves.toBe(fixture.safeContent);
   });
 
   test("unstage rejects unsafe paths", async () => {
@@ -604,6 +686,262 @@ describe("GitOperationsService", () => {
     await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
     await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested content changed\n");
+  });
+
+  test("commit rejects a nested source hidden by staged rename detection and preserves the sibling", async () => {
+    const fixture = await createStagedNestedChatgptRenameFixture();
+    const service = createService(fixture.root);
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+    const nestedIndexBefore = await git(fixture.nestedRoot, ["ls-files", "--stage", "-z"]);
+
+    expect(fixture.renameAwarePaths).toEqual(["docs/a.md", fixture.destinationPath]);
+    expect(fixture.allStagedPaths).toEqual([fixture.nestedPath, "docs/a.md", fixture.destinationPath].sort());
+
+    const outcome = await service.commit({
+      message: "Move nested file",
+      expected_head_sha: fixture.parentHead,
+      expected_staged_paths: fixture.renameAwarePaths
+    }).then((result) => ({ result }), (error: unknown) => ({ error }));
+
+    expect(outcome).toMatchObject({ error: { code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" } });
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(git(fixture.nestedRoot, ["ls-files", "--stage", "-z"])).resolves.toBe(nestedIndexBefore);
+    await expect(readFile(join(fixture.root, "docs/a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(join(fixture.root, fixture.destinationPath), "utf8")).resolves.toBe("parent baseline\n");
+    await expect(access(fixture.nestedFile)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test.each([true, false])("stageCommit rejects a nested source hidden by staged rename detection (dry_run=%s)", async (dryRun) => {
+    const fixture = await createStagedNestedChatgptRenameFixture();
+    const service = createService(fixture.root);
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+    const nestedIndexBefore = await git(fixture.nestedRoot, ["ls-files", "--stage", "-z"]);
+
+    const outcome = await service.stageCommit({
+      paths: fixture.renameAwarePaths,
+      message: "Move nested file",
+      expected_head_sha: fixture.parentHead,
+      dry_run: dryRun
+    }).then((result) => ({ result }), (error: unknown) => ({ error }));
+
+    expect(outcome).toMatchObject({ error: { code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" } });
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(git(fixture.nestedRoot, ["ls-files", "--stage", "-z"])).resolves.toBe(nestedIndexBefore);
+    await expect(readFile(join(fixture.root, "docs/a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(join(fixture.root, fixture.destinationPath), "utf8")).resolves.toBe("parent baseline\n");
+    await expect(access(fixture.nestedFile)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("stageCommit checks nested rename sources before resolving a review pathset", async () => {
+    const fixture = await createStagedNestedChatgptRenameFixture();
+    const service = createService(fixture.root);
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+    const nestedIndexBefore = await git(fixture.nestedRoot, ["ls-files", "--stage", "-z"]);
+    const resolvePathsetSpy = vi.spyOn(IntegrationReviewService.prototype, "resolvePathset")
+      .mockRejectedValue(new Error("Review pathset resolution should not run before boundary authorization."));
+    const fingerprintSpy = vi.spyOn(GitService.prototype, "contentFingerprint");
+
+    try {
+      await expect(service.stageCommit({
+        paths: fixture.renameAwarePaths,
+        review_pathset_id: "fixture-pathset",
+        message: "Move nested file",
+        expected_head_sha: fixture.parentHead,
+        dry_run: true
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      expect(resolvePathsetSpy).not.toHaveBeenCalled();
+      expect(fingerprintSpy).not.toHaveBeenCalled();
+    } finally {
+      resolvePathsetSpy.mockRestore();
+      fingerprintSpy.mockRestore();
+    }
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(git(fixture.nestedRoot, ["ls-files", "--stage", "-z"])).resolves.toBe(nestedIndexBefore);
+  });
+
+  test.each([true, false])("stageCommit authorizes unstaged review pathset paths before content resolution (dry_run=%s)", async (dryRun) => {
+    const fixture = await createNestedTrackedFileFixture();
+    const service = createService(fixture.root);
+    const parentIndexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+    const nestedIndexBefore = await git(fixture.nestedRoot, ["ls-files", "--stage", "-z"]);
+    expect(await stagedPaths(fixture.root)).toEqual([]);
+
+    const preflightPathsetSpy = vi.spyOn(IntegrationReviewService.prototype, "preflightPathsetPaths")
+      .mockResolvedValue(["docs/nested/owned.txt"]);
+    const resolvePathsetSpy = vi.spyOn(IntegrationReviewService.prototype, "resolvePathset")
+      .mockRejectedValue(new Error("Pathset resolution must wait for path authorization."));
+    const fingerprintSpy = vi.spyOn(GitService.prototype, "contentFingerprint");
+
+    try {
+      await expect(service.stageCommit({
+        review_pathset_id: "fixture-pathset",
+        message: "Update reviewed paths",
+        expected_head_sha: fixture.parentHead,
+        dry_run: dryRun
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      expect(preflightPathsetSpy).toHaveBeenCalledWith({ repo_id: "unknown", integration_id: "fixture-pathset" });
+      expect(resolvePathsetSpy).not.toHaveBeenCalled();
+      expect(fingerprintSpy).not.toHaveBeenCalled();
+    } finally {
+      preflightPathsetSpy.mockRestore();
+      resolvePathsetSpy.mockRestore();
+      fingerprintSpy.mockRestore();
+    }
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(parentIndexBefore);
+    await expect(git(fixture.nestedRoot, ["ls-files", "--stage", "-z"])).resolves.toBe(nestedIndexBefore);
+    await expect(readFile(join(fixture.root, "docs/a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(join(fixture.nestedRoot, "owned.txt"), "utf8")).resolves.toBe("nested content changed\n");
+  });
+
+  test.each(["symlink", "missing"] as const)("commit checks staged template bytes when ordinary rename destination is %s", async (destinationState) => {
+    const fixture = await createStagedEnvTemplateRenameFixture({ stagedContent: "OPENAI_API_KEY=replace-me\n" });
+    const destination = join(fixture.root, fixture.destinationPath);
+    if (destinationState === "symlink") {
+      const secretPath = join(fixture.root, "docs", "worktree-secret.txt");
+      await writeFile(secretPath, "OPENAI_API_KEY=sk-realSecretValue123\n");
+      await rm(destination, { force: true });
+      await symlink(secretPath, destination);
+    } else {
+      await rm(destination, { force: true });
+    }
+
+    const service = createService(fixture.root);
+    const result = await service.commit({
+      message: "Move safe env template",
+      expected_head_sha: fixture.head,
+      expected_staged_paths: fixture.renameAwarePaths
+    });
+
+    expect(result.committed_paths).toEqual(fixture.renameAwarePaths);
+    await expect(git(fixture.root, ["show", `HEAD:${fixture.destinationPath}`])).resolves.toBe("OPENAI_API_KEY=replace-me\n");
+    if (destinationState === "symlink") {
+      await expect(readFile(destination, "utf8")).resolves.toBe("OPENAI_API_KEY=sk-realSecretValue123\n");
+    } else {
+      await expect(access(destination)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+
+  test("commit detects a secret after Git reports template rename as delete and add", async () => {
+    const sourceContent = Array.from({ length: 30 }, (_, index) => `PLACEHOLDER_${index}=replace-me\n`).join("");
+    const fixture = await createStagedEnvTemplateRenameFixture({
+      sourceContent,
+      stagedContent: "OPENAI_API_KEY=sk-realSecretValue123\n"
+    });
+    const status = await git(fixture.root, ["diff", "--cached", "--name-status", "--find-renames=50%"]);
+    expect(status).toContain(`D\t${fixture.sourcePath}`);
+    expect(status).toContain(`A\t${fixture.destinationPath}`);
+    const indexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+
+    await expect(createService(fixture.root).commit({
+      message: "Move env template",
+      expected_head_sha: fixture.head,
+      expected_staged_paths: fixture.renameAwarePaths
+    })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(indexBefore);
+  });
+
+  test("commit keeps rename-aware staged path results for ordinary renames", async () => {
+    const fixture = await createGitFixture();
+    const service = createService(fixture.root);
+    const destinationPath = "docs/renamed-a.md";
+
+    await git(fixture.root, ["restore", "--staged", "--worktree", "--", "docs/a.md"]);
+    await rename(join(fixture.root, "docs/a.md"), join(fixture.root, destinationPath));
+    await git(fixture.root, ["add", "-A", "--", "docs/a.md", destinationPath]);
+
+    const result = await service.commit({
+      message: "Rename ordinary file",
+      expected_head_sha: fixture.head,
+      expected_staged_paths: [destinationPath]
+    });
+
+    expect(result.committed_paths).toEqual([destinationPath]);
+  });
+
+  test("commit rejects a nested env template before scanning its contents", async () => {
+    const fixture = await createNestedEnvTemplateSymlinkFixture();
+    const indexBefore = await stagedPaths(fixture.root);
+
+    await expect(createService(fixture.root).commit({
+      message: "Commit nested template",
+      expected_head_sha: fixture.parentHead,
+      expected_staged_paths: [".env.example"]
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(indexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("OPENAI_API_KEY=sk-realSecretValue123\n");
+  });
+
+  test("commit still scans authorized env template contents", async () => {
+    const fixture = await createGitFixture();
+    const service = createService(fixture.root);
+    const path = ".env.example";
+    await writeFile(join(fixture.root, path), "OPENAI_API_KEY=replace-me\n");
+    await git(fixture.root, ["add", "--", path]);
+    await writeFile(join(fixture.root, path), "OPENAI_API_KEY=sk-realSecretValue123\n");
+    const indexBefore = await stagedPaths(fixture.root);
+
+    await expect(service.commit({
+      message: "Commit env template",
+      expected_head_sha: fixture.head,
+      expected_staged_paths: [path]
+    })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(indexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+  });
+
+  test("commit scans env-template content when a staged rename moves it to an ordinary path", async () => {
+    const fixture = await createStagedEnvTemplateRenameFixture();
+    const service = createService(fixture.root);
+    const indexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+
+    expect(fixture.renameAwarePaths).toEqual([fixture.destinationPath]);
+    const outcome = await service.commit({
+      message: "Move env template",
+      expected_head_sha: fixture.head,
+      expected_staged_paths: fixture.renameAwarePaths
+    }).then((result) => ({ result }), (error: unknown) => ({ error }));
+
+    expect(outcome).toMatchObject({ error: { code: "SECRET_CANDIDATE_BLOCKED" } });
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(indexBefore);
+    await expect(readFile(join(fixture.root, fixture.destinationPath), "utf8")).resolves.toBe(fixture.worktreeContent);
+    await expect(access(join(fixture.root, fixture.sourcePath))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test.each([true, false])("stageCommit scans env-template content moved by a rename (dry_run=%s)", async (dryRun) => {
+    const fixture = await createStagedEnvTemplateRenameFixture();
+    const service = createService(fixture.root);
+    const indexBefore = await git(fixture.root, ["ls-files", "--stage", "-z"]);
+
+    expect(fixture.renameAwarePaths).toEqual([fixture.destinationPath]);
+    const outcome = await service.stageCommit({
+      paths: fixture.renameAwarePaths,
+      message: "Move env template",
+      expected_head_sha: fixture.head,
+      dry_run: dryRun
+    }).then((result) => ({ result }), (error: unknown) => ({ error }));
+
+    expect(outcome).toMatchObject({ error: { code: "SECRET_CANDIDATE_BLOCKED" } });
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+    await expect(git(fixture.root, ["ls-files", "--stage", "-z"])).resolves.toBe(indexBefore);
+    await expect(readFile(join(fixture.root, fixture.destinationPath), "utf8")).resolves.toBe(fixture.worktreeContent);
+    await expect(access(join(fixture.root, fixture.sourcePath))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("actual commit creates local commit and returns commit sha", async () => {
@@ -1066,6 +1404,25 @@ describe("GitOperationsService", () => {
     await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
   });
 
+  test("recover rejects a directory unstage whose HEAD footprint includes a nested staged removal", async () => {
+    const fixture = await createParentTrackedNestedDirectoryFixture();
+    const path = "docs/nested/owned.txt";
+    await git(fixture.root, ["rm", "--cached", "--", path]);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    expect((await git(fixture.root, ["ls-files", "--stage", "--", path])).trim()).toBe("");
+
+    await expect(createService(fixture.root).recover({
+      unstage_paths: ["docs"],
+      expected_head_sha: fixture.parentHead,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(readFile(fixture.nestedFile, "utf8")).resolves.toBe("nested working change\n");
+  });
+
   test("dry-run recover rejects a nested-only unstage request", async () => {
     const fixture = await createParentTrackedNestedFixture();
     const path = "nested/owned.txt";
@@ -1114,7 +1471,7 @@ describe("GitOperationsService", () => {
     await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A\n");
   });
 
-  test("bounds Git path probes for restore, unstage, and stage preflights", async () => {
+  test("bounds Git path probes for restore, unstage, stage, and commit preflights", async () => {
     const restoreFixture = await createGitFixture();
     const restoreService = createService(restoreFixture.root);
     const restoreCommands = recordGitCommands(restoreService);
@@ -1139,6 +1496,21 @@ describe("GitOperationsService", () => {
       ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", "docs"]
     ]);
 
+    const headTemplateFixture = await createHeadSecretEnvTemplateFixture();
+    const headTemplateService = createService(headTemplateFixture.root);
+    const headTemplateCommands = recordGitCommands(headTemplateService);
+    await expect(headTemplateService.unstage({
+      paths: [headTemplateFixture.path],
+      expected_head_sha: headTemplateFixture.head,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+    expect(headTemplateCommands.map(({ args }) => args).filter((args) => ["rev-parse", "ls-files", "ls-tree", "show"].includes(args[0] ?? ""))).toEqual([
+      ["rev-parse", "HEAD"],
+      ["ls-files", "--stage", "-z", "--", headTemplateFixture.path],
+      ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", headTemplateFixture.path],
+      ["show", `HEAD:${headTemplateFixture.path}`]
+    ]);
+
     const stageFixture = await createGitFixture();
     const stageService = createService(stageFixture.root);
     const stageCommands = recordGitCommands(stageService);
@@ -1147,6 +1519,91 @@ describe("GitOperationsService", () => {
       ["rev-parse", "HEAD"],
       ["ls-files", "--stage", "-z", "--", "docs"],
       ["ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", "docs"]
+    ]);
+
+    const commitFixture = await createStagedNestedChatgptRenameFixture();
+    const commitService = createService(commitFixture.root);
+    const commitCommands = recordGitCommands(commitService);
+    await expect(commitService.commit({
+      message: "Move nested file",
+      expected_head_sha: commitFixture.parentHead,
+      expected_staged_paths: commitFixture.renameAwarePaths
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    expect(commitCommands.filter(({ args }) => args[0] === "diff" && args.includes("--cached")).map(({ args }) => args)).toEqual([
+      ["diff", "--name-only", "--cached"],
+      ["diff", "--name-status", "--cached", "--no-renames", "-z"]
+    ]);
+
+    const templateFixture = await createStagedEnvTemplateRenameFixture();
+    const templateService = createService(templateFixture.root);
+    const templateCommands = recordGitCommands(templateService);
+    await expect(templateService.commit({
+      message: "Move env template",
+      expected_head_sha: templateFixture.head,
+      expected_staged_paths: templateFixture.renameAwarePaths
+    })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+    expect(templateCommands.map(({ args }) => args).filter((args) => args[0] === "diff" || args[0] === "show")).toEqual([
+      ["diff", "--name-only", "--cached"],
+      ["diff", "--name-status", "--cached", "--no-renames", "-z"],
+      ["show", `:${templateFixture.destinationPath}`]
+    ]);
+
+    const stageCommitFixture = await createStagedNestedChatgptRenameFixture();
+    const stageCommitService = createService(stageCommitFixture.root);
+    const stageCommitCommands = recordGitCommands(stageCommitService);
+    await expect(stageCommitService.stageCommit({
+      paths: stageCommitFixture.renameAwarePaths,
+      message: "Move nested file",
+      expected_head_sha: stageCommitFixture.parentHead,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    expect(stageCommitCommands.filter(({ args }) => args[0] === "diff" && args.includes("--cached")).map(({ args }) => args)).toEqual([
+      ["diff", "--name-only", "--cached"],
+      ["diff", "--name-status", "--cached", "--no-renames", "-z"]
+    ]);
+
+    const authorizedStageCommitFixture = await createGitFixture();
+    const authorizedStageCommitService = createService(authorizedStageCommitFixture.root);
+    const authorizedStageCommitCommands = recordGitCommands(authorizedStageCommitService);
+    await authorizedStageCommitService.stageCommit({
+      paths: ["docs/a.md"],
+      message: "Update documentation",
+      expected_head_sha: authorizedStageCommitFixture.head
+    });
+    expect(authorizedStageCommitCommands.filter(({ args }) => args[0] === "diff" && args.includes("--cached")).map(({ args }) => args)).toEqual([
+      ["diff", "--name-only", "--cached"],
+      ["diff", "--name-status", "--cached", "--no-renames", "-z"],
+      ["diff", "--name-only", "--cached"]
+    ]);
+
+    const pathsetFixture = await createGitFixture();
+    const pathsetService = createService(pathsetFixture.root);
+    const pathsetCommands = recordGitCommands(pathsetService);
+    const preflightPathsetSpy = vi.spyOn(IntegrationReviewService.prototype, "preflightPathsetPaths")
+      .mockResolvedValue(["docs/a.md"]);
+    const resolvePathsetSpy = vi.spyOn(IntegrationReviewService.prototype, "resolvePathset")
+      .mockRejectedValue(new Error("Stop after deterministic preflight measurement."));
+    const pathsetFingerprintSpy = vi.spyOn(GitService.prototype, "contentFingerprint");
+    try {
+      await expect(pathsetService.stageCommit({
+        review_pathset_id: "probe-pathset",
+        message: "Update reviewed documentation",
+        expected_head_sha: pathsetFixture.head,
+        dry_run: true
+      })).rejects.toThrow("Stop after deterministic preflight measurement.");
+      expect(preflightPathsetSpy).toHaveBeenCalledWith({ repo_id: "unknown", integration_id: "probe-pathset" });
+      expect(pathsetFingerprintSpy).not.toHaveBeenCalled();
+    } finally {
+      preflightPathsetSpy.mockRestore();
+      resolvePathsetSpy.mockRestore();
+      pathsetFingerprintSpy.mockRestore();
+    }
+    expect(pathsetCommands.map(({ args }) => args)).toEqual([
+      ["rev-parse", "HEAD"],
+      ["diff", "--name-only", "--cached"],
+      ["diff", "--name-status", "--cached", "--no-renames", "-z"],
+      ["ls-files", "--stage", "-z", "--", "docs/a.md"],
+      ["ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", "docs/a.md"]
     ]);
 
     const recoverFixture = await createLinkedWorktreeFixture();
@@ -1471,9 +1928,10 @@ async function createParentTrackedNestedChatgptFixture(): Promise<{
   nestedHead: string;
 }> {
   const fixture = await createRecoverFixture({ changedPath: undefined });
-  const nestedPath = ".chatgpt/tool-tests/nested-repo/owned.txt";
+  const fileName = "owned.txt";
+  const nestedPath = `.chatgpt/tool-tests/nested-repo/${fileName}`;
   const nestedRoot = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo");
-  const nestedFile = join(nestedRoot, "owned.txt");
+  const nestedFile = join(nestedRoot, fileName);
   await mkdir(nestedRoot, { recursive: true });
   await writeFile(nestedFile, "parent baseline\n");
   await git(fixture.root, ["add", "-f", "--", nestedPath]);
@@ -1483,13 +1941,132 @@ async function createParentTrackedNestedChatgptFixture(): Promise<{
   await git(nestedRoot, ["init"]);
   await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
   await git(nestedRoot, ["config", "user.name", "Nested User"]);
-  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["add", "--", fileName]);
   await git(nestedRoot, ["commit", "-m", "nested initial"]);
   const nestedHead = await headSha(nestedRoot);
 
   await writeFile(nestedFile, "nested content changed\n");
   await git(fixture.root, ["add", "-f", "--", nestedPath]);
   return { root: fixture.root, parentHead, nestedRoot, nestedFile, nestedPath, nestedHead };
+}
+
+async function createStagedNestedChatgptRenameFixture(): Promise<{
+  root: string;
+  parentHead: string;
+  nestedRoot: string;
+  nestedFile: string;
+  nestedPath: string;
+  nestedHead: string;
+  destinationPath: string;
+  renameAwarePaths: string[];
+  allStagedPaths: string[];
+}> {
+  const fixture = await createParentTrackedNestedChatgptFixture();
+  const destinationPath = "docs/renamed-owned.txt";
+
+  await git(fixture.root, ["restore", "--staged", "--worktree", "--", fixture.nestedPath]);
+  await writeFile(join(fixture.root, "docs/a.md"), "A changed\n");
+  await rename(fixture.nestedFile, join(fixture.root, destinationPath));
+  await git(fixture.root, ["add", "-f", "-A", "--", fixture.nestedPath, destinationPath, "docs/a.md"]);
+
+  const renameAwarePaths = (await git(fixture.root, ["diff", "--cached", "--name-only"]))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .sort();
+  const allStagedPaths = (await git(fixture.root, ["diff", "--cached", "--name-only", "--no-renames"]))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .sort();
+
+  return { ...fixture, destinationPath, renameAwarePaths, allStagedPaths };
+}
+
+async function createHeadSecretEnvTemplateFixture(): Promise<{
+  root: string;
+  head: string;
+  path: string;
+  safeContent: string;
+}> {
+  const fixture = await createGitFixture();
+  const path = ".env.example";
+  const secretContent = "OPENAI_API_KEY=sk-realSecretValue123\n";
+  const safeContent = "OPENAI_API_KEY=replace-me\n";
+
+  await writeFile(join(fixture.root, path), secretContent);
+  await git(fixture.root, ["add", "--", path]);
+  await git(fixture.root, ["commit", "-m", "add HEAD env template fixture"]);
+  const head = await headSha(fixture.root);
+  await writeFile(join(fixture.root, path), safeContent);
+  await git(fixture.root, ["add", "--", path]);
+
+  return { root: fixture.root, head, path, safeContent };
+}
+
+async function createStagedEnvTemplateRenameFixture(options: {
+  sourceContent?: string;
+  stagedContent?: string;
+  worktreeContent?: string;
+} = {}): Promise<{
+  root: string;
+  head: string;
+  sourcePath: string;
+  destinationPath: string;
+  sourceContent: string;
+  stagedContent: string;
+  worktreeContent: string;
+  renameAwarePaths: string[];
+}> {
+  const fixture = await createGitFixture();
+  const sourcePath = ".env.example";
+  const destinationPath = "docs/renamed-template.txt";
+  const sourceContent = options.sourceContent ?? "OPENAI_API_KEY=sk-realSecretValue123\n";
+  const stagedContent = options.stagedContent ?? sourceContent;
+  const worktreeContent = options.worktreeContent ?? "OPENAI_API_KEY=replace-me\n";
+
+  await writeFile(join(fixture.root, sourcePath), sourceContent);
+  await git(fixture.root, ["add", "--", sourcePath]);
+  await git(fixture.root, ["commit", "-m", "add env template fixture"]);
+  const head = await headSha(fixture.root);
+  await rename(join(fixture.root, sourcePath), join(fixture.root, destinationPath));
+  if (stagedContent !== sourceContent) {
+    await writeFile(join(fixture.root, destinationPath), stagedContent);
+  }
+  await git(fixture.root, ["add", "-A", "--", sourcePath, destinationPath]);
+  await writeFile(join(fixture.root, destinationPath), worktreeContent);
+
+  const renameAwarePaths = (await git(fixture.root, ["diff", "--cached", "--name-only"]))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .sort();
+  return { root: fixture.root, head, sourcePath, destinationPath, sourceContent, stagedContent, worktreeContent, renameAwarePaths };
+}
+
+async function createNestedEnvTemplateSymlinkFixture(): Promise<{
+  root: string;
+  parentHead: string;
+  nestedRoot: string;
+  nestedFile: string;
+  nestedHead: string;
+}> {
+  const fixture = await createRecoverFixture({ changedPath: undefined });
+  const nestedRoot = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo");
+  const nestedFile = join(nestedRoot, "secret.txt");
+  const content = "OPENAI_API_KEY=sk-realSecretValue123\n";
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(nestedFile, content);
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await git(nestedRoot, ["add", "--", "secret.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  const nestedHead = await headSha(nestedRoot);
+
+  await symlink(nestedFile, join(fixture.root, ".env.example"));
+  await git(fixture.root, ["add", "--", ".env.example"]);
+  return { root: fixture.root, parentHead: fixture.head, nestedRoot, nestedFile, nestedHead };
 }
 
 async function createParentTrackedNestedDirectoryFixture(options: { cleanupArtifact?: boolean } = {}): Promise<{

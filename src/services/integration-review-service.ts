@@ -207,21 +207,7 @@ export class IntegrationReviewService {
   }
 
   async resolvePathset(input: { repo_id: string; integration_id: string; expected_head_sha: string }): Promise<IntegrationReviewArtifact> {
-    const path = `${INTEGRATION_ROOT}/${input.integration_id}.json`;
-    const text = await readBounded(join(this.root, path), MAX_ARTIFACT_BYTES);
-    let artifact: IntegrationReviewArtifact;
-    try {
-      artifact = IntegrationReviewArtifactSchema.parse(JSON.parse(text) as unknown);
-    } catch {
-      throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", "Integration review artifact is invalid or tampered.");
-    }
-    if (
-      artifact.repo_id !== input.repo_id
-      || artifact.integration_id !== input.integration_id
-      || artifact.artifact_sha256 !== integrationArtifactSha256(artifact)
-    ) {
-      throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", "Integration review identity or hash does not match.");
-    }
+    const artifact = await this.readPathsetArtifact(input);
     const status = await this.git.status();
     if (status.head_sha !== input.expected_head_sha || artifact.head_sha !== status.head_sha) {
       throw new RepoReaderError("GIT_HEAD_MISMATCH", "Integration review HEAD is stale.");
@@ -240,6 +226,30 @@ export class IntegrationReviewService {
       throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", "Delegation state changed after integration review.", {
         diagnostics: { blocking_reasons: gate.blocking_reasons }
       });
+    }
+    return artifact;
+  }
+
+  /** Reads the validated path list so callers can authorize it before inspecting reviewed files. */
+  async preflightPathsetPaths(input: { repo_id: string; integration_id: string }): Promise<string[]> {
+    return (await this.readPathsetArtifact(input)).reviewed_paths;
+  }
+
+  private async readPathsetArtifact(input: { repo_id: string; integration_id: string }): Promise<IntegrationReviewArtifact> {
+    const path = `${INTEGRATION_ROOT}/${input.integration_id}.json`;
+    const text = await readBounded(join(this.root, path), MAX_ARTIFACT_BYTES);
+    let artifact: IntegrationReviewArtifact;
+    try {
+      artifact = IntegrationReviewArtifactSchema.parse(JSON.parse(text) as unknown);
+    } catch {
+      throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", "Integration review artifact is invalid or tampered.");
+    }
+    if (
+      artifact.repo_id !== input.repo_id
+      || artifact.integration_id !== input.integration_id
+      || artifact.artifact_sha256 !== integrationArtifactSha256(artifact)
+    ) {
+      throw new RepoReaderError("DELEGATION_REVIEW_GATE_BLOCKED", "Integration review identity or hash does not match.");
     }
     return artifact;
   }

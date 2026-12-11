@@ -206,6 +206,22 @@ describe("CleanupService", () => {
     });
   });
 
+  test.skipIf(process.platform === "win32")("cleanup rejects a recursive target containing a symlink outside the root", async () => {
+    const fixture = await createCleanupFixture({ includeSymlink: true });
+    const service = createService(fixture.root);
+    const siblingPath = join(fixture.root, ".chatgpt", "backups", "repo_write_file", "old.bak");
+    const linkPath = join(fixture.root, ".chatgpt", "tool-tests", "outside-link.txt");
+    const outsideTarget = join(fixture.outside, "outside.txt");
+
+    await expect(service.cleanup({
+      paths: [".chatgpt/tool-tests", ".chatgpt/backups/repo_write_file/old.bak"]
+    })).rejects.toMatchObject({ code: "SYMLINK_ESCAPE_REJECTED" });
+
+    await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
+    await expect(access(linkPath)).resolves.toBeUndefined();
+    await expect(readFile(outsideTarget, "utf8")).resolves.toBe("outside\n");
+  });
+
   test.skipIf(process.platform === "win32")("cleanup rejects a symlinked nested repository during all-target preflight", async () => {
     const fixture = await createNestedCleanupFixture();
     const service = createService(fixture.root);

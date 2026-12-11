@@ -65,6 +65,8 @@ type RecoverInput = {
   dry_run?: boolean;
 };
 
+type StagedMutationEntry = { status: string; path: string };
+
 type RestoreIndexSnapshot = {
   directory: string;
   indexFile: string;
@@ -160,18 +162,20 @@ export class GitOperationsService {
     this.policy.assertCommitAllowed(input.expected_staged_paths);
     const headBefore = await this.assertExpectedHead(input.expected_head_sha);
     this.validateCommitMessage(input.message);
-    const expectedPaths = await this.validateExplicitPaths(input.expected_staged_paths);
+    const expectedPaths = await this.validateExplicitPaths(input.expected_staged_paths, { scanEnvTemplateContent: false });
     const actualPaths = await this.stagedPaths();
     if (actualPaths.length === 0) {
       throw new RepoReaderError("GIT_NOTHING_STAGED", "No staged changes are available to commit.");
     }
-    await this.validateExplicitPaths(actualPaths);
-    await this.assertPathsAllowed(actualPaths, this.sandbox.createOperation());
+    await this.validateExplicitPaths(actualPaths, { scanEnvTemplateContent: false });
+    // Resolve both sides of staged renames before scanning template contents or hashing review state.
+    const mutationEntries = await this.authorizeStagedMutationPaths(expectedPaths);
     if (!samePathSet(actualPaths, expectedPaths)) {
       throw new RepoReaderError("GIT_STAGED_PATHS_MISMATCH", "Actual staged paths do not match expected_staged_paths.", {
         diagnostics: { actual_paths: actualPaths, expected_paths: expectedPaths }
       });
     }
+    await this.assertSafeStagedMutationEnvTemplateContent(actualPaths, mutationEntries);
     const gate = await this.delegationGate.assertAllowed({
       repo_id: input.repo_id ?? "unknown",
       paths: actualPaths,
@@ -206,8 +210,21 @@ export class GitOperationsService {
   async stageCommit(input: StageCommitInput): Promise<GitStageCommitResult> {
     const headBefore = await this.assertExpectedHead(input.expected_head_sha);
     this.validateCommitMessage(input.message);
+    const integrationService = input.review_pathset_id
+      ? new IntegrationReviewService(this.root, new PathSandbox(this.root), this.policy)
+      : undefined;
+    if (input.review_pathset_id) {
+      const pathsBeforeResolution = await this.stagedPaths();
+      const mutationEntriesBeforeResolution = await this.authorizeStagedMutationPaths(pathsBeforeResolution);
+      await this.assertSafeStagedMutationEnvTemplateContent(pathsBeforeResolution, mutationEntriesBeforeResolution);
+      const reviewedPathsBeforeResolution = await integrationService!.preflightPathsetPaths({
+        repo_id: input.repo_id ?? "unknown",
+        integration_id: input.review_pathset_id
+      });
+      await this.validateStagePaths(reviewedPathsBeforeResolution);
+    }
     const integration = input.review_pathset_id
-      ? await new IntegrationReviewService(this.root, new PathSandbox(this.root), this.policy).resolvePathset({
+      ? await integrationService!.resolvePathset({
           repo_id: input.repo_id ?? "unknown",
           integration_id: input.review_pathset_id,
           expected_head_sha: headBefore
@@ -229,6 +246,8 @@ export class GitOperationsService {
         diagnostics: { actual_paths: preStagedPaths, expected_paths: paths }
       });
     }
+    const preStagedMutationEntries = await this.authorizeStagedMutationPaths(paths);
+    await this.assertSafeStagedMutationEnvTemplateContent(preStagedPaths, preStagedMutationEntries);
     const preGate = await this.delegationGate.assertAllowed({
       repo_id: input.repo_id ?? "unknown",
       paths,
@@ -257,10 +276,10 @@ export class GitOperationsService {
       });
     }
     const actualPaths = await this.stagedPaths();
-    await this.validateExplicitPaths(actualPaths);
     if (actualPaths.length === 0) {
       throw new RepoReaderError("GIT_NOTHING_STAGED", "No staged changes are available to commit.");
     }
+    await this.validateExplicitPaths(actualPaths);
     if (!samePathSet(actualPaths, paths)) {
       if (preStagedPaths.length === 0) {
         await this.git(["restore", "--staged", "--", ...actualPaths]).catch(() => undefined);
@@ -393,6 +412,77 @@ export class GitOperationsService {
       .sort();
   }
 
+  /** Lists staged status entries without rename detection, keeping both paths visible to preflight. */
+  private async stagedMutationEntries(): Promise<StagedMutationEntry[]> {
+    const fields = (await this.git(["diff", "--name-status", "--cached", "--no-renames", "-z"]))
+      .split("\0")
+      .filter(Boolean);
+    const entries: StagedMutationEntry[] = [];
+    for (let index = 0; index < fields.length;) {
+      const status = fields[index++];
+      if (!status) break;
+      const path = fields[index++];
+      if (path === undefined) {
+        throw new RepoReaderError("GIT_ERROR", "Could not parse staged paths for mutation preflight.");
+      }
+      entries.push({ status, path });
+    }
+    return entries.sort((left, right) => left.path.localeCompare(right.path) || left.status.localeCompare(right.status));
+  }
+
+  private async authorizeStagedMutationPaths(expectedPaths: string[]): Promise<StagedMutationEntry[]> {
+    const entries = await this.stagedMutationEntries();
+    const mutationPaths = await this.validateExplicitPaths(entries.map(({ path }) => path), {
+      scanEnvTemplateContent: false
+    });
+    await this.assertPathsAllowed([...expectedPaths, ...mutationPaths], this.sandbox.createOperation());
+    return entries.map((entry, index) => ({ ...entry, path: mutationPaths[index]! }));
+  }
+
+  /**
+   * Checks staged template content and possible rename destinations.
+   * Git reports low-similarity moves as separate deletions and additions.
+   */
+  private async assertSafeStagedMutationEnvTemplateContent(
+    reportedPaths: string[],
+    mutationEntries: StagedMutationEntry[]
+  ): Promise<void> {
+    const templateContentPaths = new Map<string, string>();
+    const deletedTemplateSources = new Set(mutationEntries
+      .filter(({ status, path }) => status === "D" && isAllowedEnvTemplatePath(path))
+      .map(({ path }) => path));
+    for (const path of reportedPaths) {
+      if (isAllowedEnvTemplatePath(path) && !deletedTemplateSources.has(path)) {
+        templateContentPaths.set(path, path);
+      }
+    }
+
+    const addedPaths = mutationEntries.filter(({ status }) => status === "A").map(({ path }) => path);
+    for (const sourcePath of deletedTemplateSources) {
+      for (const destinationPath of addedPaths) {
+        templateContentPaths.set(destinationPath, sourcePath);
+      }
+    }
+
+    for (const [contentPath, templatePath] of templateContentPaths) {
+      if (isAllowedEnvTemplatePath(contentPath)) {
+        await this.assertSafeEnvTemplateContent(contentPath);
+      } else {
+        // Avoid following a renamed worktree symlink; the staged blob is checked below.
+        let worktreeEntry: Awaited<ReturnType<typeof lstat>> | undefined;
+        try {
+          worktreeEntry = await lstat(join(this.root, contentPath));
+        } catch (error) {
+          if (!isNotFoundError(error)) throw error;
+        }
+        if (worktreeEntry && !worktreeEntry.isSymbolicLink()) {
+          await this.assertSafeEnvTemplateContent(templatePath, contentPath);
+        }
+      }
+      await this.assertSafeStagedEnvTemplateContent(templatePath, contentPath);
+    }
+  }
+
   private async statusSummary(): Promise<{ remaining_changes: number; clean_after: boolean }> {
     const output = await this.git(["status", "--porcelain=v1", "--untracked-files=all"]);
     const remainingChanges = output.split("\n").filter(Boolean).length;
@@ -413,8 +503,9 @@ export class GitOperationsService {
     return normalized;
   }
 
+  /** Authorizes every path Git can restore into the index for an unstage pathspec. */
   private async validateUnstagePaths(paths: string[], sandbox: PathSandbox): Promise<string[]> {
-    const normalized = await this.validateExplicitPaths(paths);
+    const normalized = await this.validateExplicitPaths(paths, { scanEnvTemplateContent: false });
     await this.assertPathsAllowed(normalized, sandbox);
     if (normalized.length === 0) return normalized;
 
@@ -423,6 +514,12 @@ export class GitOperationsService {
       "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...normalized
     ])).split("\0").filter(Boolean);
     await this.assertPathsAllowed([...new Set([...indexPaths, ...headPaths])], sandbox);
+    for (const path of normalized) {
+      await this.assertSafeEnvTemplateContent(path);
+    }
+    for (const path of headPaths) {
+      await this.assertSafeHeadEnvTemplateContent(path);
+    }
     return normalized;
   }
 
@@ -548,12 +645,34 @@ export class GitOperationsService {
     return normalized;
   }
 
-  private async assertSafeEnvTemplateContent(repoPath: string): Promise<void> {
+  private async assertSafeEnvTemplateContent(templatePath: string, contentPath = templatePath): Promise<void> {
+    if (!isAllowedEnvTemplatePath(templatePath)) {
+      return;
+    }
+
+    const content = await readFile(join(this.root, contentPath), "utf8");
+    if (this.secretScanner.hasSecretValue(content)) {
+      throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret content blocked: ${templatePath}`);
+    }
+  }
+
+  private async assertSafeStagedEnvTemplateContent(templatePath: string, stagedPath = templatePath): Promise<void> {
+    if (!isAllowedEnvTemplatePath(templatePath)) {
+      return;
+    }
+
+    const content = await this.git(["show", `:${stagedPath}`]);
+    if (this.secretScanner.hasSecretValue(content)) {
+      throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret content blocked: ${templatePath}`);
+    }
+  }
+
+  private async assertSafeHeadEnvTemplateContent(repoPath: string): Promise<void> {
     if (!isAllowedEnvTemplatePath(repoPath)) {
       return;
     }
 
-    const content = await readFile(join(this.root, repoPath), "utf8");
+    const content = await this.git(["show", `HEAD:${repoPath}`]);
     if (this.secretScanner.hasSecretValue(content)) {
       throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret content blocked: ${repoPath}`);
     }
