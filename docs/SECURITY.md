@@ -120,9 +120,11 @@ Multi-file changes are validated before the first write. If a later write
 fails, GPT Repo MCP attempts to restore files already changed by that operation
 and returns bounded recovery information.
 
-Cleanup checks every target before deleting any of them. It authorizes a path
-through its canonical location, then deletes the requested filesystem entry.
-For an in-root symlink, cleanup removes the link and leaves its target in place.
+Cleanup checks every target before deleting any. It checks regular targets and
+their ancestors through `PathSandbox`. For a symlink, it checks the containing
+directory and confirms the referent stays inside the root, then deletes the
+requested link entry. A link may point into a nested repository; cleanup leaves
+that referent untouched.
 
 Secret scanning is defense in depth, not a replacement for a secret manager.
 Do not place real credentials in prompts, source files, examples, or handoff
@@ -205,7 +207,10 @@ paths, the server checks every tracked entry selected by the restore pathspec.
 During recovery, it accounts for the requested unstage operation before
 checking the later restore. This prevents an ancestor directory pathspec from
 reaching a nested repository while preserving ordinary directory restores.
-Git then applies its own path and index rules.
+Git stage and stage-and-commit operations also check the tracked and untracked
+entries selected by each pathspec before invoking `git add`. Dry runs use the
+same preflight, so an ordinary directory pathspec cannot include a nested
+repository. Git then applies its own path and index rules.
 
 ## External Agent Boundary
 

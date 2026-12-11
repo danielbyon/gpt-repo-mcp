@@ -92,6 +92,14 @@ export class PathSandbox {
     }
   }
 
+  /**
+   * Confirms a symlink target stays inside the root without authorizing access through repository boundaries.
+   * Call only after the symlink's parent has passed `assertPathAllowed`.
+   */
+  async assertSymlinkTargetContained(repoPath: string): Promise<void> {
+    await this.inspectPath(repoPath);
+  }
+
   /** Resolves a tree entry while exposing an exact repository boundary only as a marker. */
   async resolveForTree(repoPath: string): Promise<TreePathResolution> {
     const inspection = await this.inspectPath(repoPath);

@@ -1,7 +1,7 @@
 import ignore from "ignore";
 import { execFile } from "node:child_process";
 import { lstat, readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { RepoReaderError } from "../runtime/errors.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
@@ -24,16 +24,14 @@ type CleanupTarget = {
 
 export class CleanupService {
   private readonly ignoreEngine = new IgnoreEngine();
-  private readonly sandbox: PathSandbox;
 
-  constructor(private readonly root: string, private readonly policy: OperationsPolicy) {
-    this.sandbox = new PathSandbox(root);
-  }
+  constructor(private readonly root: string, private readonly policy: OperationsPolicy) {}
 
   async cleanup(input: CleanupInput) {
     this.policy.assertCleanupAllowed(input.paths);
     const matcher = ignore().add(this.policy.config.cleanup_allowed_globs);
-    const targets = await Promise.all(input.paths.map((path) => this.resolveTarget(path, matcher)));
+    const sandbox = new PathSandbox(this.root);
+    const targets = await Promise.all(input.paths.map((path) => this.resolveTarget(path, matcher, sandbox)));
     const existingTargets = targets.filter((target): target is CleanupTarget => target !== undefined);
 
     if (!input.dry_run) {
@@ -51,10 +49,14 @@ export class CleanupService {
     };
   }
 
-  private async resolveTarget(path: string, matcher: ReturnType<typeof ignore>): Promise<CleanupTarget | undefined> {
+  private async resolveTarget(
+    path: string,
+    matcher: ReturnType<typeof ignore>,
+    sandbox: PathSandbox
+  ): Promise<CleanupTarget | undefined> {
     const repoPath = this.validateCleanupPath(path, matcher);
-    await this.sandbox.assertPathAllowed(repoPath);
-    // Keep the requested entry as the deletion target so symlinks are unlinked, not followed.
+    await sandbox.assertPathAllowed(dirname(repoPath));
+    // Authorization may resolve a symlink, but deletion always targets this requested entry.
     const absolutePath = join(this.root, repoPath);
     let stat: Awaited<ReturnType<typeof lstat>>;
     try {
@@ -66,13 +68,19 @@ export class CleanupService {
       throw error;
     }
 
+    if (stat.isSymbolicLink()) {
+      await sandbox.assertSymlinkTargetContained(repoPath);
+    } else {
+      await sandbox.assertPathAllowed(repoPath);
+    }
+
     if (stat.isBlockDevice() || stat.isCharacterDevice() || stat.isFIFO() || stat.isSocket()) {
       throw new RepoReaderError("UNSUPPORTED_FILE_TYPE", `Unsupported cleanup target: ${repoPath}`);
     }
     await this.assertUntracked(repoPath);
 
     if (stat.isDirectory()) {
-      await this.assertDirectorySafe(repoPath, absolutePath);
+      await this.assertDirectorySafe(repoPath, absolutePath, sandbox);
       return { path: repoPath, absolutePath, type: "directory" };
     }
     return { path: repoPath, absolutePath, type: "file" };
@@ -102,18 +110,18 @@ export class CleanupService {
     return repoPath;
   }
 
-  private async assertDirectorySafe(repoPath: string, absolutePath: string): Promise<void> {
+  private async assertDirectorySafe(repoPath: string, absolutePath: string, sandbox: PathSandbox): Promise<void> {
     const entries = await readdir(absolutePath, { withFileTypes: true });
     for (const entry of entries) {
       const childRepoPath = `${repoPath}/${entry.name}`;
       const childAbsolutePath = join(absolutePath, entry.name);
-      await this.sandbox.assertPathAllowed(childRepoPath);
+      await sandbox.assertPathAllowed(childRepoPath);
       const stat = await lstat(childAbsolutePath);
       if (stat.isBlockDevice() || stat.isCharacterDevice() || stat.isFIFO() || stat.isSocket()) {
         throw new RepoReaderError("UNSUPPORTED_FILE_TYPE", `Unsupported cleanup target: ${childRepoPath}`);
       }
       if (stat.isDirectory()) {
-        await this.assertDirectorySafe(childRepoPath, childAbsolutePath);
+        await this.assertDirectorySafe(childRepoPath, childAbsolutePath, sandbox);
       }
     }
   }

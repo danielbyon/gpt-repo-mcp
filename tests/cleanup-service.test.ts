@@ -67,6 +67,22 @@ describe("CleanupService", () => {
     await expect(readFile(target, "utf8")).resolves.toBe("temporary\n");
   });
 
+  test.skipIf(process.platform === "win32")("cleanup unlinks a symlink to nested content without deleting the target", async () => {
+    const fixture = await createNestedCleanupFixture();
+    const service = createService(fixture.root);
+    const linkPath = ".chatgpt/tool-tests/nested-content-link.txt";
+    const link = join(fixture.root, linkPath);
+    const target = join(fixture.root, ".chatgpt", "tool-tests", "nested-repo", "owned.txt");
+    await symlink(target, link);
+
+    await expect(service.cleanup({ paths: [linkPath] })).resolves.toMatchObject({
+      deleted: [{ path: linkPath, type: "file" }]
+    });
+
+    await expect(access(link)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(target, "utf8")).resolves.toBe("owned by nested repository\n");
+  });
+
   test("cleanup deletes allowed .chatgpt/tool-tests directory recursively", async () => {
     const fixture = await createCleanupFixture();
     const service = createService(fixture.root);
@@ -191,6 +207,24 @@ describe("CleanupService", () => {
     });
     await expect(readFile(siblingPath, "utf8")).resolves.toBe("backup\n");
     await expect(readFile(nestedFile, "utf8")).resolves.toBe("owned by nested repository\n");
+  });
+
+  test("cleanup refreshes boundary checks for each operation", async () => {
+    const fixture = await createCleanupFixture();
+    const service = createService(fixture.root);
+    const nestedPath = ".chatgpt/tool-tests/nested-repo-cache-check";
+    const nestedRoot = join(fixture.root, nestedPath);
+    const nestedFile = join(nestedRoot, "owned.txt");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "nested content\n");
+
+    await service.cleanup({ paths: [nestedPath], dry_run: true });
+    await git(nestedRoot, ["init"]);
+
+    await expect(service.cleanup({ paths: [`${nestedPath}/owned.txt`] })).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("nested content\n");
   });
 
   test("cleanup disabled by default", async () => {

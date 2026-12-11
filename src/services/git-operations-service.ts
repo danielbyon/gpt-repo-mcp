@@ -84,13 +84,13 @@ export class GitOperationsService {
 
   async validateReviewBoundPaths(paths: string[]): Promise<string[]> {
     this.policy.assertReviewBoundStageCommitAllowed(paths);
-    return this.validateExplicitPaths(paths);
+    return this.validateStagePaths(paths);
   }
 
   async stage(input: StageInput): Promise<GitStageResult> {
     this.policy.assertStageAllowed(input.paths);
     const headSha = await this.assertExpectedHead(input.expected_head_sha);
-    const paths = await this.validateExplicitPaths(input.paths);
+    const paths = await this.validateStagePaths(input.paths);
     const gate = await this.delegationGate.assertAllowed({
       repo_id: input.repo_id ?? "unknown",
       paths,
@@ -221,7 +221,7 @@ export class GitOperationsService {
       this.policy.assertStageAllowed(requestedPaths);
       this.policy.assertCommitAllowed(requestedPaths);
     }
-    const paths = await this.validateExplicitPaths(requestedPaths);
+    const paths = await this.validateStagePaths(requestedPaths);
     const preStagedPaths = await this.stagedPaths();
     if (preStagedPaths.length > 0 && !samePathSet(preStagedPaths, paths)) {
       throw new RepoReaderError("GIT_STAGED_PATHS_MISMATCH", "Actual staged paths do not match requested stage-and-commit paths.", {
@@ -406,6 +406,28 @@ export class GitOperationsService {
       if (options.scanEnvTemplateContent ?? true) {
         await this.assertSafeEnvTemplateContent(path);
       }
+    }
+    return normalized;
+  }
+
+  private async validateStagePaths(paths: string[]): Promise<string[]> {
+    const normalized = await this.validateExplicitPaths(paths, { scanEnvTemplateContent: false });
+    if (normalized.length === 0) return normalized;
+
+    const sandbox = this.sandbox.createOperation();
+    await this.assertPathsAllowed(normalized, sandbox);
+    const tracked = await this.indexEntryPaths(normalized);
+    const untracked = await this.git([
+      "ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", ...normalized
+    ]);
+    const footprint = new Set([...normalized, ...tracked]);
+    for (const path of untracked.split("\0")) {
+      if (path) footprint.add(path.replace(/\/+$/, ""));
+    }
+
+    await this.assertPathsAllowed([...footprint], sandbox);
+    for (const path of normalized) {
+      await this.assertSafeEnvTemplateContent(path);
     }
     return normalized;
   }

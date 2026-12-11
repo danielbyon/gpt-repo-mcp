@@ -45,6 +45,65 @@ describe("GitOperationsService", () => {
     await expect(worktreePaths(fixture.root)).resolves.toContain("docs/b.md");
   });
 
+  test("stage rejects a parent-tracked file that now belongs to a nested repository", async () => {
+    const fixture = await createNestedTrackedFileFixture();
+    const service = createService(fixture.root);
+    const nestedFile = join(fixture.nestedRoot, "owned.txt");
+    const parentIndexBefore = await stagedPaths(fixture.root);
+    const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+
+    await expect(service.stage({
+      paths: ["docs/nested/owned.txt"],
+      expected_head_sha: fixture.parentHead,
+      dry_run: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+
+    await expect(service.stage({
+      paths: ["docs/nested/owned.txt"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(stagedPaths(fixture.nestedRoot)).resolves.toEqual(nestedIndexBefore);
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("nested content changed\n");
+  });
+
+  test("stage rejects an ordinary directory pathspec containing a nested repository", async () => {
+    const fixture = await createNestedTrackedFileFixture();
+    const service = createService(fixture.root);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+
+    await expect(service.stage({
+      paths: ["docs"],
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(readFile(join(fixture.nestedRoot, "owned.txt"), "utf8")).resolves.toBe("nested content changed\n");
+  });
+
+  test("stageCommit rejects nested repository content before staging or committing it", async () => {
+    const fixture = await createNestedTrackedFileFixture();
+    const service = createService(fixture.root);
+    const parentIndexBefore = await stagedPaths(fixture.root);
+
+    await expect(service.stageCommit({
+      paths: ["docs/nested/owned.txt"],
+      message: "Stage nested content",
+      expected_head_sha: fixture.parentHead
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
+    await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(parentIndexBefore);
+    await expect(readFile(join(fixture.nestedRoot, "owned.txt"), "utf8")).resolves.toBe("nested content changed\n");
+  });
+
   test("stage allows legitimate secret and credential filenames with safe content", async () => {
     const fixture = await createGitFixture();
     const service = createService(fixture.root);
@@ -900,7 +959,7 @@ describe("GitOperationsService", () => {
     await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A\n");
   });
 
-  test("bounds restore-footprint Git probes for standalone and post-unstage operations", async () => {
+  test("bounds Git path probes for restore and stage preflights", async () => {
     const restoreFixture = await createGitFixture();
     const restoreService = createService(restoreFixture.root);
     const restoreCommands = recordGitCommands(restoreService);
@@ -914,6 +973,16 @@ describe("GitOperationsService", () => {
     expect(restoreScratchCommands[1]?.environment.GIT_INDEX_FILE)
       .toBe(restoreScratchCommands[0]?.environment.GIT_INDEX_FILE);
     await expect(access(restoreScratchCommands[0]!.environment.GIT_INDEX_FILE!)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const stageFixture = await createGitFixture();
+    const stageService = createService(stageFixture.root);
+    const stageCommands = recordGitCommands(stageService);
+    await stageService.stage({ paths: ["docs"], expected_head_sha: stageFixture.head, dry_run: true });
+    expect(stageCommands.map(({ args }) => args)).toEqual([
+      ["rev-parse", "HEAD"],
+      ["ls-files", "--stage", "-z", "--", "docs"],
+      ["ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", "docs"]
+    ]);
 
     const recoverFixture = await createLinkedWorktreeFixture();
     const recoverService = createService(recoverFixture.linkedRoot);
@@ -1138,6 +1207,32 @@ async function createGitFixture(): Promise<{ root: string; head: string }> {
   await writeFile(join(root, "docs", "a.md"), "A changed\n");
   await writeFile(join(root, "docs", "b.md"), "B changed\n");
   return { root, head };
+}
+
+async function createNestedTrackedFileFixture(): Promise<{
+  root: string;
+  nestedRoot: string;
+  parentHead: string;
+  nestedHead: string;
+}> {
+  const fixture = await createGitFixture();
+  const nestedRoot = join(fixture.root, "docs", "nested");
+  const nestedFile = join(nestedRoot, "owned.txt");
+  await mkdir(nestedRoot, { recursive: true });
+  await writeFile(nestedFile, "parent content\n");
+  await git(fixture.root, ["add", "--", "docs/nested/owned.txt"]);
+  await git(fixture.root, ["commit", "-m", "track nested path in parent"]);
+  const parentHead = await headSha(fixture.root);
+
+  await git(nestedRoot, ["init"]);
+  await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+  await git(nestedRoot, ["config", "user.name", "Nested User"]);
+  await git(nestedRoot, ["add", "--", "owned.txt"]);
+  await git(nestedRoot, ["commit", "-m", "nested initial"]);
+  const nestedHead = await headSha(nestedRoot);
+  await writeFile(nestedFile, "nested content changed\n");
+
+  return { root: fixture.root, nestedRoot, parentHead, nestedHead };
 }
 
 async function createGitFixtureWithoutLocalIdentity(): Promise<{ root: string; head: string }> {
