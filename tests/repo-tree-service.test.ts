@@ -37,6 +37,27 @@ describe("RepoTreeService", () => {
     expect(result.entries.some((entry) => entry.path === "vendor/submodule/README.md")).toBe(false);
   });
 
+  test("keeps exact nested root markers available when the tree starts there", async () => {
+    const fixture = await createRepoFixture();
+    const service = new RepoTreeService(new PathSandbox(fixture.root));
+
+    const nested = await service.tree({ path: "vendor/nested", include_files: true });
+    const submodule = await service.tree({ path: "vendor/submodule", include_files: true });
+
+    expect(nested.entries).toEqual([{ path: "vendor/nested", type: "nested_repo" }]);
+    expect(submodule.entries).toEqual([{ path: "vendor/submodule", type: "submodule" }]);
+  });
+
+  test("reports explicit descendant starts as excluded without returning nested contents", async () => {
+    const fixture = await createRepoFixture();
+    const service = new RepoTreeService(new PathSandbox(fixture.root));
+
+    const result = await service.tree({ path: "vendor/nested/index.ts", include_files: true });
+
+    expect(result.entries).toEqual([]);
+    expect(result.excluded_summary).toMatchObject({ NESTED_REPOSITORY_BOUNDARY_REJECTED: 1 });
+  });
+
   test("respects max_depth", async () => {
     const fixture = await createRepoFixture();
     const sandbox = new PathSandbox(fixture.root);

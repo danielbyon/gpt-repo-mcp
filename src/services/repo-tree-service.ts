@@ -85,15 +85,15 @@ export class RepoTreeService {
         return;
       }
 
-      const resolved = await this.resolveForTree(repoPath, excludedSummary);
-      if (!resolved) {
+      const resolution = await this.resolveForTree(repoPath, excludedSummary);
+      if (!resolution) {
         return;
       }
-      const boundary = await this.sandbox.classifyBoundary(repoPath);
-      if (boundary.kind !== "normal" && repoPath !== ".") {
-        addEntry({ path: boundary.path, type: boundary.kind });
+      if (resolution.kind === "boundary") {
+        addEntry({ path: resolution.boundary.path, type: resolution.boundary.kind });
         return;
       }
+      const resolved = resolution.resolved;
       if (resolved.stat.isDirectory()) {
         if (repoPath !== ".") {
           addEntry({ path: repoPath, type: "directory" });
@@ -160,9 +160,9 @@ export class RepoTreeService {
   private async resolveForTree(
     repoPath: string,
     excludedSummary: Record<string, number>
-  ): Promise<Awaited<ReturnType<PathSandbox["resolve"]>> | undefined> {
+  ): Promise<Awaited<ReturnType<PathSandbox["resolveForTree"]>> | undefined> {
     try {
-      return await this.sandbox.resolve(repoPath);
+      return await this.sandbox.resolveForTree(repoPath);
     } catch (error) {
       if (error instanceof RepoReaderError) {
         excludedSummary[error.code] = (excludedSummary[error.code] ?? 0) + 1;

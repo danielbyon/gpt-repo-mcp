@@ -229,6 +229,7 @@ export class FileWriter {
       }
     }
 
+    // resolve() checked each existing prefix before reporting a missing target.
     await this.ensureParentDirectory(repoPath, createDirs, dryRun);
     return {
       exists: false,

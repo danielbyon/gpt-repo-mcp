@@ -32,6 +32,20 @@ describe("FileWriter", () => {
     await expect(readFile(join(fixture.root, ".chatgpt", "notes.md"), "utf8")).resolves.toBe("# Notes\n");
   });
 
+  test("write refuses to create missing parents below a nested repository", async () => {
+    const fixture = await createRepoFixture();
+    const writer = createWriter(fixture.root, { enabled: true, allowed_globs: ["vendor/**"] });
+
+    await expect(writer.write({
+      path: "vendor/nested/missing/deeper/file.ts",
+      content: "export const owned = true;\n",
+      create_dirs: true
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(join(fixture.root, "vendor", "nested", "index.ts"), "utf8")).resolves.toContain("nested = true");
+    await expect(readFile(join(fixture.root, "vendor", "nested", "missing"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   test("write overwrites existing file without expected_sha256", async () => {
     const fixture = await createRepoFixture();
     const writer = createWriter(fixture.root, { enabled: true });

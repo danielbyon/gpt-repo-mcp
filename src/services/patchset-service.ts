@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { OperationLedgerEntry } from "../contracts/operation-receipt.contract.js";
@@ -519,6 +519,7 @@ export class PatchsetService {
       });
     } catch (error) {
       if (isNotFoundError(error)) {
+        // Resolving the destination checks every existing path prefix, even when several parent segments are missing.
         await this.validateDestinationParent(path);
         return;
       }
@@ -532,8 +533,9 @@ export class PatchsetService {
       return;
     }
     try {
-      const resolved = await this.sandbox.resolve(parent);
-      if (!resolved.stat.isDirectory()) {
+      // The destination resolution already checked every existing ancestor; this probe only checks the parent's type.
+      const stat = await lstat(join(this.root, parent));
+      if (!stat.isDirectory()) {
         throw new RepoReaderError("WRITE_PARENT_MISSING", `Parent is not a directory: ${parent}`, {
           diagnostics: { failed_path: parent }
         });

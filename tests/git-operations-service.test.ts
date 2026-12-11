@@ -726,6 +726,60 @@ describe("GitOperationsService", () => {
     });
   });
 
+  test("recover rejects direct discard inside a nested repository before any mutation", async () => {
+    const fixture = await createRecoverFixture();
+    const service = createService(fixture.root);
+    const nestedRoot = join(fixture.root, "nested");
+    const nestedFile = join(nestedRoot, "owned.txt");
+    const eligibleSibling = join(fixture.root, "safe.txt");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "owned by nested repository\n");
+    await writeFile(eligibleSibling, "keep this file\n");
+    await git(nestedRoot, ["init"]);
+    await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+    await git(nestedRoot, ["config", "user.name", "Nested User"]);
+    await git(nestedRoot, ["add", "--", "owned.txt"]);
+    await git(nestedRoot, ["commit", "-m", "nested initial"]);
+    const nestedHead = await headSha(nestedRoot);
+
+    await expect(service.recover({
+      restore_paths: ["docs/a.md"],
+      discard_paths: ["safe.txt", "nested/owned.txt"],
+      expected_head_sha: fixture.head
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(join(fixture.root, "docs", "a.md"), "utf8")).resolves.toBe("A changed\n");
+    await expect(readFile(eligibleSibling, "utf8")).resolves.toBe("keep this file\n");
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("owned by nested repository\n");
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+    await expect(headSha(nestedRoot)).resolves.toBe(nestedHead);
+  });
+
+  test("recover leaves nested-repository restore paths to Git's parent-root checks", async () => {
+    const fixture = await createRecoverFixture({ changedPath: undefined });
+    const service = createService(fixture.root);
+    const nestedRoot = join(fixture.root, "nested");
+    const nestedFile = join(nestedRoot, "owned.txt");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "committed by nested repository\n");
+    await git(nestedRoot, ["init"]);
+    await git(nestedRoot, ["config", "user.email", "nested@example.com"]);
+    await git(nestedRoot, ["config", "user.name", "Nested User"]);
+    await git(nestedRoot, ["add", "--", "owned.txt"]);
+    await git(nestedRoot, ["commit", "-m", "nested initial"]);
+    const nestedHead = await headSha(nestedRoot);
+    await writeFile(nestedFile, "nested worktree change\n");
+
+    await expect(service.recover({
+      restore_paths: ["nested/owned.txt"],
+      expected_head_sha: fixture.head
+    })).rejects.not.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(nestedFile, "utf8")).resolves.toBe("nested worktree change\n");
+    await expect(headSha(nestedRoot)).resolves.toBe(nestedHead);
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+  });
+
   test("actual recover handles staged, unstaged, and cleanup paths in one call", async () => {
     const fixture = await createRecoverFixture({ changedPath: "docs/a.md", cleanupArtifact: true });
     const service = createService(fixture.root);

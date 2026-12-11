@@ -62,6 +62,33 @@ describe("PatchsetService", () => {
     await expect(readFile(join(fixture.root, result.manifest_path), "utf8")).resolves.toContain(result.patchset_id);
   });
 
+  test("apply rejects rename into a nested repository when several destination parents are missing", async () => {
+    const fixture = await createRepoFixture();
+    await mkdir(join(fixture.root, "docs", "nested", ".git"), { recursive: true });
+    const head = await initGitRepo(fixture.root);
+    const service = createService(fixture.root);
+    const prepared = await service.prepare({
+      repo_id: "fixture",
+      intent: "Reject nested repository destination",
+      base_head_sha: head,
+      files: [{
+        path: "docs/guide.md",
+        new_path: "docs/nested/missing/deeper/guide.md",
+        operation: "rename",
+        expected_old_sha256: sha256("# Guide\nSearchable docs\n")
+      }]
+    });
+
+    await expect(service.apply({
+      repo_id: "fixture",
+      patchset_id: prepared.patchset_id,
+      expected_head_sha: head
+    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+
+    await expect(readFile(join(fixture.root, "docs", "guide.md"), "utf8")).resolves.toBe("# Guide\nSearchable docs\n");
+    await expect(access(join(fixture.root, "docs", "nested", "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   test("prepare rejects duplicate paths", async () => {
     const fixture = await createRepoFixture();
     const service = createService(fixture.root);

@@ -11,13 +11,12 @@ import type {
 import { RepoReaderError } from "../runtime/errors.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
 import { CleanupService } from "./cleanup-service.js";
-import { validateRepoPath } from "./path-sandbox.js";
+import { PathSandbox, validateRepoPath } from "./path-sandbox.js";
 import { OperationsPolicy } from "./operations-policy.js";
 import { SecretScanner } from "./secret-scanner.js";
 import { DelegationGateService } from "./delegation-gate-service.js";
 import { GitService } from "./git-service.js";
 import { IntegrationReviewService } from "./integration-review-service.js";
-import { PathSandbox } from "./path-sandbox.js";
 import { runGitBounded } from "./git-exec.js";
 import {
   assertExistingParentWithinRoot,
@@ -67,12 +66,15 @@ type RecoverInput = {
 
 export class GitOperationsService {
   private readonly secretScanner = new SecretScanner();
+  private readonly sandbox: PathSandbox;
 
   constructor(
     private readonly root: string,
     private readonly policy: OperationsPolicy,
     private readonly delegationGate: DelegationGateService = new DelegationGateService(root)
-  ) {}
+  ) {
+    this.sandbox = new PathSandbox(root);
+  }
 
   async validateReviewBoundPaths(paths: string[]): Promise<string[]> {
     this.policy.assertReviewBoundStageCommitAllowed(paths);
@@ -387,9 +389,10 @@ export class GitOperationsService {
 
   private async validateDiscardPaths(paths: string[]): Promise<Array<{ path: string; type: "file" | "directory" }>> {
     this.policy.assertRestoreAllowed(paths);
-    const normalized = await this.validateExplicitPaths(paths, { scanEnvTemplateContent: false });
+    const normalized = paths.map((path) => this.validateExplicitPath(path));
     const discarded: Array<{ path: string; type: "file" | "directory" }> = [];
     for (const path of normalized) {
+      await this.sandbox.assertPathAllowed(path);
       if (isGeneratedOrDependencyPath(path)) {
         throw new RepoReaderError("DISCARD_PATH_NOT_ALLOWED", `Discard path is generated, cached, or dependency-owned: ${path}`);
       }

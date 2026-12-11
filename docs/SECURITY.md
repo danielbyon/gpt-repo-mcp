@@ -70,7 +70,10 @@ write, validation, Git, or cleanup policy for a repository or path.
 ChatGPT supplies a `repo_id`; the server resolves it to a locally approved
 root. Unknown repository ids are rejected.
 
-Every requested path must be relative to that root. The server rejects:
+Every requested path must be relative to that root. The server checks both the
+requested path and its canonical filesystem location. For a missing destination,
+it checks every existing ancestor before creating any missing path segments.
+The server rejects:
 
 - absolute paths and parent-directory traversal;
 - symlinks that escape the approved repository;
@@ -80,8 +83,10 @@ Every requested path must be relative to that root. The server rejects:
 - paths that look like real secrets, credentials, private keys, or environment
   files.
 
-Nested Git repositories and submodules are separate trust boundaries. Register
-them as their own repository id if ChatGPT should access them.
+Nested Git repositories and submodules are separate trust boundaries. A tree
+request can show an exact nested root as a marker, but requests through the
+parent repository cannot read or mutate that root or its descendants. Register
+each nested repository or submodule as a separate `repo_id` to access it.
 
 ## Read Protection
 
@@ -111,6 +116,10 @@ Writes are opt-in per repository. Before changing a file, the server checks:
 Multi-file changes are validated before the first write. If a later write
 fails, GPT Repo MCP attempts to restore files already changed by that operation
 and returns bounded recovery information.
+
+Cleanup checks every target before deleting any of them. It authorizes a path
+through its canonical location, then deletes the requested filesystem entry.
+For an in-root symlink, cleanup removes the link and leaves its target in place.
 
 Secret scanning is defense in depth, not a replacement for a secret manager.
 Do not place real credentials in prompts, source files, examples, or handoff
@@ -187,6 +196,9 @@ be committed.
 
 Recovery is deliberately narrow. It operates on explicit reviewed paths and
 does not hide broad `reset`, `stash`, `checkout`, or `git clean` behavior.
+Server-side discard deletes only after nested-repository boundary checks pass.
+Git restore runs against the approved repository root and follows Git's own
+path and index rules.
 
 ## External Agent Boundary
 
