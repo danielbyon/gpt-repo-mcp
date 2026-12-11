@@ -120,6 +120,23 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
 
   test("positive controls establish fixture access and working in-root Git operations", async () => {
     const fixture = await createFixture("controls");
+    const operationsPolicy = createOperationsPolicy();
+
+    // Stage the in-root control before the external junction becomes a changed repository path.
+    const git = new GitOperationsService(fixture.root, operationsPolicy);
+    await writeFile(join(fixture.root, "docs", "git-control.txt"), "git control\n", "utf8");
+    const stageResult = await git.stage({ paths: ["docs/git-control.txt"], expected_head_sha: fixture.head });
+    expect(stageResult.staged_paths).toEqual(["docs/git-control.txt"]);
+    const staged = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: fixture.root, encoding: "utf8" }).trim();
+    expect(staged).toBe("docs/git-control.txt");
+
+    await writeFile(join(fixture.root, "docs", "in-root.txt"), "modified in-root restore control\n", "utf8");
+    const restoreResult = await git.restorePaths({ paths: ["docs/in-root.txt"], expected_head_sha: fixture.head });
+    expect(restoreResult).toMatchObject({ dry_run: false, restored_paths: ["docs/in-root.txt"] });
+    await expect(readFile(join(fixture.root, "docs", "in-root.txt"), "utf8")).resolves.toBe("in-root control\n");
+    const restoredDiff = execFileSync("git", ["diff", "--name-only", "--", "docs/in-root.txt"], { cwd: fixture.root, encoding: "utf8" }).trim();
+    expect(restoredDiff).toBe("");
+
     await linkExternal(fixture, "docs/external", fixture.outside);
     const externalControl = join(fixture.outside, "permission-control.txt");
     const externalJunctionControl = join(fixture.root, "docs", "external", "permission-control.txt");
@@ -148,26 +165,11 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
     await writer.write({ path: "docs/writer-control.txt", content: "writer control\n" });
     await expect(readFile(join(fixture.root, "docs", "writer-control.txt"), "utf8")).resolves.toBe("writer control\n");
 
-    const operationsPolicy = createOperationsPolicy();
     const cleanup = new CleanupService(fixture.root, operationsPolicy);
     await writeFile(join(fixture.root, ".chatgpt", "tool-tests", "cleanup-control.txt"), "cleanup control\n", "utf8");
     const cleanupResult = await cleanup.cleanup({ paths: [".chatgpt/tool-tests/cleanup-control.txt"] });
     expect(cleanupResult.deleted).toEqual([{ path: ".chatgpt/tool-tests/cleanup-control.txt", type: "file" }]);
     await expect(access(join(fixture.root, ".chatgpt", "tool-tests", "cleanup-control.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-
-    const git = new GitOperationsService(fixture.root, operationsPolicy);
-    await writeFile(join(fixture.root, "docs", "git-control.txt"), "git control\n", "utf8");
-    const stageResult = await git.stage({ paths: ["docs/git-control.txt"], expected_head_sha: fixture.head });
-    expect(stageResult.staged_paths).toEqual(["docs/git-control.txt"]);
-    const staged = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: fixture.root, encoding: "utf8" }).trim();
-    expect(staged).toBe("docs/git-control.txt");
-
-  await writeFile(join(fixture.root, "docs", "in-root.txt"), "modified in-root restore control\n", "utf8");
-  const restoreResult = await git.restorePaths({ paths: ["docs/in-root.txt"], expected_head_sha: fixture.head });
-  expect(restoreResult).toMatchObject({ dry_run: false, restored_paths: ["docs/in-root.txt"] });
-  await expect(readFile(join(fixture.root, "docs", "in-root.txt"), "utf8")).resolves.toBe("in-root control\n");
-  const restoredDiff = execFileSync("git", ["diff", "--name-only", "--", "docs/in-root.txt"], { cwd: fixture.root, encoding: "utf8" }).trim();
-  expect(restoredDiff).toBe("");
 
     const interactionStore = new DelegationInteractionStore(fixture.root);
     const interactionRunId = "2026-12-09T120000Z-cross-volume-control";
@@ -197,7 +199,7 @@ describe.skipIf(!qualificationEnabled)("Windows cross-volume approved-root conta
       cleanupDelete: true,
       gitInitHead: fixture.head,
       gitStage: staged,
-    gitRestore: true,
+      gitRestore: true,
       interactionStoreWrite: true
     };
   });
