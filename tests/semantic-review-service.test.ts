@@ -84,6 +84,20 @@ describe("SemanticReviewService", () => {
     expect(result.ship_readiness.status).toBe("ready");
   });
 
+  test("rejects Git diff content from a parent-tracked nested repository path", async () => {
+    const root = await baseFixture();
+    const nestedRoot = join(root, "docs", "nested");
+    const nestedFile = join(nestedRoot, "owned.md");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "parent baseline\n");
+    await execFileAsync("git", ["add", "-f", "--", "docs/nested/owned.md"], { cwd: root });
+    await execFileAsync("git", ["commit", "-qm", "track nested path"], { cwd: root });
+    await execFileAsync("git", ["init", "-q"], { cwd: nestedRoot });
+    await writeFile(nestedFile, "nested changed content\n");
+
+    await expect(review(root)).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+  });
+
   test("links failed validation to failure diagnosis without treating low-confidence findings as blockers", async () => {
     const root = await baseFixture();
     await writeFile(join(root, "src", "api.ts"), "export interface ApiResponse { ok: boolean }\nexport function handle(): string { return 'changed'; }\n");

@@ -88,12 +88,38 @@ describe("GitService", () => {
     }
   });
 
+  test("preflights tracked path identities before asking Git for diff content", async () => {
+    const root = await createGitFixture();
+    await writeFile(join(root, "src", "app.ts"), "export const app = 2;\n");
+    const runGit = vi.spyOn(gitExec, "runGitBounded");
+
+    try {
+      await new GitService(root).diff({}, DEFAULT_DIFF_BUDGET);
+
+      expect(runGit).toHaveBeenCalledTimes(3);
+      expect(runGit.mock.calls.map(([input]) => input.args)).toEqual([
+        expect.arrayContaining(["ls-files", "--stage", "-z"]),
+        expect.arrayContaining(["diff", "--name-status", "-z"]),
+        expect.arrayContaining(["diff", "--unified=3"])
+      ]);
+      expect(runGit.mock.calls[0]?.[0]).toMatchObject({ max_stdout_bytes: 16 * 1024 * 1024, capture_stdout_bytes: true });
+    } finally {
+      runGit.mockRestore();
+    }
+  });
+
   test.skipIf(process.platform !== "linux")("rejects a Git-discovered path with invalid UTF-8 bytes", async () => {
     const root = await createGitFixture();
     const path = Buffer.concat([Buffer.from(join(root, "src") + "/"), Buffer.from([0xff])]);
     await writeFile(path, "invalid UTF-8 filename\n");
+    await git(root, ["add", "-A"]);
 
-    await expect(new GitService(root).worktreeFingerprint()).rejects.toMatchObject({
+    const service = new GitService(root);
+    await expect(service.status()).rejects.toMatchObject({ code: "PATH_IDENTITY_REJECTED" });
+    await expect(service.worktreeFingerprint()).rejects.toMatchObject({
+      code: "PATH_IDENTITY_REJECTED"
+    });
+    await expect(service.diff({ staged: true }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({
       code: "PATH_IDENTITY_REJECTED"
     });
   });
@@ -126,6 +152,95 @@ describe("GitService", () => {
     await expect(new GitService(root).diff({ paths: ["../outside.ts"] }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({
       code: "PATH_TRAVERSAL_REJECTED"
     } satisfies Partial<RepoReaderError>);
+  });
+
+  test("rejects diff pathsets that select changed files beneath a nested repository", async () => {
+    const root = await createGitFixture();
+    const nestedRoot = join(root, "docs", "nested");
+    const nestedFile = join(nestedRoot, "owned.md");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(join(root, "docs", "sibling.md"), "sibling baseline\n");
+    await writeFile(nestedFile, "nested baseline\n");
+    await git(root, ["add", "-f", "--", "docs/sibling.md", "docs/nested/owned.md"]);
+    await git(root, ["commit", "-m", "track directory diff controls"]);
+    await writeFile(join(root, "docs", "sibling.md"), "sibling changed\n");
+    await writeFile(nestedFile, "nested changed\n");
+
+    const service = new GitService(root);
+    await expect(service.diff({ paths: ["docs"] }, DEFAULT_DIFF_BUDGET)).resolves.toMatchObject({
+      files: expect.arrayContaining([
+        expect.objectContaining({ path: "docs/sibling.md" }),
+        expect.objectContaining({ path: "docs/nested/owned.md" })
+      ])
+    });
+
+    await git(nestedRoot, ["init"]);
+
+    const runGit = vi.spyOn(gitExec, "runGitBounded");
+    try {
+      await expect(service.diff({ paths: ["docs"] }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({
+        code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+      });
+      expect(runGit).toHaveBeenCalledTimes(1);
+      expect(runGit).toHaveBeenCalledWith(expect.objectContaining({
+        args: expect.arrayContaining(["ls-files", "--stage", "-z"]),
+        capture_stdout_bytes: true
+      }));
+    } finally {
+      runGit.mockRestore();
+    }
+    await expect(service.diff({ paths: ["docs/nested/owned.md"] }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+    await expect(service.diff({}, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
+  });
+
+  test.skipIf(process.platform === "win32")("rejects diff when a Git path would normalize to a different filesystem name", async () => {
+    const root = await createGitFixture();
+    const nestedRoot = join(root, "docs", "nested\\repo");
+    const nestedFile = join(nestedRoot, "owned.md");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "parent baseline\n");
+    await git(root, ["add", "-f", "--", "docs/nested\\repo/owned.md"]);
+    await git(root, ["commit", "-m", "track literal backslash path"]);
+    await writeFile(nestedFile, "nested changed\n");
+
+    await expect(new GitService(root).diff({ paths: ["docs"] }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({
+      code: "PATH_IDENTITY_REJECTED"
+    });
+  });
+
+  test("preflights historical diff trees while retaining a safe exact-path comparison", async () => {
+    const root = await createGitFixture();
+    const nestedRoot = join(root, "docs", "nested");
+    const nestedFile = join(nestedRoot, "owned.md");
+    const destination = join(root, "docs", "outside.md");
+    await mkdir(nestedRoot, { recursive: true });
+    await writeFile(nestedFile, "nested-only content\n");
+    await git(root, ["add", "-f", "--", "docs/nested/owned.md"]);
+    await git(root, ["commit", "-m", "add nested tracked path"]);
+    const base = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
+
+    await rename(nestedFile, destination);
+    await writeFile(destination, "ordinary-only content\n");
+    await git(root, ["add", "-A"]);
+    await git(root, ["commit", "-m", "move path outside nested root"]);
+    const compare = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
+    await git(nestedRoot, ["init"]);
+
+    const service = new GitService(root);
+    await expect(service.diff({
+      base,
+      compare,
+      paths: ["docs/outside.md"]
+    }, DEFAULT_DIFF_BUDGET)).resolves.toMatchObject({
+      files: [expect.objectContaining({ path: "docs/outside.md", status: "added" })]
+    });
+    await expect(service.diff({ base, compare }, DEFAULT_DIFF_BUDGET)).rejects.toMatchObject({
+      code: "NESTED_REPOSITORY_BOUNDARY_REJECTED"
+    });
   });
 
   test("truncates large diffs with warning", async () => {
