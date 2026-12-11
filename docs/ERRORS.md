@@ -3,8 +3,9 @@
 Use this reference when troubleshooting a tool call or integrating an MCP
 client with GPT Repo MCP.
 
-This inventory documents the stable error codes returned through the shared
-error envelope.
+This page is a selected guide to stable error codes returned through the shared
+error envelope; it is not exhaustive. The complete set is defined by
+[`RepoReaderErrorCode`](../src/runtime/errors.ts).
 
 All tool errors return:
 
@@ -26,7 +27,7 @@ All tool errors return:
 
 `error.diagnostics` is optional. Some write and git-operation errors include safe machine-readable diagnostics such as repo-relative applied or rolled-back paths, HEAD SHAs, or recovery hints. Diagnostics never include file contents, snippets, raw diffs, secret values, absolute paths, environment values, raw command output, or stack traces.
 
-## Inventory
+## Selected codes
 
 | Code | Meaning |
 | --- | --- |
