@@ -3,8 +3,9 @@ import { access, mkdir, mkdtemp, readFile, rename, symlink, writeFile } from "no
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { GitOperationsService } from "../src/services/git-operations-service.js";
+import { GitService } from "../src/services/git-service.js";
 import { OperationsPolicy } from "../src/services/operations-policy.js";
 
 const execFileAsync = promisify(execFile);
@@ -92,17 +93,23 @@ describe("GitOperationsService", () => {
     const service = createService(fixture.root);
     const parentIndexBefore = await stagedPaths(fixture.root);
     const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+    const fingerprintSpy = vi.spyOn(GitService.prototype, "contentFingerprint");
 
-    await expect(service.stage({
-      paths: ["docs/a.md"],
-      expected_head_sha: fixture.parentHead
-    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
-    await expect(service.stageCommit({
-      paths: ["docs/a.md"],
-      message: "Stage an ordinary sibling",
-      expected_head_sha: fixture.parentHead,
-      dry_run: true
-    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    try {
+      await expect(service.stage({
+        paths: ["docs/a.md"],
+        expected_head_sha: fixture.parentHead
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      await expect(service.stageCommit({
+        paths: ["docs/a.md"],
+        message: "Stage an ordinary sibling",
+        expected_head_sha: fixture.parentHead,
+        dry_run: true
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      expect(fingerprintSpy).not.toHaveBeenCalled();
+    } finally {
+      fingerprintSpy.mockRestore();
+    }
 
     await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
@@ -517,12 +524,18 @@ describe("GitOperationsService", () => {
     await git(fixture.root, ["add", "--", "docs/a.md"]);
     const parentIndexBefore = await stagedPaths(fixture.root);
     const nestedIndexBefore = await stagedPaths(fixture.nestedRoot);
+    const fingerprintSpy = vi.spyOn(GitService.prototype, "contentFingerprint");
 
-    await expect(service.commit({
-      message: "Commit an ordinary sibling",
-      expected_head_sha: fixture.parentHead,
-      expected_staged_paths: ["docs/a.md"]
-    })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+    try {
+      await expect(service.commit({
+        message: "Commit an ordinary sibling",
+        expected_head_sha: fixture.parentHead,
+        expected_staged_paths: ["docs/a.md"]
+      })).rejects.toMatchObject({ code: "NESTED_REPOSITORY_BOUNDARY_REJECTED" });
+      expect(fingerprintSpy).not.toHaveBeenCalled();
+    } finally {
+      fingerprintSpy.mockRestore();
+    }
 
     await expect(headSha(fixture.root)).resolves.toBe(fixture.parentHead);
     await expect(headSha(fixture.nestedRoot)).resolves.toBe(fixture.nestedHead);
