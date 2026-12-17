@@ -43,7 +43,8 @@ const scanRoots = [
   "src/",
   "scripts/",
   "tools/",
-  "AGENTS.md"
+  "AGENTS.md",
+  "plugins/"
 ];
 
 const excludedScanPaths = [

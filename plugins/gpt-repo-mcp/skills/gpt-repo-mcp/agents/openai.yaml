@@ -1,0 +1,3 @@
+interface:
+  display_name: "GPT Repo MCP Operations"
+  short_description: "Administer GPT Repo MCP registrations, activation, and recovery"

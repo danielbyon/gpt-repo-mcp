@@ -57,7 +57,8 @@
     "predev": "node scripts/build-windows-process-host.mjs && node scripts/build-windows-configuration-admin-host.mjs",
     "pretest": "node scripts/build-windows-process-host.mjs && node scripts/build-windows-process-host.mjs --test && node scripts/build-windows-configuration-admin-host.mjs && node scripts/build-windows-configuration-admin-host.mjs --test && node scripts/build-configuration-publisher.mjs && node scripts/build-configuration-publisher.mjs --test",
     "issue:ready": "node scripts/check-issue-readiness.mjs",
-    "test:issue-readiness": "node --test scripts/tests/issue-readiness-checks.mjs"
+    "test:issue-readiness": "node --test scripts/tests/issue-readiness-checks.mjs",
+    "check:skill-consistency": "node scripts/check-skill-consistency.mjs ."
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

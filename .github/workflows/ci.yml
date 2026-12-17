@@ -295,3 +295,65 @@ jobs:
           tests/failure-diagnose-service.test.ts tests/semantic-review-service.test.ts tests/integration-review-service.test.ts
           --reporter=verbose
           --testTimeout=15000
+
+  release-validation:
+    name: Node 26.x / Release candidate validation
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      attestations: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Skill consistency
+        run: npm run check:skill-consistency
+
+      - name: Setup Python release validators
+        run: python3 -m pip install --disable-pip-version-check "pyyaml==6.0.3" "jsonschema==4.25.1"
+
+      - name: Validate exact release candidate
+        if: startsWith(github.head_ref, 'skill-release/prepare-')
+        run: python3 -I scripts/native_skill_release.py validate-candidate --base-sha "${{ github.event.pull_request.base.sha }}" --bridge "${{ github.sha }}"
+
+      - name: Validate catalog promotion
+        run: python3 -I scripts/native_skill_release.py validate-catalog-promotion --base-sha "${{ github.event.pull_request.base.sha }}" --integration-sha "${{ github.sha }}"
+
+      - name: Public hygiene
+        run: npm run check:public
+
+  skill-release-controller:
+    name: Node 26.x / Skill release controller
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+
+      - name: Setup Python release validators
+        run: python3 -m pip install --disable-pip-version-check "pyyaml==6.0.3" "jsonschema==4.25.1"
+
+      - name: Native Skill release controller contracts
+        run: python3 -m unittest discover -s tests -p 'test_native_skill_release.py' -v
+
+      - name: Portable plugin and catalog contract checks
+        run: python3 -m unittest discover -s tests -p 'test_native_plugin.py' -v

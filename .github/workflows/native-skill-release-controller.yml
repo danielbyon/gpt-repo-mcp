@@ -1,0 +1,227 @@
+name: Native Skill release controller
+run-name: >-
+  Native Skill release ${{ inputs.operation == 'reconcile' &&
+  format('reconcile {0} {1} {2} {3} {4}', inputs.release_id, inputs.tag, inputs.target_sha,
+  inputs.preparation_pr, inputs.check_run_id) || inputs.operation || 'publication relay' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Prepare a draft, prepare and publish, or reconcile one exact published release
+        required: true
+        type: choice
+        options:
+          - draft
+          - publish
+          - reconcile
+      version:
+        description: Desired unused final SemVer, required for draft and publish
+        required: false
+        type: string
+      source_ref:
+        description: Optional integrated branch or full commit SHA; defaults to authenticated main
+        required: false
+        type: string
+      release_id:
+        description: Exact existing release ID for a separately authorized D17 reconciliation
+        required: false
+        type: string
+      tag:
+        description: Exact final SemVer tag for D17 reconciliation
+        required: false
+        type: string
+      target_sha:
+        description: Exact immutable release target for D17 reconciliation
+        required: false
+        type: string
+      preparation_pr:
+        description: Exact merged preparation PR in the durable release record
+        required: false
+        type: string
+      check_run_id:
+        description: Exact App-authored preparation Check Run ID
+        required: false
+        type: string
+  workflow_run:
+    workflows:
+      - Native Skill release event relay
+    types:
+      - completed
+
+permissions: {}
+
+concurrency:
+  group: native-skill-release-${{ github.repository }}
+  queue: max
+
+jobs:
+  authorize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify trusted workflow and original actor records
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PATH: ${{ github.event_path }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REF: ${{ github.ref }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          OPERATION: ${{ inputs.operation }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          TAG: ${{ inputs.tag }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          PREPARATION_PR: ${{ inputs.preparation_pr }}
+          CHECK_RUN_ID: ${{ inputs.check_run_id }}
+          OWNER_ID: "327737"
+        run: |
+          set -euo pipefail
+          test "$REF" = "refs/heads/main"
+          test "$WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/native-skill-release-controller.yml@refs/heads/main"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          printf '%s\n' "$run" | jq -e \
+            --argjson owner "$OWNER_ID" --argjson attempt "$RUN_ATTEMPT" \
+            --arg path ".github/workflows/native-skill-release-controller.yml" \
+            --arg workflow_sha "$WORKFLOW_SHA" \
+            '.id == (env.RUN_ID | tonumber)
+             and .run_attempt == $attempt and .run_attempt == 1
+             and .head_branch == "main" and .path == $path
+             and .head_sha == $workflow_sha
+             and .actor.id == $owner and .triggering_actor.id == $owner' >/dev/null
+          main=$(gh api "repos/$GITHUB_REPOSITORY/branches/main")
+          printf '%s\n' "$main" | jq -e --arg workflow_sha "$WORKFLOW_SHA" \
+            '.commit.sha == $workflow_sha' >/dev/null
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$OPERATION" in
+              draft|publish) test -n "$VERSION" ;;
+              reconcile)
+                test -n "$RELEASE_ID" && test -n "$TAG" && test -n "$TARGET_SHA"
+                test -n "$PREPARATION_PR" && test -n "$CHECK_RUN_ID"
+                ;;
+              *) echo "unsupported release operation" >&2; exit 1 ;;
+            esac
+            {
+              printf 'authorized_run=%s\n' "$RUN_ID"
+              printf 'run_attempt=%s\n' "$RUN_ATTEMPT"
+              printf 'owner_id=%s\n' "$OWNER_ID"
+              printf 'operation=%s\n' "$OPERATION"
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$EVENT_NAME" = "workflow_run" ]; then
+            source_id=$(jq -er '.workflow_run.id' "$EVENT_PATH")
+            source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source_id")
+            printf '%s\n' "$source" | jq -e \
+              --argjson owner "$OWNER_ID" \
+              --arg path ".github/workflows/release-event-relay.yml" \
+              '.event == "release" and .run_attempt == 1 and .conclusion == "success"
+               and .path == $path and .head_repository.full_name == env.GITHUB_REPOSITORY
+               and .actor.id == $owner and .triggering_actor.id == $owner' >/dev/null
+            printf 'relay_run_id=%s\nrelay_run_attempt=1\n' "$source_id" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "unsupported event" >&2
+            exit 1
+          fi
+
+  operate:
+    needs: authorize
+    if: needs.authorize.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    environment: release-administration
+    permissions:
+      actions: read
+      attestations: read
+      checks: read
+      contents: write
+      pull-requests: read
+      statuses: read
+    steps:
+      - name: Check out the trusted controller revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+
+      - name: Create the narrowly scoped release App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-administration: read
+          permission-checks: write
+          permission-pull-requests: write
+
+      - name: Verify the installed App permission manifest
+        id: installation
+        env:
+          APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+          EXPECTED_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          INSTALLATION: ${{ steps.app-token.outputs.installation-id }}
+        run: |
+          node <<'NODE'
+          const {sign} = require('node:crypto')
+          const {appendFileSync} = require('node:fs')
+          const env = process.env
+          const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+          const now = Math.floor(Date.now() / 1000)
+          const message = encode({alg: 'RS256', typ: 'JWT'}) + '.' +
+            encode({iat: now - 60, exp: now + 120, iss: env.APP_ID})
+          const jwt = message + '.' + sign('sha256', Buffer.from(message), env.APP_KEY).toString('base64url')
+          async function inspect() {
+            const response = await fetch('https://api.github.com/repos/' + env.GITHUB_REPOSITORY + '/installation',
+              {headers: {Authorization: 'Bearer ' + jwt}, redirect: 'error'})
+            if (!response.ok) throw Error('Installation inspection failed')
+            const app = await response.json()
+            if (String(app.id) !== env.INSTALLATION || String(app.app_id) !== env.APP_ID ||
+                app.app_slug !== env.APP_SLUG || env.APP_SLUG !== env.EXPECTED_SLUG ||
+                app.repository_selection !== 'selected' || app.suspended_at !== null)
+              throw Error('Unexpected release App installation')
+            appendFileSync(env.GITHUB_OUTPUT, 'permissions=' + JSON.stringify(app.permissions) + '\n')
+          }
+          inspect().catch(() => { process.exitCode = 1 })
+          NODE
+
+      - name: Prepare, verify, and promote the exact release operation
+        env:
+          QUALIFIED_FIXTURE_SHA: ${{ vars.QUALIFIED_FIXTURE_SHA }}
+          RELEASE_COMPATIBILITY_HOLD: ${{ vars.RELEASE_COMPATIBILITY_HOLD }}
+          RELEASE_INSTALLATION_PERMISSIONS: ${{ steps.installation.outputs.permissions }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PATH: ${{ github.event_path }}
+          OPERATION: ${{ inputs.operation }}
+          VERSION: ${{ inputs.version }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          TAG: ${{ inputs.tag }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          PREPARATION_PR: ${{ inputs.preparation_pr }}
+          CHECK_RUN_ID: ${{ inputs.check_run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            source_id=$(jq -er '.workflow_run.id' "$EVENT_PATH")
+            python3 scripts/native_skill_release.py published-event --source-run-id "$source_id"
+          elif [ "$OPERATION" = "reconcile" ]; then
+            python3 scripts/native_skill_release.py reconcile \
+              --release-id "$RELEASE_ID" --tag "$TAG" --target-sha "$TARGET_SHA" \
+              --preparation-pr "$PREPARATION_PR" --check-run-id "$CHECK_RUN_ID"
+          else
+            args=(prepare --version "$VERSION" --operation "$OPERATION")
+            if [ -n "$SOURCE_REF" ]; then args+=(--source-ref "$SOURCE_REF"); fi
+            python3 scripts/native_skill_release.py "${args[@]}"
+          fi
