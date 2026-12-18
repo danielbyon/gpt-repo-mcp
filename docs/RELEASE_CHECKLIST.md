@@ -64,10 +64,14 @@ Review any full-audit development advisory against
 - Use a concise title and release notes based on `CHANGELOG.md`.
 - Explain user-visible improvements and migration steps before implementation
   details.
-- Create the version tag from the reviewed release commit.
-- Wait for required CI checks before publishing the release.
-- After publishing, verify the tag, release assets, README links, and install
-  instructions from the public repository.
+- Use the native release controller on `main` for shared server and Skill
+  releases. Follow `docs/skill-releases.md` for its draft, publish, recovery, and
+  catalog-promotion steps.
+- Do not create or move version tags or publish a release by hand. The controller
+  binds publication to the reviewed candidate and verifies the release before
+  promotion.
+- After the controller completes, verify the immutable tag and release, catalog,
+  README links, and install instructions from the public repository.
 
 ## npm Publication
 

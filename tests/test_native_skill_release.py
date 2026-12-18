@@ -1697,9 +1697,11 @@ class CatalogPromotionCITests(unittest.TestCase):
             controller.github.list_releases = Mock(return_value=[])
             controller.github.close_pull_request = Mock()
 
+            prepared = Mock(source_sha=fixture.initial)
+
             with self.assertRaisesRegex(release.ReleaseError, "no longer newer than current v2.0.0"):
                 controller._refresh_preparation_base(
-                    fixture.initial, release.Version.parse("1.5.0"), {"number": 71},
+                    prepared, release.Version.parse("1.5.0"), {"number": 71},
                 )
 
             controller.github.close_pull_request.assert_called_once_with(71)
@@ -1993,6 +1995,51 @@ class ReleaseStatePreparationTests(unittest.TestCase):
             state = "preparation-merged"
             result = release.ReleaseController._previous(controller, "a" * 40, state)
         self.assertIsNone(result)
+
+    def test_initial_candidate_qualification_survives_recovery_states(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        prepared = release.PreparedRevision(
+            "a" * 40, "b" * 40, "c" * 40, "d" * 40,
+            "e" * 40, "f" * 40, "1" * 40, "2" * 40, None,
+        )
+        recovery_states = (
+            "historical-tags-only", "preparation-interrupted", "preparation-merged",
+            "draft-created", "published-not-promoted", "qualified-and-promoted",
+        )
+        disposition = "focused-pass:issuecomment-42"
+        source = {"compatibility": disposition, "affected_hosts": ["Codex"]}
+        controller._initial_release = lambda state: release.ReleaseController._initial_release(
+            controller, state)
+        controller._initial_compatibility = Mock(return_value=disposition)
+
+        for observed_state in recovery_states:
+            with self.subTest(state=observed_state):
+                controller._release_state.return_value = observed_state
+                state = release.ReleaseController._release_state_for_preparation(
+                    controller, release.Version.parse("1.0.0"), prepared,
+                )
+                self.assertEqual(state, "preparation-merged")
+                self.assertEqual(
+                    release.ReleaseController._compatibility(
+                        controller, source, prepared.source_sha, state),
+                    disposition,
+                )
+
+        self.assertEqual(controller._initial_compatibility.call_count, len(recovery_states))
+        later_preparation = release.PreparedRevision(
+            "a" * 40, "b" * 40, "c" * 40, "d" * 40,
+            "e" * 40, "f" * 40, "1" * 40, "2" * 40, "v1.0.0",
+        )
+        controller._release_state.return_value = "qualified-and-promoted"
+        state = release.ReleaseController._release_state_for_preparation(
+            controller, release.Version.parse("1.1.0"), later_preparation,
+        )
+        self.assertEqual(state, "qualified-and-promoted")
+        with self.assertRaisesRegex(release.ReleaseError, "Missing exact compatibility baseline"):
+            release.ReleaseController._compatibility(
+                controller, {"compatibility": "reuse", "affected_hosts": ["Codex"]},
+                later_preparation.source_sha, state,
+            )
 
 
 

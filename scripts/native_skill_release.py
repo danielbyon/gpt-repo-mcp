@@ -2041,7 +2041,7 @@ class ReleaseController:
         self.github.app_permissions()
         return main_sha, required
 
-    def _refresh_preparation_base(self, source_sha: str, version: Version,
+    def _refresh_preparation_base(self, prepared: PreparedRevision, version: Version,
                                   stale_pr: dict[str, Any]) -> tuple[str, str | None]:
         """Refresh the main base and recheck the version floor before replacement."""
         current = self.github.api(f"/repos/{self.repository}/branches/main", token="github")
@@ -2053,7 +2053,7 @@ class ReleaseController:
             self.github.close_pull_request(stale_pr["number"])
             raise ReleaseError("Protected main advanced while refreshing the preparation base")
         floor = _version_floor(
-            self.git, self.github, source_sha, main_sha,
+            self.git, self.github, prepared.source_sha, main_sha,
             _load_catalog(self.git, main_sha),
         )
         if version <= floor:
@@ -2061,7 +2061,8 @@ class ReleaseController:
             raise ReleaseError(
                 f"Requested version v{version} is no longer newer than current v{floor}"
             )
-        return main_sha, self._previous(source_sha, self._release_state(version))
+        state = self._release_state_for_preparation(version, prepared)
+        return main_sha, self._previous(prepared.source_sha, state)
 
     def resolve_source(self, source_ref: str | None, main_sha: str) -> str:
         """Resolve a full SHA or branch name once, without checking out selected source."""
@@ -2295,7 +2296,11 @@ class ReleaseController:
         version = Version.parse(tag[1:])
         floor = _version_floor(self.git, self.github, record["source_sha"], main,
                                _load_catalog(self.git, main))
-        if version != floor or self._previous(record["source_sha"], self._release_state(version)) != _prepared(record).previous_tag:
+        prepared = _prepared(record)
+        if version != floor:
+            raise ReleaseError("Stale version or release-note predecessor")
+        state = self._release_state_for_preparation(version, prepared)
+        if self._previous(record["source_sha"], state) != prepared.previous_tag:
             raise ReleaseError("Stale version or release-note predecessor")
         self.github.app_permissions()
         if (validate_protection(self.github.rulesets(), "main", "main") != required
@@ -2401,7 +2406,7 @@ class ReleaseController:
                 self.github.wait_for_required_checks(pr["number"], required)
             except ReleaseError:
                 latest_sha, latest_previous_tag = self._refresh_preparation_base(
-                    current_prepared.source_sha, version, pr,
+                    current_prepared, version, pr,
                 )
                 if refresh == 0 and latest_sha != current_prepared.base_sha:
                     prior_pr = pr
@@ -2443,7 +2448,7 @@ class ReleaseController:
                 raise ReleaseError("Existing preparation PR has a conflicting durable record")
             self.github.update_pull_request_body(pr["number"], body)
             latest_sha, latest_previous_tag = self._refresh_preparation_base(
-                current_prepared.source_sha, version, pr,
+                current_prepared, version, pr,
             )
             if latest_previous_tag != current_prepared.previous_tag:
                 self.github.close_pull_request(pr["number"])
@@ -2860,7 +2865,8 @@ class ReleaseController:
         prepared = _prepared(record)
         version = Version.parse(record["version"][1:])
         validate_prepared_lineage(self.git, prepared, version, self.repository)
-        if self._previous(prepared.source_sha, self._release_state(version)) != prepared.previous_tag:
+        state = self._release_state_for_preparation(version, prepared)
+        if self._previous(prepared.source_sha, state) != prepared.previous_tag:
             return False
         main_sha = self.github.api(f"/repos/{self.repository}/branches/main",
                                    token="github")["commit"]["sha"]
@@ -2871,7 +2877,7 @@ class ReleaseController:
         if (source["number"] != int(record["source_pr"])
                 or source["acceptance"] != record["source_acceptance"]
                 or normalize_check_evidence(checks) != evidence["source"]
-                or self._compatibility(source, prepared.source_sha, self._release_state(version)) != record["compatibility"]):
+                or self._compatibility(source, prepared.source_sha, state) != record["compatibility"]):
             return False
         pr = self.github.api(f"/repos/{self.repository}/pulls/{preparation_pr}", token="github")
         branch = f"skill-release/prepare-v{version}-{record['operation_run_id']}"
@@ -3110,6 +3116,19 @@ class ReleaseController:
         if catalog_tag:
             return "qualified-and-promoted"
         return "published-not-promoted"
+
+    def _release_state_for_preparation(self, version: Version,
+                                       prepared: PreparedRevision) -> str:
+        """Retain first-release qualification for this candidate during recovery.
+
+        The prepared record captures its applicable predecessor. Later draft,
+        publication, and promotion states do not change that candidate's
+        qualification basis.
+        """
+        state = self._release_state(version)
+        if prepared.previous_tag is None:
+            return "preparation-merged"
+        return state
 
     def _initial_release(self, state):
         """True while the first plugin release has no qualified predecessor.
