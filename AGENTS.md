@@ -2,22 +2,15 @@
 
 Repository-wide maintenance requirements for agents and maintainers.
 
-## Skill impact assessment
+## Skill impact
 
-Every change that touches architecture, module responsibilities, public MCP
-tool names or schemas, connect-gpt commands, flags, or behavior, configuration
-source selection, policy modes, the permission model, activation or hot-reload
-behavior, or administrative recovery contracts must assess the first-party
-skill at plugins/gpt-repo-mcp/ within the same change.
+When a change affects architecture, module responsibilities, public MCP tool
+names or schemas, connect-gpt commands, configuration, source selection, policy
+modes, permissions, activation, hot-reload, or administrative recovery, consider
+whether the first-party skill at plugins/gpt-repo-mcp/ also needs an update.
 
-If the change affects the skill, update the affected skill instructions,
-references, and contract tests in the same pull request. If it does not, state
-that assessment in the pull request description. No separate record schema is
-needed.
-
-Reviewers validate the assessment against the diff. A missing, vacuous, or
-incorrect assessment is a review finding. The existence of an assessment alone
-does not make a change acceptable.
+When the skill is affected, update its instructions, references, and contract
+tests in the same change.
 
 ## Automated consistency checks
 
@@ -28,12 +21,12 @@ moved. Resolve both in the same change.
 
 The check distinguishes four cases. A broken machine-verifiable reference fails
 automatically. A potentially relevant contract change requires an explicit
-impact assessment in the pull request. A semantic architecture or ownership
-change is verified by the reviewer. A mechanical release metadata update is
-enforced by the dedicated release metadata contract.
+review against the Skill contract. A semantic architecture or ownership change
+is verified by the reviewer. A mechanical release metadata update is enforced
+by the dedicated release metadata contract.
 
-Adding an unrelated MCP tool triggers the assessment requirement. It does not
-require changing skill instructions.
+Adding an unrelated MCP tool requires no Skill change unless it affects the
+shipped contract.
 
 ## Boundaries
 

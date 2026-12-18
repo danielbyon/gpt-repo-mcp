@@ -46,6 +46,37 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 ATTESTATION_AVAILABILITY_BUDGET = 5 * 60
 ATTESTATION_RETRY_INTERVAL = 10
 NATIVE_VERIFY_COMMAND_TIMEOUT = 90
+
+
+class _DuplicateJSONKey(ValueError):
+    """Identify duplicate object keys in JSON that Python would otherwise accept."""
+
+
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateJSONKey(key)
+        result[key] = value
+    return result
+
+
+def _decode_json_without_duplicates(raw: bytes, label: str) -> Any:
+    """Decode JSON while rejecting duplicate keys at every object depth."""
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_object)
+    except _DuplicateJSONKey as error:
+        raise ReleaseError(f"{label} contains duplicate JSON keys") from error
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ReleaseError(f"{label} is invalid JSON") from error
+
+
+def _decode_json_object_without_duplicates(raw: bytes, label: str) -> dict[str, Any]:
+    """Decode an unambiguous JSON object and reject other top-level shapes."""
+    parsed = _decode_json_without_duplicates(raw, label)
+    if not isinstance(parsed, dict):
+        raise ReleaseError(f"{label} must be a JSON object")
+    return parsed
 RECORD_START = "<!-- native-skill-release-record-v1"
 RECORD_END = "native-skill-release-record-v1 -->"
 COMPATIBILITY_DISPOSITION = (
@@ -295,7 +326,9 @@ def update_package_metadata(
     manifest_path = f"{PACKAGE}/plugin.json"
     if manifest_path not in files:
         raise ReleaseError(f"Source is missing {manifest_path}")
-    manifest = _decode_json(files[manifest_path], "Plugin manifest")
+    manifest = _decode_json_object_without_duplicates(
+        files[manifest_path], "Plugin manifest",
+    )
     old_version = manifest.get("version")
     if manifest.get("name") != "gpt-repo-mcp" or not isinstance(old_version, str):
         raise ReleaseError("Plugin manifest identity or version is invalid")
@@ -327,7 +360,9 @@ def update_package_metadata(
     # lockfile entries must remain byte-identical.
     package_path = "package.json"
     if package_path in files:
-        package = _decode_json(files[package_path], "Root package manifest")
+        package = _decode_json_object_without_duplicates(
+            files[package_path], "Root package manifest",
+        )
         if package.get("version") != old_version:
             raise ReleaseError("Root package version does not match the development version")
         package_text = files[package_path].decode("utf-8")
@@ -341,7 +376,7 @@ def update_package_metadata(
 
     lock_path = "package-lock.json"
     if lock_path in files:
-        lock = _decode_json(files[lock_path], "Root lockfile")
+        lock = _decode_json_without_duplicates(files[lock_path], "Root lockfile")
         top = lock.get("version")
         root_entry = lock.get("packages", {}).get("", {}).get("version")
         if top != old_version or root_entry != old_version:
@@ -368,7 +403,12 @@ def update_package_metadata(
             r'\g<1>"' + str(version) + r'"\g<2>', lock_text, count=1)
         if root_count != 1:
             raise ReleaseError("Lockfile root package version field is missing or duplicated")
-        rewritten = _decode_json(lock_text.encode("utf-8"), "Rewritten lockfile")
+        rewritten = _decode_json_without_duplicates(
+            lock_text.encode("utf-8"), "Rewritten lockfile",
+        )
+        if (rewritten.get("version") != str(version)
+                or rewritten.get("packages", {}).get("", {}).get("version") != str(version)):
+            raise ReleaseError("Lockfile rewrite did not update both exact root version fields")
         dependency_after = {
             name: entry.get("version")
             for name, entry in rewritten.get("packages", {}).items() if name
@@ -398,7 +438,9 @@ def update_package_metadata(
 def validate_package_metadata(files: dict[str, bytes], version: Version,
                               repository: str) -> None:
     """Check all current package identities against the requested immutable tag."""
-    manifest = _decode_json(files[f"{PACKAGE}/plugin.json"], "Plugin manifest")
+    manifest = _decode_json_object_without_duplicates(
+        files[f"{PACKAGE}/plugin.json"], "Plugin manifest",
+    )
     if manifest.get("name") != "gpt-repo-mcp" or manifest.get("version") != str(version):
         raise ReleaseError("Package manifest does not match the requested release")
     for skill in SKILLS:
@@ -422,7 +464,9 @@ def select_previous_tag(git: GitRepository, source_sha: str) -> str | None:
         if version is None or not git.is_ancestor(commit, source_sha):
             continue
         try:
-            manifest = _decode_json(git.show(commit, f"{PACKAGE}/plugin.json"), "Tagged plugin manifest")
+            manifest = _decode_json_object_without_duplicates(
+                git.show(commit, f"{PACKAGE}/plugin.json"), "Tagged plugin manifest",
+            )
         except ReleaseError:
             continue
         if manifest.get("name") == "gpt-repo-mcp" and manifest.get("version") == str(version):
@@ -783,6 +827,8 @@ def parse_release_record(body: str) -> dict[str, str]:
     return result
 
 
+
+
 def validate_durable_qualification_evidence(record: dict[str, str]) -> None:
     """Require persisted passing check outcomes bound to the prepared revisions."""
     try:
@@ -845,7 +891,7 @@ def catalog_with_release(catalog: dict[str, Any], repository: str,
     matches = [entry for entry in updated["plugins"]
                if isinstance(entry, dict) and entry.get("name") == "gpt-repo-mcp"]
     if len(matches) > 1:
-        raise ReleaseError("OpenAI/Codex catalog contains duplicate Development Process entries")
+        raise ReleaseError("OpenAI/Codex catalog contains duplicate gpt-repo-mcp entries")
     source = {
         "source": "git-subdir",
         "url": f"https://github.com/{repository}.git",
@@ -877,68 +923,87 @@ def promotion_is_forward(git: GitRepository, source_sha: str,
     return current_tag_sha is None or git.is_ancestor(current_tag_sha, source_sha)
 
 
-def catalog_file_exists(git: GitRepository, rev: str) -> bool:
-    """Report whether the production catalog path is present at a revision.
-
-    A missing catalog file is distinct from a malformed or empty one, and a
-    read failure is distinct from both. The tree-entry query distinguishes a
-    genuinely absent path (empty listing, exit 0) from a command failure
-    (nonzero exit), so a promotion is never mistaken for a first introduction
-    and the result does not depend on Git diagnostic wording.
-    """
+def catalog_file_exists(git: GitRepository, rev: str,
+                        path: str = CATALOG) -> bool:
+    """Report whether a catalog path is present at a revision."""
     result = git.runner.run(
-        ["git", "ls-tree", rev, "--", CATALOG], cwd=git.root, check=False)
+        ["git", "ls-tree", rev, "--", path], cwd=git.root, check=False,
+    )
     if result.returncode != 0:
         raise ReleaseError(
-            f"Unable to query the production catalog tree at {rev}: "
-            f"{result.stderr.strip()}")
+            f"Unable to query catalog path {path} at {rev}: "
+            f"{result.stderr.strip()}"
+        )
     return bool(result.stdout.strip())
 
 
 def validate_catalog_introduction(git: GitRepository, base_sha: str,
                                   integration_sha: str) -> None:
-    """Validate the first catalog introduction without a promotion bypass.
-
-    The initial catalog this repository introduces is an empty, valid catalog.
-    This check passes only when the base has no catalog file at all and the
-    integration adds a well-formed catalog whose plugin list is empty. It never
-    accepts a malformed catalog, a missing plugin list, or a base that already
-    carries a catalog (that is a promotion). It does not publish a selected
-    release; that remains the forward-only promotion validator's job.
-    """
+    """Allow only a valid, empty pair of first-time production catalogs."""
     base_sha = git.resolve(base_sha)
     integration_sha = git.resolve(integration_sha)
-    if catalog_file_exists(git, base_sha):
+    base_paths = (
+        catalog_file_exists(git, base_sha, CATALOG),
+        catalog_file_exists(git, base_sha, CLAUDE_CATALOG),
+    )
+    if any(base_paths):
         raise ReleaseError(
-            "Catalog introduction requires an absent base catalog; use catalog promotion")
+            "Catalog introduction requires both base catalogs absent; use promotion"
+        )
+    integration_paths = (
+        catalog_file_exists(git, integration_sha, CATALOG),
+        catalog_file_exists(git, integration_sha, CLAUDE_CATALOG),
+    )
+    if not all(integration_paths):
+        raise ReleaseError("Initial catalog introduction must add both catalog files")
     catalog = _load_catalog(git, integration_sha)
     if catalog.get("name") != "danielbyon-gpt-repo-mcp":
-        raise ReleaseError("Introduced catalog identity is invalid")
+        raise ReleaseError("Introduced catalog identity invalid")
     plugins = catalog.get("plugins")
     if not isinstance(plugins, list):
-        raise ReleaseError("Introduced catalog is missing a plugin list")
+        raise ReleaseError("Introduced catalog is missing its plugin list")
     if plugins:
         raise ReleaseError(
-            "Catalog introduction must add an empty catalog; a selected release is a promotion")
+            "Catalog introduction must add empty catalogs; selected releases use promotion"
+        )
+    claude = _decode_json_object_without_duplicates(
+        git.show(integration_sha, CLAUDE_CATALOG), "Claude catalog",
+    )
+    if (claude.get("name") != "danielbyon-gpt-repo-mcp"
+            or claude.get("owner") != {"name": "danielbyon"}):
+        raise ReleaseError("Introduced Claude catalog identity invalid")
+    claude_plugins = claude.get("plugins")
+    if not isinstance(claude_plugins, list):
+        raise ReleaseError("Introduced Claude catalog is missing its plugin list")
+    if claude_plugins:
+        raise ReleaseError(
+            "Catalog introduction must add empty catalogs; selected releases use promotion"
+        )
 
 
 def validate_catalog_promotion(git: GitRepository, base_sha: str,
                                integration_sha: str,
                                verify_release: Callable[[str, str], None],
                                repository: str | None = None) -> None:
-    """Reject catalog edits that remove, downgrade, or disconnect a release tag."""
+    """Validate an empty first catalog or a forward-only release promotion."""
     base_sha = git.resolve(base_sha)
     integration_sha = git.resolve(integration_sha)
+    base_agents = catalog_file_exists(git, base_sha, CATALOG)
+    base_claude = catalog_file_exists(git, base_sha, CLAUDE_CATALOG)
+    if base_agents != base_claude:
+        raise ReleaseError("Production catalog base must contain both catalog files")
+    if not base_agents:
+        validate_catalog_introduction(git, base_sha, integration_sha)
+        return
+    base_catalog = git.show(base_sha, CATALOG)
+    integration_catalog = git.show(integration_sha, CATALOG)
+    if git.show(base_sha, CLAUDE_CATALOG) != git.show(integration_sha, CLAUDE_CATALOG):
+        raise ReleaseError("Claude catalog changed during Codex catalog promotion")
     previous = _catalog_tag(_load_catalog(git, base_sha))
     selected = _catalog_tag(_load_catalog(git, integration_sha))
     if selected == previous:
-        # A different URL or package path selects different content even at the same tag.
-        if selected is not None:
-            def source(rev):
-                return next(p["source"] for p in _load_catalog(git, rev)["plugins"]
-                            if p.get("name") == "gpt-repo-mcp")
-            if source(base_sha) != source(integration_sha):
-                raise ReleaseError("Catalog source changed without a new qualified selection")
+        if base_catalog != integration_catalog:
+            raise ReleaseError("Catalog changed without a new qualified selection")
         return
     if selected is None:
         raise ReleaseError("A catalog PR cannot remove the qualified release entry")
@@ -1896,7 +1961,13 @@ def _prepared(record):
 
 
 def _load_catalog(git: GitRepository, main_sha: str) -> dict[str, Any]:
-    return _decode_json(git.show(main_sha, CATALOG), "OpenAI/Codex catalog")
+    """Load one unambiguous catalog object for introduction and promotion checks."""
+    parsed = _decode_json_without_duplicates(
+        git.show(main_sha, CATALOG), "OpenAI/Codex catalog",
+    )
+    if not isinstance(parsed, dict):
+        raise ReleaseError("OpenAI/Codex catalog must be a JSON object")
+    return parsed
 
 
 def _catalog_tag(catalog: dict[str, Any]) -> str | None:
@@ -1922,7 +1993,9 @@ def _version_floor(git: GitRepository, github: GitHub, source_sha: str,
                    main_sha: str, catalog: dict[str, Any]) -> Version:
     versions: list[Version] = []
     for commit in (source_sha, main_sha):
-        manifest = _decode_json(git.show(commit, f"{PACKAGE}/plugin.json"), "Plugin manifest")
+        manifest = _decode_json_object_without_duplicates(
+            git.show(commit, f"{PACKAGE}/plugin.json"), "Plugin manifest",
+        )
         versions.append(Version.parse(manifest.get("version", "")))
     tag = _catalog_tag(catalog)
     if tag:
@@ -2961,6 +3034,36 @@ class ReleaseController:
             raise ReleaseError("Missing or ambiguous published SemVer predecessor")
         return tag
 
+
+    @staticmethod
+
+
+    def _initial_compatibility(self, source, disposition):
+        """Qualify the first plugin release without fabricating a baseline.
+
+        The initial qualification evidence is an Owner-authored comment whose
+        first line binds the exact substantive tree and host scope. The
+        controller never synthesizes a baseline SHA for this repository.
+        """
+        supported = {"ChatGPT Workspace", "Codex"}
+        affected = set(source.get("affected_hosts", []))
+        if not affected:
+            affected = set(supported)
+        if not isinstance(disposition, str) or not re.fullmatch(
+                r"focused-pass:issuecomment-[1-9][0-9]*", disposition):
+            raise ReleaseError("Initial release lacks bound qualification evidence")
+        comment_id = disposition.split("-")[-1]
+        result = self.github.api(f"/repos/{self.repository}/issues/comments/{comment_id}",
+                                 token="github")
+        header, _, details = result["body"].partition(chr(10))
+        scope = " and ".join(sorted(affected))
+        if (result["user"]["id"] != OWNER_ID or result["id"] != int(comment_id)
+                or result["issue_url"] != f"https://api.github.com/repos/{self.repository}/issues/{QUALIFICATION_ISSUE}"
+                or header != f"Compatibility PASS {source['substantive_tree']} {scope}"
+                or not details.strip()):
+            raise ReleaseError("Initial qualification evidence does not cover the affected paths")
+        return disposition
+
     def _compatibility(self, source, sha, state):
         """Compare distribution contracts, ignoring version pins and ordinary Skill prose."""
         disposition = source["compatibility"]
@@ -3023,6 +3126,8 @@ class ReleaseController:
                 or not details.strip()):
             raise ReleaseError("Focused compatibility result does not cover the affected paths")
         return disposition
+
+
 
     def _release_state(self, requested_version):
         """Classify the repository from existing GitHub records.
@@ -3225,31 +3330,6 @@ class ReleaseController:
         """
         return state in ("historical-tags-only", "preparation-merged")
 
-    def _initial_compatibility(self, source, disposition):
-        """Qualify the first plugin release without fabricating a baseline.
-
-        The initial qualification evidence is an Owner-authored comment whose
-        first line binds the exact substantive tree and host scope. The
-        controller never synthesizes a baseline SHA for this repository.
-        """
-        supported = {"ChatGPT Workspace", "Codex"}
-        affected = set(source.get("affected_hosts", []))
-        if not affected:
-            affected = set(supported)
-        if not isinstance(disposition, str) or not re.fullmatch(
-                r"focused-pass:issuecomment-[1-9][0-9]*", disposition):
-            raise ReleaseError("Initial release lacks bound qualification evidence")
-        comment_id = disposition.split("-")[-1]
-        result = self.github.api(f"/repos/{self.repository}/issues/comments/{comment_id}",
-                                 token="github")
-        header, _, details = result["body"].partition(chr(10))
-        scope = " and ".join(sorted(affected))
-        if (result["user"]["id"] != OWNER_ID or result["id"] != int(comment_id)
-                or result["issue_url"] != f"https://api.github.com/repos/{self.repository}/issues/{QUALIFICATION_ISSUE}"
-                or header != f"Compatibility PASS {source['substantive_tree']} {scope}"
-                or not details.strip()):
-            raise ReleaseError("Initial qualification evidence does not cover the affected paths")
-        return disposition
 
     def _find_catalog_pr(self, version: Version, release: dict[str, Any],
                          record: dict[str, str], base_sha: str,
@@ -3340,6 +3420,31 @@ class ReleaseController:
             catalog = _load_catalog(self.git, base_sha)
             current_tag = _catalog_tag(catalog)
             current_tag_sha = self.github.resolve_tag(current_tag) if current_tag else None
+            # A release can publish while its catalog PR waits. Only the latest
+            # native release remains eligible for promotion.
+            published = [
+                item for item in self.github.list_releases()
+                if item.get("draft") is False
+                and Version.from_tag(str(item.get("tag_name", ""))) is not None
+            ]
+            exact = [
+                item for item in published
+                if item.get("id") == release.get("id")
+                and item.get("tag_name") == release.get("tag_name")
+            ]
+            if len(exact) != 1:
+                raise ReleaseError("Published release list lacks exact promotion identity")
+            latest = max(
+                published,
+                key=lambda item: Version.from_tag(item["tag_name"]),
+            )
+            if latest.get("tag_name") != release["tag_name"]:
+                self._close_stale_catalog_pr(version, release, record)
+                return {
+                    "promotion": "BLOCKED newer published release supersedes candidate",
+                    "release_id": release["id"], "tag": release["tag_name"],
+                    "target_sha": release["resolved_target_sha"],
+                }
             if current_tag == release["tag_name"]:
                 if current_tag_sha != release["resolved_target_sha"]:
                     raise ReleaseError("Current catalog tag resolves to a different release target")
@@ -3529,7 +3634,9 @@ def validate_candidate(git: GitRepository, base: str, bridge: str, repository: s
         raise ReleaseError("Candidate CI is not testing the proposed bridge on its protected base")
     prepared = PreparedRevision(source, git.tree(source), candidate, git.tree(candidate),
                                 bridge, git.tree(bridge), base, git.tree(base), None)
-    manifest = _decode_json(git.show(candidate, METADATA_PATHS[0]), "Candidate manifest")
+    manifest = _decode_json_object_without_duplicates(
+        git.show(candidate, METADATA_PATHS[0]), "Candidate manifest",
+    )
     version = Version.parse(manifest["version"])
     validate_prepared_lineage(git, prepared, version, repository)
     root = Path(__file__).resolve().parents[1]

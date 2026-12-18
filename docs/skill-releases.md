@@ -1,6 +1,6 @@
 # Native Skill release operations
 
-This guide describes how the gpt-repo-mcp Skill is packaged, qualified,
+This guide describes how the gpt-repo-mcp Skill is packaged, reviewed,
 published, and installed. The Skill is versioned and released with the server
 on the repository's vX.Y.Z tags. It never has an independent release lifecycle.
 
@@ -10,7 +10,7 @@ The portable package lives at `plugins/gpt-repo-mcp/`. It contains one skill
 with progressive references and no executable administrative code. The production
 marketplace catalogs are `.agents/plugins/marketplace.json` for OpenAI/Codex and
 `.claude-plugin/marketplace.json` for Claude. Both track the repository's
-`main` branch. Each plugin entry selects an immutable qualified release tag.
+`main` branch. Each plugin entry selects an immutable native release tag.
 
 The catalog source and the plugin source serve different purposes. `main`
 carries reviewed catalog changes, while each plugin entry pins an immutable tag.
@@ -20,9 +20,9 @@ promotions. Do not submit the package to a public marketplace.
 ## 2. Catalog sources and promotion
 
 The production catalog uses the stable marketplace identity
-`danielbyon-gpt-repo-mcp`. The production catalog starts empty until a
-qualified release exists. The initial catalog promotion adds one
-`gpt-repo-mcp` entry pinned to the first immutable qualified tag.
+`danielbyon-gpt-repo-mcp`. The production catalog stays empty until a first
+native release is ready for promotion. Initial promotion adds one
+`gpt-repo-mcp` entry pinned to the first immutable release tag.
 
 Later release promotions require reviewed source, applicable automated checks,
 verification of the published revision, and a reviewed catalog change. Reuse
@@ -58,6 +58,9 @@ and documentation contract rules. It also runs the existing suites on the
 proposed integration. The App records the result on the candidate only after the
 bridge CI succeeds. If the base moves, the controller can replace the PR once
 while keeping the selected candidate.
+
+The controller rejects duplicate JSON keys in `plugin.json`, `package.json`,
+and `package-lock.json`. It stops instead of choosing a version by parser order.
 
 #### Source acceptance and compatibility
 
@@ -207,7 +210,7 @@ tag for the version you want.
 ### Codex CLI and Desktop
 
 Install the `gpt-repo-mcp` plugin from the `danielbyon-gpt-repo-mcp` catalog.
-Select the qualified release tag. Refresh and removal follow the host's documented
+Select the immutable release tag. Refresh and removal follow the host's documented
 plugin controls.
 
 ### Claude Code
