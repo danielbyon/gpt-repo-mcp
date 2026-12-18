@@ -655,13 +655,18 @@ def validate_release_record(release: dict[str, Any], *, release_id: int,
 
 def release_record_body(prepared: PreparedRevision, version: Version,
                         preparation_pr: int, check_run_id: int,
-                        previous_tag: str | None, compatibility: str,
+                        previous_tag: str | None, qualification_mode: str,
+                        compatibility: str,
                         source_pr: int, source_check_links: list[str],
                         source_checks: list[dict[str, Any]],
                         preparation_checks: list[dict[str, Any]],
                         required_checks: list[str],
                         operation_run: dict[str, Any], source_acceptance: str) -> str:
-    """Render durable provenance alongside GitHub-generated release notes."""
+    """Render release provenance and its qualification path."""
+    if (qualification_mode not in ("initial", "predecessor")
+            or previous_tag != prepared.previous_tag
+            or (qualification_mode == "initial") != (previous_tag is None)):
+        raise ReleaseError("Release qualification mode conflicts with its predecessor")
     if len(set(required_checks)) != len(required_checks) or not required_checks:
         raise ReleaseError("Durable release evidence requires unique protected check names")
     validate_required_checks(source_checks, required_checks)
@@ -710,6 +715,7 @@ def release_record_body(prepared: PreparedRevision, version: Version,
         f"operation_workflow_path={operation_run['path']}",
         f"operation_workflow_sha={operation_run['head_sha']}",
         f"previous_tag={previous_tag or 'none'}",
+        f"qualification_mode={qualification_mode}",
         f"compatibility={compatibility}",
         RECORD_END,
     ))
@@ -737,7 +743,8 @@ def parse_release_record(body: str) -> dict[str, str]:
         "preparation_check_run", "source_pr", "source_acceptance", "source_check_links", "operation", "operation_run_id",
         "operation_run_attempt", "operation_actor_id", "operation_triggering_actor_id",
         "operation_event", "operation_head_branch", "operation_workflow_path",
-        "operation_workflow_sha", "qualification_evidence", "previous_tag", "compatibility",
+        "operation_workflow_sha", "qualification_evidence", "previous_tag",
+        "qualification_mode", "compatibility",
     }
     if result.keys() != required:
         raise ReleaseError("Preparation record fields are incomplete or unexpected")
@@ -765,6 +772,9 @@ def parse_release_record(body: str) -> dict[str, str]:
     if (result["previous_tag"] != "none"
             and Version.from_tag(result["previous_tag"]) is None):
         raise ReleaseError("Preparation record has an invalid previous release tag")
+    if (result["qualification_mode"] not in ("initial", "predecessor")
+            or (result["qualification_mode"] == "initial") != (result["previous_tag"] == "none")):
+        raise ReleaseError("Preparation record has an inconsistent qualification mode")
     check_links = result["source_check_links"].split("|")
     if (not check_links or any(not value.startswith("https://github.com/")
                                for value in check_links)):
@@ -2042,6 +2052,7 @@ class ReleaseController:
         return main_sha, required
 
     def _refresh_preparation_base(self, prepared: PreparedRevision, version: Version,
+                                  qualification_mode: str,
                                   stale_pr: dict[str, Any]) -> tuple[str, str | None]:
         """Refresh the main base and recheck the version floor before replacement."""
         current = self.github.api(f"/repos/{self.repository}/branches/main", token="github")
@@ -2061,7 +2072,7 @@ class ReleaseController:
             raise ReleaseError(
                 f"Requested version v{version} is no longer newer than current v{floor}"
             )
-        state = self._release_state_for_preparation(version, prepared)
+        state = self._release_state_for_preparation(version, prepared, qualification_mode)
         return main_sha, self._previous(prepared.source_sha, state)
 
     def resolve_source(self, source_ref: str | None, main_sha: str) -> str:
@@ -2141,15 +2152,16 @@ class ReleaseController:
         source_pr, source_checks = _verify_source_eligibility(
             self.git, self.github, source_sha, main_sha, required,
         )
-        compatibility = self._compatibility(source_pr, source_sha,
-                                            self._release_state(version))
+        state = self._release_state(version)
+        qualification_mode = "initial" if self._initial_release(state) else "predecessor"
+        compatibility = self._compatibility(source_pr, source_sha, state)
         catalog = _load_catalog(self.git, main_sha)
         floor = _version_floor(self.git, self.github, source_sha, main_sha, catalog)
         if version <= floor:
             raise ReleaseError(f"Requested version v{version} must be newer than v{floor}")
 
         prepared = prepare_revisions(self.git, source_sha, main_sha, str(version), self.repository)
-        if self._previous(source_sha, self._release_state(version)) != prepared.previous_tag:
+        if self._previous(source_sha, state) != prepared.previous_tag:
             raise ReleaseError("Release predecessor changed before preparation")
         # Recheck the API-owned source and main identities immediately before creating a branch.
         current = self.github.api(f"/repos/{self.repository}/branches/main", token="github")
@@ -2159,8 +2171,8 @@ class ReleaseController:
                               if isinstance(item.get("link"), str)]
         prepared, pr, check_run_id, record_text = self._integrate_preparation(
             prepared, version, source_pr["number"], required, operation,
-            prepared.previous_tag, run, source_check_links, source_checks,
-            source_pr["acceptance"], compatibility,
+            prepared.previous_tag, qualification_mode, run,
+            source_check_links, source_checks, source_pr["acceptance"], compatibility,
         )
         self._verify_integrated_candidate(prepared, pr)
         record = parse_release_record(record_text)
@@ -2299,7 +2311,9 @@ class ReleaseController:
         prepared = _prepared(record)
         if version != floor:
             raise ReleaseError("Stale version or release-note predecessor")
-        state = self._release_state_for_preparation(version, prepared)
+        state = self._release_state_for_preparation(
+            version, prepared, record["qualification_mode"],
+        )
         if self._previous(record["source_sha"], state) != prepared.previous_tag:
             raise ReleaseError("Stale version or release-note predecessor")
         self.github.app_permissions()
@@ -2377,6 +2391,7 @@ class ReleaseController:
     def _integrate_preparation(self, prepared: PreparedRevision, version: Version,
                                source_pr_number: int, required: list[str],
                                operation: str, previous_tag: str | None,
+                               qualification_mode: str,
                                run: dict[str, Any], source_check_links: list[str],
                                source_checks: list[dict[str, Any]],
                                acceptance: str, compatibility: str,
@@ -2406,7 +2421,7 @@ class ReleaseController:
                 self.github.wait_for_required_checks(pr["number"], required)
             except ReleaseError:
                 latest_sha, latest_previous_tag = self._refresh_preparation_base(
-                    current_prepared, version, pr,
+                    current_prepared, version, qualification_mode, pr,
                 )
                 if refresh == 0 and latest_sha != current_prepared.base_sha:
                     prior_pr = pr
@@ -2436,7 +2451,7 @@ class ReleaseController:
             )
             record_text = release_record_body(
                 current_prepared, version, pr["number"], check_run_id,
-                previous_tag, compatibility,
+                previous_tag, qualification_mode, compatibility,
                 source_pr_number, source_check_links, source_checks,
                 preparation_checks, required, run, acceptance,
             )
@@ -2448,7 +2463,7 @@ class ReleaseController:
                 raise ReleaseError("Existing preparation PR has a conflicting durable record")
             self.github.update_pull_request_body(pr["number"], body)
             latest_sha, latest_previous_tag = self._refresh_preparation_base(
-                current_prepared, version, pr,
+                current_prepared, version, qualification_mode, pr,
             )
             if latest_previous_tag != current_prepared.previous_tag:
                 self.github.close_pull_request(pr["number"])
@@ -2865,7 +2880,9 @@ class ReleaseController:
         prepared = _prepared(record)
         version = Version.parse(record["version"][1:])
         validate_prepared_lineage(self.git, prepared, version, self.repository)
-        state = self._release_state_for_preparation(version, prepared)
+        state = self._release_state_for_preparation(
+            version, prepared, record["qualification_mode"],
+        )
         if self._previous(prepared.source_sha, state) != prepared.previous_tag:
             return False
         main_sha = self.github.api(f"/repos/{self.repository}/branches/main",
@@ -2920,7 +2937,9 @@ class ReleaseController:
         """
         tag = select_previous_tag(self.git, source)
         if not tag:
-            return None
+            if self._initial_release(state):
+                return None
+            raise ReleaseError("No reachable immutable predecessor exists for this release")
         # Both initial-release states require no qualified predecessor: the
         # historical-tags-only state has none yet, and a merged first-release
         # preparation is still establishing the first qualified release.
@@ -3026,23 +3045,75 @@ class ReleaseController:
             # release-administration label is evidence of a real in-flight first
             # release. A stale or unrelated merged PR with a similar title must
             # not enable the initial-release exception.
-            trusted_preparations = []
-            for pr in preparation_prs:
+            def durable_record(pr):
                 if not isinstance(pr, dict) or not isinstance(pr.get("title"), str):
-                    continue
+                    return None
+                if not pr["title"].startswith("chore(release): prepare v"):
+                    return None
                 labels = pr.get("labels") or []
                 if not isinstance(labels, list) or "release-administration" not in {
                         item.get("name") for item in labels
                         if isinstance(item, dict) and isinstance(item.get("name"), str)}:
-                    continue
+                    return None
                 body = pr.get("body") or ""
                 if not isinstance(body, str) or RECORD_START not in body:
-                    continue
+                    return None
                 try:
-                    parse_release_record(body)
+                    return parse_release_record(body)
                 except ReleaseError:
-                    # A labeled PR with a malformed record is not trustworthy
-                    # evidence of an in-flight first release.
+                    return None
+
+            trusted_preparations = []
+            for listed_pr in preparation_prs:
+                if not isinstance(listed_pr, dict) or not isinstance(listed_pr.get("title"), str):
+                    continue
+                pr = listed_pr
+                listed_record = durable_record(listed_pr)
+                if listed_pr.get("state") == "closed":
+                    number = listed_pr.get("number")
+                    if type(number) is not int:
+                        if listed_record is None:
+                            continue
+                        raise ReleaseError("GitHub returned a closed preparation without its PR number")
+                    pr = self.github.api(
+                        f"/repos/{self.repository}/pulls/{number}", token="github",
+                    )
+                    if not isinstance(pr, dict) or pr.get("number") != number:
+                        raise ReleaseError("GitHub did not return the exact preparation PR details")
+                    detailed_record = durable_record(pr)
+                    if detailed_record is None:
+                        if listed_record is not None:
+                            raise ReleaseError("Merged preparation lost its durable record or label")
+                        continue
+                    if listed_record is not None and listed_record != detailed_record:
+                        raise ReleaseError("Preparation record changed during state inspection")
+                    listed_merged_at = listed_pr.get("merged_at")
+                    detail_merged_at = pr.get("merged_at")
+                    if (listed_merged_at is not None
+                            and not isinstance(listed_merged_at, str)):
+                        raise ReleaseError("GitHub returned malformed preparation merge facts")
+                    if (detail_merged_at is not None
+                            and (pr.get("state") != "closed"
+                                 or not isinstance(detail_merged_at, str)
+                                 or not detail_merged_at)):
+                        raise ReleaseError("GitHub returned malformed preparation merge facts")
+                    if listed_merged_at and detail_merged_at != listed_merged_at:
+                        raise ReleaseError("GitHub's preparation merge facts changed during inspection")
+                    merged_at = pr.get("merged_at")
+                    if pr.get("state") == "closed" and merged_at is not None:
+                        if not isinstance(merged_at, str) or not merged_at:
+                            raise ReleaseError("GitHub returned malformed preparation merge facts")
+                        merged_by = pr.get("merged_by")
+                        if (not isinstance(merged_by, dict)
+                                or type(merged_by.get("id")) is not int):
+                            raise ReleaseError(
+                                "GitHub omitted the merged preparation actor identity")
+                        user = pr.get("user")
+                        if (not isinstance(user, dict)
+                                or not isinstance(user.get("login"), str)):
+                            raise ReleaseError(
+                                "GitHub omitted the preparation author identity")
+                elif listed_record is None:
                     continue
                 trusted_preparations.append(pr)
             # A merged preparation is durable evidence only when the App merged
@@ -3061,8 +3132,7 @@ class ReleaseController:
                     continue
                 merged_by = pr.get("merged_by")
                 user = pr.get("user")
-                if (not isinstance(merged_by, dict)
-                        or merged_by.get("id") != 41898282
+                if (merged_by.get("id") != 41898282
                         or not isinstance(user, dict)
                         or not isinstance(user.get("login"), str)
                         or user["login"].lower() != app_login):
@@ -3118,16 +3188,24 @@ class ReleaseController:
         return "published-not-promoted"
 
     def _release_state_for_preparation(self, version: Version,
-                                       prepared: PreparedRevision) -> str:
-        """Retain first-release qualification for this candidate during recovery.
+                                       prepared: PreparedRevision,
+                                       qualification_mode: str) -> str:
+        """Use the qualification mode selected for this preparation.
 
-        The prepared record captures its applicable predecessor. Later draft,
-        publication, and promotion states do not change that candidate's
-        qualification basis.
+        An initial release keeps its approved path as the preparation advances.
+        A later release must record and retain a reachable predecessor.
         """
         state = self._release_state(version)
-        if prepared.previous_tag is None:
+        if qualification_mode == "initial":
+            if prepared.previous_tag is not None:
+                raise ReleaseError("Initial qualification cannot record a predecessor")
+            if state not in (
+                    "historical-tags-only", "preparation-interrupted", "preparation-merged",
+                    "draft-created", "published-not-promoted", "qualified-and-promoted"):
+                raise ReleaseError("Initial qualification no longer matches the release state")
             return "preparation-merged"
+        if qualification_mode != "predecessor" or prepared.previous_tag is None:
+            raise ReleaseError("Subsequent release lacks a recorded predecessor")
         return state
 
     def _initial_release(self, state):

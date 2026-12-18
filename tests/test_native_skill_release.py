@@ -1049,11 +1049,12 @@ class RequiredCheckWaitTests(unittest.TestCase):
 
 @patch.dict(os.environ, {"RELEASE_APP_ID": "19", "RELEASE_APP_SLUG": "release-app", "OPERATION": "draft"})
 class NativeEvidenceTests(unittest.TestCase):
-    def _record(self) -> tuple[release.PreparedRevision, release.Version, dict]:
+    def _record(self, previous_tag="v1.0.0", qualification_mode="predecessor") -> tuple[
+            release.PreparedRevision, release.Version, dict]:
         version = release.Version.parse("1.1.0")
         prepared = release.PreparedRevision(
             "a" * 40, "b" * 40, "c" * 40, "d" * 40,
-            "e" * 40, "f" * 40, "1" * 40, "2" * 40, "v1.0.0",
+            "e" * 40, "f" * 40, "1" * 40, "2" * 40, previous_tag,
         )
         run = {
             "id": 44, "run_attempt": 1,
@@ -1069,10 +1070,16 @@ class NativeEvidenceTests(unittest.TestCase):
             "link": check_link, "workflow": "CI",
         }]
         body = release.release_record_body(
-            prepared, version, 50, 60, "v1.0.0", release.COMPATIBILITY_DISPOSITION,
+            prepared, version, 50, 60, previous_tag, qualification_mode,
+            release.COMPATIBILITY_DISPOSITION,
             40, [check_link], source_checks, source_checks, ["CI"], run, "pullrequestreview-40",
         )
         return prepared, version, release.parse_release_record(body)
+
+    def test_initial_qualification_mode_is_persisted_with_no_predecessor(self):
+        _, _, record = self._record(previous_tag=None, qualification_mode="initial")
+        self.assertEqual(record["previous_tag"], "none")
+        self.assertEqual(record["qualification_mode"], "initial")
 
     def test_durable_record_rejects_incomplete_or_contradictory_assurance(self):
         _, _, record = self._record()
@@ -1084,6 +1091,7 @@ class NativeEvidenceTests(unittest.TestCase):
                 release.validate_durable_qualification_evidence(dict(record, qualification_evidence=value))
         for key, value in (("extra", "1"), ("operation_triggering_actor_id", "1"),
                            ("version", "v1.2.3-rc"), ("candidate_sha", "short"),
+                           ("qualification_mode", "initial"),
                            ("source_check_links", "https://github.com/wrong"),
                            ("source_check_links", "elsewhere"), ("operation_run_attempt", "2")):
             fields = [f"{k}={v}" for k, v in {**record, key: value}.items()]
@@ -1095,7 +1103,8 @@ class NativeEvidenceTests(unittest.TestCase):
         prepared, version, record = self._record()
         self.assertEqual(record["candidate_sha"], prepared.candidate_sha)
         body = release.release_record_body(
-            prepared, version, 50, 60, "v1.0.0", release.COMPATIBILITY_DISPOSITION,
+            prepared, version, 50, 60, "v1.0.0", "predecessor",
+            release.COMPATIBILITY_DISPOSITION,
             40, ["https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40"],
             [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
               "link": "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40",
@@ -1290,7 +1299,8 @@ class NativeEvidenceTests(unittest.TestCase):
     def test_shared_verifier_checks_native_release_and_rejects_prerelease(self):
         prepared, version, _ = self._record()
         body = release.release_record_body(
-            prepared, version, 50, 60, "v1.0.0", release.COMPATIBILITY_DISPOSITION,
+            prepared, version, 50, 60, "v1.0.0", "predecessor",
+            release.COMPATIBILITY_DISPOSITION,
             40, ["https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40"],
             [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
               "link": "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40",
@@ -1351,7 +1361,8 @@ class NativeEvidenceTests(unittest.TestCase):
     def test_draft_creation_is_checked_against_the_native_tag_and_record(self):
         prepared, version, record = self._record()
         body = release.release_record_body(
-            prepared, version, 50, 60, "v1.0.0", release.COMPATIBILITY_DISPOSITION,
+            prepared, version, 50, 60, "v1.0.0", "predecessor",
+            release.COMPATIBILITY_DISPOSITION,
             40, ["https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40"],
             [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
               "link": "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40",
@@ -1451,7 +1462,8 @@ class RecoveryAndPromotionTests(unittest.TestCase):
         preparation_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
                                "link": check_link + "/attempts/1", "workflow": "CI"}]
         body = release.release_record_body(
-            prepared, version, 50, 60, "v1.0.0", release.COMPATIBILITY_DISPOSITION,
+            prepared, version, 50, 60, "v1.0.0", "predecessor",
+            release.COMPATIBILITY_DISPOSITION,
             40, [check_link], source_checks, preparation_checks, ["CI"], run, "pullrequestreview-40",
         )
         return prepared, body, release.parse_release_record(body)
@@ -1701,7 +1713,8 @@ class CatalogPromotionCITests(unittest.TestCase):
 
             with self.assertRaisesRegex(release.ReleaseError, "no longer newer than current v2.0.0"):
                 controller._refresh_preparation_base(
-                    prepared, release.Version.parse("1.5.0"), {"number": 71},
+                    prepared, release.Version.parse("1.5.0"), "predecessor",
+                    {"number": 71},
                 )
 
             controller.github.close_pull_request.assert_called_once_with(71)
@@ -1841,7 +1854,17 @@ class ReleaseStatePreparationTests(unittest.TestCase):
         controller.github = Mock()
         controller.github.list_releases.return_value = releases
         controller.github.list_pull_requests.return_value = prs
-        controller.github.api.return_value = {"commit": {"sha": "b" * 40}}
+        controller.github.pull_request_details = {}
+
+        def api(path, **_kwargs):
+            if path.endswith("/branches/main"):
+                return {"commit": {"sha": "b" * 40}}
+            if "/pulls/" in path:
+                number = int(path.rsplit("/", 1)[1])
+                return controller.github.pull_request_details.get(number)
+            raise AssertionError(f"Unexpected GitHub API path in release-state test: {path}")
+
+        controller.github.api.side_effect = api
         controller.git = Mock()
         controller._load_catalog = None
         return controller
@@ -1889,18 +1912,23 @@ class ReleaseStatePreparationTests(unittest.TestCase):
         preparation_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
                                "link": check_link + "/attempts/1", "workflow": "CI"}]
         body = release.release_record_body(
-            prepared, version, 50, 60, "v1.0.0", release.COMPATIBILITY_DISPOSITION,
+            prepared, version, 50, 60, "v1.0.0", "predecessor",
+            release.COMPATIBILITY_DISPOSITION,
             40, [check_link], source_checks, preparation_checks, ["CI"], run,
             "pullrequestreview-40",
         )
         trusted = {
+            "number": 71,
             "title": "chore(release): prepare v1.1.0", "state": "closed",
             "merged_at": "2026-01-01", "body": body,
             "labels": [{"name": "release-administration"}],
             "user": {"login": "release-app[bot]"},
             "merged_by": {"id": 41898282},
         }
-        controller.github.list_pull_requests.return_value = [trusted]
+        controller.github.list_pull_requests.return_value = [
+            {key: value for key, value in trusted.items() if key != "merged_by"}
+        ]
+        controller.github.pull_request_details[71] = trusted
         controller.git.tags.return_value = []
         with patch.dict(os.environ, {"RELEASE_APP_SLUG": "release-app"}):
             with patch.object(release, "_load_catalog", return_value={
@@ -1908,6 +1936,29 @@ class ReleaseStatePreparationTests(unittest.TestCase):
                 state = release.ReleaseController._release_state(
                     controller, release.Version.parse("1.1.0"))
         self.assertEqual(state, "preparation-merged")
+
+    def test_missing_detailed_merged_actor_fails_closed(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        with patch.dict(os.environ, {"RELEASE_APP_ID": "12345", "OPERATION": "publish"}):
+            self._trusted_merged_pr_state(controller)
+        controller.github.pull_request_details[71].pop("merged_by")
+        with patch.dict(os.environ, {"RELEASE_APP_ID": "12345", "OPERATION": "publish"}):
+            with patch.object(release, "_load_catalog", return_value={
+                    "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+                with self.assertRaisesRegex(release.ReleaseError, "omitted the merged preparation actor"):
+                    release.ReleaseController._release_state(
+                        controller, release.Version.parse("1.1.0"))
+
+    def test_detailed_merge_timestamp_must_match_list_response(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        with patch.dict(os.environ, {"RELEASE_APP_ID": "12345", "OPERATION": "publish"}):
+            self._trusted_merged_pr_state(controller)
+            controller.github.pull_request_details[71]["merged_at"] = "2026-01-02"
+            with patch.object(release, "_load_catalog", return_value={
+                    "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+                with self.assertRaisesRegex(release.ReleaseError, "merge facts changed"):
+                    release.ReleaseController._release_state(
+                        controller, release.Version.parse("1.1.0"))
 
     def test_malformed_record_does_not_enable_initial_exception(self):
         controller = self._controller([], [], catalog_plugins=[])
@@ -1948,17 +1999,21 @@ class ReleaseStatePreparationTests(unittest.TestCase):
             # A trusted merged preparation for a different version.
             body = release.release_record_body(
                 prepared, release.Version.parse("2.0.0"), 50, 60, "v1.0.0",
-                release.COMPATIBILITY_DISPOSITION, 40, [check_link], source_checks,
+                "predecessor", release.COMPATIBILITY_DISPOSITION, 40, [check_link], source_checks,
                 preparation_checks, ["CI"], run, "pullrequestreview-40",
             )
             stale = {
+                "number": 72,
                 "title": "chore(release): prepare v2.0.0", "state": "closed",
                 "merged_at": "2026-01-01", "body": body,
                 "labels": [{"name": "release-administration"}],
                 "user": {"login": "release-app[bot]"},
                 "merged_by": {"id": 41898282},
             }
-            controller.github.list_pull_requests.return_value = [stale]
+            controller.github.list_pull_requests.return_value = [
+                {key: value for key, value in stale.items() if key != "merged_by"}
+            ]
+            controller.github.pull_request_details[72] = stale
             controller.git.tags.return_value = []
             with patch.dict(os.environ, {"RELEASE_APP_SLUG": "release-app"}):
                 with patch.object(release, "_load_catalog", return_value={
@@ -2016,7 +2071,7 @@ class ReleaseStatePreparationTests(unittest.TestCase):
             with self.subTest(state=observed_state):
                 controller._release_state.return_value = observed_state
                 state = release.ReleaseController._release_state_for_preparation(
-                    controller, release.Version.parse("1.0.0"), prepared,
+                    controller, release.Version.parse("1.0.0"), prepared, "initial",
                 )
                 self.assertEqual(state, "preparation-merged")
                 self.assertEqual(
@@ -2032,7 +2087,7 @@ class ReleaseStatePreparationTests(unittest.TestCase):
         )
         controller._release_state.return_value = "qualified-and-promoted"
         state = release.ReleaseController._release_state_for_preparation(
-            controller, release.Version.parse("1.1.0"), later_preparation,
+            controller, release.Version.parse("1.1.0"), later_preparation, "predecessor",
         )
         self.assertEqual(state, "qualified-and-promoted")
         with self.assertRaisesRegex(release.ReleaseError, "Missing exact compatibility baseline"):
@@ -2040,6 +2095,24 @@ class ReleaseStatePreparationTests(unittest.TestCase):
                 controller, {"compatibility": "reuse", "affected_hosts": ["Codex"]},
                 later_preparation.source_sha, state,
             )
+
+        missing_predecessor = replace(later_preparation, previous_tag=None)
+        with self.assertRaisesRegex(release.ReleaseError, "lacks a recorded predecessor"):
+            release.ReleaseController._release_state_for_preparation(
+                controller, release.Version.parse("1.1.0"), missing_predecessor,
+                "predecessor",
+            )
+
+    def test_subsequent_release_without_reachable_predecessor_fails_closed(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        controller._initial_release.side_effect = lambda state: state in (
+            "historical-tags-only", "preparation-merged",
+        )
+        with patch.object(release, "select_previous_tag", return_value=None):
+            with self.assertRaisesRegex(release.ReleaseError, "No reachable immutable predecessor"):
+                release.ReleaseController._previous(
+                    controller, "a" * 40, "qualified-and-promoted",
+                )
 
 
 
@@ -2064,7 +2137,7 @@ class ReleaseStatePreparationTests(unittest.TestCase):
             # An open preparation for a different version.
             body = release.release_record_body(
                 prepared, release.Version.parse("2.0.0"), 50, 60, "v1.0.0",
-                release.COMPATIBILITY_DISPOSITION, 40, [check_link], source_checks,
+                "predecessor", release.COMPATIBILITY_DISPOSITION, 40, [check_link], source_checks,
                 preparation_checks, ["CI"], run, "pullrequestreview-40",
             )
             stale_open = {
