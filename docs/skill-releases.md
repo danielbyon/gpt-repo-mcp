@@ -135,11 +135,17 @@ changing the variable does not update an active job. Before relying on a new
 hold value, inspect any in-flight release or promotion and stop it through the
 existing authorized workflow controls.
 
-If publication succeeded but the hold stopped catalog promotion, resume through
-the existing `workflow_dispatch` with `operation=publish`, the same release
-version, and the original full source SHA in `source_ref`. Keep the original
-preparation evidence. The default `main` source resolves to a different commit
-and fails the exact publication recovery check.
+When an automated `publish` run publishes the release but the hold stops catalog
+promotion, resume through the existing `workflow_dispatch` with
+`operation=publish`, the same release version, and the original full source SHA
+in `source_ref`. Keep the original preparation evidence. The default `main`
+source resolves to a different commit and fails the exact publication recovery
+check.
+
+When a D17 `reconcile` run stops at the hold, resume with a fresh
+Owner-authorized `reconcile` dispatch from trusted `main`. Pass the same
+`release_id`, `tag`, `target_sha`, `preparation_pr`, and `check_run_id`. Keep the
+D17 route and its original identifiers through recovery.
 
 ### 2b. Manual publication and recovery
 

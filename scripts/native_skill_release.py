@@ -332,6 +332,16 @@ def _active_links(text, repository, old_version, replacement=None):
     return "".join(lines)
 
 
+def _is_release_app_authored_pr(pr: dict[str, Any], expected_login: str) -> bool:
+    """Match a recovery candidate to the configured release App author."""
+    if not expected_login:
+        raise ReleaseError("Release App identity is unavailable for PR recovery")
+    user = pr.get("user")
+    if not isinstance(user, dict) or not isinstance(user.get("login"), str):
+        raise ReleaseError("GitHub returned a pull request without an author identity")
+    return user["login"] == expected_login
+
+
 def _json_object_member_span(text: str, object_start: int, key: str,
                              label: str) -> tuple[int, int, Any]:
     """Return one direct JSON member's source span without rewriting its object."""
@@ -402,8 +412,11 @@ def update_package_metadata(
         if len(files[path]) > 1_000_000:
             raise ReleaseError(f"Skill source is too large to qualify safely: {path}")
         semver_line = re.compile(
-            r"(?m)^Release SemVer: " + re.escape(old_version) + r"(?: \(unreleased[^)]*\))?$")
-        content, count = semver_line.subn(f"Release SemVer: {version}", content)
+            r"(?m)^Release SemVer: " + re.escape(old_version)
+            + r"(?: \(unreleased[^)]*\))?(\r?)$")
+        content, count = semver_line.subn(
+            lambda match: f"Release SemVer: {version}{match.group(1)}", content,
+        )
         if count != 1:
             raise ReleaseError(f"Expected one active SemVer declaration in {path}")
         content = _active_links(content, repository, old_version, version)
@@ -487,14 +500,18 @@ def update_package_metadata(
     changelog_path = "CHANGELOG.md"
     if changelog_path in files:
         changelog = files[changelog_path].decode("utf-8")
-        heading = f"## [{version}]\n"
-        if heading in changelog:
+        heading = f"## [{version}]"
+        if any(line.removesuffix("\r") == heading for line in changelog.split("\n")):
             raise ReleaseError("Changelog already contains the release heading")
         title = "# Changelog"
         if not changelog.startswith(title):
             raise ReleaseError("Changelog is missing its title")
+        newline = "\r\n" if "\r\n" in changelog else "\n"
         insert_at = changelog.index(title) + len(title)
-        changelog = changelog[:insert_at] + "\n\n" + heading + changelog[insert_at:]
+        changelog = (
+            changelog[:insert_at] + newline + newline + heading + newline
+            + changelog[insert_at:]
+        )
         result[changelog_path] = changelog.encode("utf-8")
 
     return result
@@ -511,7 +528,7 @@ def validate_package_metadata(files: dict[str, bytes], version: Version,
     for skill in SKILLS:
         path = f"{PACKAGE}/skills/{skill}/SKILL.md"
         text = files[path].decode("utf-8")
-        if re.findall(r"(?m)^Release SemVer: (.*)$", text) != [str(version)]:
+        if re.findall(r"(?m)^Release SemVer: ([^\r\n]*)\r?$", text) != [str(version)]:
             raise ReleaseError(f"Skill version does not match the manifest: {skill}")
         expected_link = f"https://github.com/{repository}/blob/v{version}/docs/"
         active = [line for line in text.splitlines()
@@ -1078,6 +1095,8 @@ def validate_catalog_promotion(git: GitRepository, base_sha: str,
     if not base_agents:
         validate_catalog_introduction(git, base_sha, integration_sha)
         return
+    if _catalog_file_entry(git, integration_sha, CATALOG) is None:
+        raise ReleaseError("OpenAI/Codex promotion catalog is missing")
     if (_catalog_file_entry(git, base_sha, CLAUDE_CATALOG)
             != _catalog_file_entry(git, integration_sha, CLAUDE_CATALOG)):
         raise ReleaseError("Claude catalog changed during Codex catalog promotion")
@@ -2356,7 +2375,7 @@ class ReleaseController:
     def _recover_preparation(self, version: Version, source_sha: str,
                              required: list[str], operation: str
                              ) -> tuple[dict[str, Any], dict[str, str]] | None:
-        """Resume one exact open or merged preparation PR after an interrupted run."""
+        """Resume one exact App-authored preparation PR after an interrupted run."""
         title = f"chore(release): prepare v{version}"
         candidates = [pr for pr in self.github.list_pull_requests()
                       if pr.get("title") == title]
@@ -2364,12 +2383,12 @@ class ReleaseController:
         app_slug = os.environ.get("RELEASE_APP_SLUG", "")
         expected_login = f"{app_slug}[bot]" if app_slug else ""
         for pr in candidates:
+            if not _is_release_app_authored_pr(pr, expected_login):
+                continue
             body = pr.get("body") or ""
             if RECORD_START not in body:
                 if pr.get("state") == "open":
-                    user = pr.get("user") or {}
-                    if (not expected_login or user.get("login") != expected_login
-                            or f"Version: `v{version}`" not in body):
+                    if f"Version: `v{version}`" not in body:
                         raise ReleaseError("An open preparation PR has no trustworthy recovery identity")
                     if f"Selected source: `{source_sha}`" not in body:
                         raise ReleaseError("The requested version is already prepared for a different source")
@@ -2378,9 +2397,6 @@ class ReleaseController:
             record = parse_release_record(body)
             if record["version"] != f"v{version}":
                 continue
-            user = pr.get("user") or {}
-            if not expected_login or user.get("login") != expected_login:
-                raise ReleaseError("Preparation PR was not authored by the narrowly scoped release App")
             if record["source_sha"] != source_sha:
                 if pr.get("state") == "open" or pr.get("merged_at"):
                     raise ReleaseError("The requested version is already prepared for a different source")
@@ -3511,16 +3527,13 @@ class ReleaseController:
         """Resume one exact App-authored catalog PR if a prior run stopped mid-promotion."""
         title = f"chore(catalog): promote v{version}"
         candidates = [pr for pr in self.github.list_pull_requests()
-                      if pr.get("title") == title]
+                      if pr.get("title") == title and pr.get("state") == "open"]
         app_slug = os.environ.get("RELEASE_APP_SLUG", "")
         expected_login = f"{app_slug}[bot]" if app_slug else ""
         matching: list[dict[str, Any]] = []
         for pr in candidates:
-            if pr.get("state") != "open":
+            if not _is_release_app_authored_pr(pr, expected_login):
                 continue
-            user = pr.get("user") or {}
-            if not expected_login or user.get("login") != expected_login:
-                raise ReleaseError("Open catalog promotion PR was not authored by the release App")
             body = pr.get("body") or ""
             expected_fields = (
                 f"Release: `{record['version']}` (ID `{release['id']}`)",
@@ -3570,11 +3583,12 @@ class ReleaseController:
             f"Target candidate: `{record['candidate_sha']}` / tree `{record['candidate_tree']}`",
             f"Selected source: `{record['source_sha']}` / tree `{record['source_tree']}`",
         )
-        for pr in self.github.list_pull_requests():
-            if pr.get("title") != title or pr.get("state") != "open":
+        candidates = [pr for pr in self.github.list_pull_requests()
+                      if pr.get("title") == title and pr.get("state") == "open"]
+        for pr in candidates:
+            if not _is_release_app_authored_pr(pr, expected_login):
                 continue
-            if (not expected_login or (pr.get("user") or {}).get("login") != expected_login
-                    or not all(field in (pr.get("body") or "") for field in expected_fields)):
+            if not all(field in (pr.get("body") or "") for field in expected_fields):
                 raise ReleaseError("A conflicting open catalog PR prevents stale-release cleanup")
             self.github.close_pull_request(pr["number"])
 
@@ -3809,17 +3823,18 @@ class ReleaseController:
 
     def _validate_catalog_only(self, base_sha: str, tree: str,
                                expected: dict[str, Any]) -> None:
-        actual_blob = self.runner.run(
-            ["git", "show", f"{tree}:{CATALOG}"], cwd=self.git.root,
-        ).stdout
-        actual = _decode_json(actual_blob.encode("utf-8"), "Prepared OpenAI/Codex catalog")
+        base_agents = _catalog_file_entry(self.git, base_sha, CATALOG)
+        actual_agents = _catalog_file_entry(self.git, tree, CATALOG)
+        if base_agents is None or actual_agents is None:
+            raise ReleaseError("OpenAI/Codex catalog must be a regular file on both sides of promotion")
+        actual = _decode_json(
+            self.git.show(tree, CATALOG), "Prepared OpenAI/Codex catalog",
+        )
         if actual != expected:
             raise ReleaseError("Prepared catalog does not match the authorized target entry")
-        claude_before = self.git.show(base_sha, CLAUDE_CATALOG)
-        claude_after = self.runner.run(
-            ["git", "show", f"{tree}:{CLAUDE_CATALOG}"], cwd=self.git.root,
-        ).stdout.encode("utf-8")
-        if claude_before != claude_after:
+        claude_before = _catalog_file_entry(self.git, base_sha, CLAUDE_CATALOG)
+        claude_after = _catalog_file_entry(self.git, tree, CLAUDE_CATALOG)
+        if claude_before is None or claude_before != claude_after:
             raise ReleaseError("Claude catalog changed during OpenAI/Codex promotion")
         # The tree is based on main and only the OpenAI catalog blob was replaced.
         diff = self.git.run("diff", "--name-only", base_sha, tree).splitlines()

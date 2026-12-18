@@ -209,6 +209,78 @@ class VersionAndMetadataTests(unittest.TestCase):
                 files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
             )
 
+    def test_metadata_transform_rejects_duplicate_crlf_changelog_heading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(directory)
+            files = {
+                path: fixture.git.show(fixture.main, path)
+                for path in sorted(set(release.METADATA_PATHS) | set(release.SERVER_METADATA_PATHS))
+            }
+            files["CHANGELOG.md"] = (
+                b"# Changelog\r\n\r\n## [1.1.0]\r\n\r\n## [Unreleased]\r\n"
+            )
+            with self.assertRaisesRegex(release.ReleaseError, "already contains the release heading"):
+                release.update_package_metadata(
+                    files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+                )
+
+    def test_committed_crlf_lockfile_diff_check_is_scoped_to_that_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git(root, "init", "-q", "-b", "main")
+            git(root, "config", "user.name", "Release contract test")
+            git(root, "config", "user.email", "release-test@example.invalid")
+            lockfile = root / "package-lock.json"
+            lockfile.write_bytes(b'{\r\n  "version": "1.0.0"\r\n}\r\n')
+            nested_lockfile = root / "nested" / "package-lock.json"
+            nested_lockfile.parent.mkdir()
+            nested_lockfile.write_bytes(b'{\r\n  "version": "1.0.0"\r\n}\r\n')
+            git(root, "add", "package-lock.json")
+            git(root, "add", "nested/package-lock.json")
+            git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "CRLF lockfile baseline")
+            base = git(root, "rev-parse", "HEAD")
+
+            lockfile.write_bytes(b'{\r\n  "version": "1.0.1"\r\n}\r\n')
+            git(root, "add", "package-lock.json")
+            git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "Change lockfile version")
+            unscoped = subprocess.run(
+                ["git", "diff", "--check", base, "HEAD"], cwd=root,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(unscoped.returncode, 0)
+            self.assertIn("package-lock.json", unscoped.stdout)
+
+            (root / ".gitattributes").write_text(
+                "/package-lock.json whitespace=cr-at-eol\n", encoding="utf-8",
+            )
+            git(root, "add", ".gitattributes")
+            git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "Scope CRLF whitespace rule")
+            scoped = subprocess.run(
+                ["git", "diff", "--check", base, "HEAD"], cwd=root,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(scoped.returncode, 0, scoped.stdout + scoped.stderr)
+
+            nested_lockfile.write_bytes(b'{\r\n  "version": "1.0.1"\r\n}\r\n')
+            git(root, "add", "nested/package-lock.json")
+            git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "Change nested lockfile version")
+            nested_check = subprocess.run(
+                ["git", "diff", "--check", "HEAD^", "HEAD"], cwd=root,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(nested_check.returncode, 0)
+            self.assertIn("nested/package-lock.json:2: trailing whitespace", nested_check.stdout)
+
+            (root / "ordinary.txt").write_text("bad \n", encoding="utf-8")
+            git(root, "add", "ordinary.txt")
+            git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "Add unrelated trailing whitespace")
+            other_file = subprocess.run(
+                ["git", "diff", "--check", "HEAD^", "HEAD"], cwd=root,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(other_file.returncode, 0)
+            self.assertIn("ordinary.txt:1: trailing whitespace", other_file.stdout)
+
     def test_metadata_transform_rejects_conflicting_duplicate_manifest_versions(self):
         good_skill = (
             b"Release SemVer: 1.0.0\n"
@@ -275,6 +347,44 @@ class GitLineageTests(unittest.TestCase):
                 fixture.git.show(prepared.bridge_sha, "unrelated.txt"),
                 b"preserve this file\n",
             )
+
+    def test_prepare_revisions_preserves_crlf_metadata_and_changelog_style(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(directory)
+            paths = sorted(set(release.METADATA_PATHS) | set(release.SERVER_METADATA_PATHS))
+            files = {
+                path: fixture.git.show(fixture.initial, path).replace(b"\n", b"\r\n")
+                for path in paths
+            }
+            source_tree = fixture.git.write_tree(fixture.initial, files)
+            source = fixture.git.commit_tree(source_tree, [fixture.initial], "CRLF metadata source")
+            base = fixture.git.commit_tree(source_tree, [source], "Advance protected base")
+
+            prepared = release.prepare_revisions(
+                fixture.git, source, base, "1.1.0", "danielbyon/gpt-repo-mcp",
+            )
+            candidate = {
+                path: fixture.git.show(prepared.candidate_sha, path)
+                for path in paths
+            }
+            release.validate_package_metadata(
+                candidate, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+            )
+
+            manifest = candidate[f"{release.PACKAGE}/plugin.json"]
+            root_package = candidate["package.json"]
+            self.assertIn(b'"version": "1.1.0"\r\n', manifest)
+            self.assertIn(b'"version": "1.1.0"\r\n', root_package)
+            for skill in release.SKILLS:
+                content = candidate[f"{release.PACKAGE}/skills/{skill}/SKILL.md"]
+                self.assertIn(b"Release SemVer: 1.1.0\r\n", content)
+                self.assertNotIn(b"Release SemVer: 1.1.0\n", content)
+            changelog = candidate["CHANGELOG.md"]
+            self.assertIn(b"## [1.1.0]\r\n", changelog)
+            self.assertNotIn(b"## [1.1.0]\n", changelog)
+            lockfile = candidate["package-lock.json"]
+            self.assertIn(b'"version": "1.1.0"\r\n', lockfile)
+            self.assertNotIn(b'"version": "1.1.0"\n', lockfile)
 
     def test_recorded_source_and_base_trees_must_match_their_commit_identities(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1548,7 +1658,11 @@ class RecoveryAndPromotionTests(unittest.TestCase):
                   "user": {"login": "release-app[bot]"},
                   "labels": [{"name": "release-administration"}]}
             controller.github.list_releases = Mock(return_value=[])
-            controller.github.list_pull_requests = Mock(return_value=[pr])
+            unrelated = {
+                **pr, "number": 98, "user": {"login": "contributor"},
+                "body": "A contributor reuses the promotion title.",
+            }
+            controller.github.list_pull_requests = Mock(return_value=[unrelated, pr])
             controller._verify_preparation_record = Mock(return_value=True)
             controller.github.wait_for_required_checks = Mock()
             controller.github.required_pr_checks = Mock(return_value=json.loads(record["qualification_evidence"])["prepared"])
@@ -1577,6 +1691,52 @@ class RecoveryAndPromotionTests(unittest.TestCase):
                 )
             self.assertEqual(recovered[0]["id"], 72)
             controller.github.merge_pull_request.assert_called_once_with(50, prepared.bridge_sha, body)
+
+    def test_unrelated_same_title_prs_do_not_block_app_recovery(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"RELEASE_APP_SLUG": "release-app"},
+        ):
+            fixture = GitFixture(directory)
+            controller = release.ReleaseController(fixture.root, "danielbyon/gpt-repo-mcp")
+            version = release.Version.parse("1.1.0")
+            prep_pr = {
+                "number": 12, "title": "chore(release): prepare v1.1.0", "state": "open",
+                "body": "unrelated contributor content", "user": {"login": "contributor"},
+            }
+            catalog_pr = {
+                "number": 13, "title": "chore(catalog): promote v1.1.0", "state": "open",
+                "body": "unrelated contributor content", "user": {"login": "contributor"},
+            }
+            controller.github.list_pull_requests = Mock(return_value=[prep_pr])
+            self.assertIsNone(controller._recover_preparation(version, fixture.main, [], "prepare"))
+
+            controller.github.list_pull_requests = Mock(return_value=[catalog_pr])
+            record = {
+                "version": "v1.1.0", "candidate_sha": "a" * 40,
+                "candidate_tree": "b" * 40, "source_sha": "c" * 40,
+                "source_tree": "d" * 40,
+            }
+            self.assertIsNone(controller._find_catalog_pr(
+                version, {"id": 41}, record, fixture.main, {},
+            ))
+            controller.github.close_pull_request = Mock()
+            controller._close_stale_catalog_pr(version, {"id": 41}, record)
+            controller.github.close_pull_request.assert_not_called()
+
+            app_prep_pr = {
+                **prep_pr, "user": {"login": "release-app[bot]"},
+                "body": f"Version: `v1.1.0`\nSelected source: `{('e' * 40)}`",
+            }
+            controller.github.list_pull_requests = Mock(return_value=[app_prep_pr])
+            with self.assertRaisesRegex(release.ReleaseError, "different source"):
+                controller._recover_preparation(version, fixture.main, [], "prepare")
+
+            app_catalog_pr = {
+                **catalog_pr, "user": {"login": "release-app[bot]"},
+            }
+            controller.github.list_pull_requests = Mock(return_value=[app_catalog_pr])
+            with self.assertRaisesRegex(release.ReleaseError, "claims this catalog promotion"):
+                controller._find_catalog_pr(version, {"id": 41}, record, fixture.main, {})
 
     def test_promotion_blocks_source_older_than_the_current_catalog(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1655,7 +1815,11 @@ class RecoveryAndPromotionTests(unittest.TestCase):
                     f"Selected source: `{record['source_sha']}` / tree `{record['source_tree']}`",
                 )),
             }
-            controller.github.list_pull_requests = Mock(return_value=[pr])
+            unrelated = {
+                **pr, "number": 98, "user": {"login": "contributor"},
+                "body": "A contributor reuses the promotion title.",
+            }
+            controller.github.list_pull_requests = Mock(return_value=[unrelated, pr])
             controller.github.close_pull_request = Mock()
             original_run = controller.git.run
             controller.git.run = lambda *args, **kwargs: "" if args[:1] == ("fetch",) else original_run(*args, **kwargs)
@@ -1698,6 +1862,87 @@ class CatalogPromotionCITests(unittest.TestCase):
         git(fixture.root, "add", release.CATALOG)
         git(fixture.root, "-c", "commit.gpgsign=false", "commit", "-qm", "Catalog v1.0.0")
         return git(fixture.root, "rev-parse", "HEAD")
+
+    def test_changed_selection_rejects_nonregular_codex_catalog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(directory)
+            catalogued = self._catalogued_v1_base(fixture)
+            target = fixture.git.commit_tree(
+                fixture.git.tree(catalogued), [catalogued], "Qualified v2.0.0 target",
+            )
+            fixture.git.run("tag", "v2.0.0", target)
+            selected = release.catalog_with_release(
+                release._load_catalog(fixture.git, target), "danielbyon/gpt-repo-mcp",
+                release.Version.parse("2.0.0"), "v2.0.0",
+            )
+            normal_tree = fixture.git.write_tree(target, {
+                release.CATALOG: (json.dumps(selected, indent=2, ensure_ascii=False) + "\n").encode(),
+            })
+            blob = fixture.git.blob_id(normal_tree, release.CATALOG)
+            with tempfile.TemporaryDirectory() as index_dir:
+                env = {"GIT_INDEX_FILE": str(Path(index_dir) / "index")}
+                fixture.git.run("read-tree", target, env=env)
+                fixture.git.run(
+                    "update-index", "--cacheinfo", f"100755,{blob},{release.CATALOG}", env=env,
+                )
+                executable_tree = fixture.git.run("write-tree", env=env)
+            integration = fixture.git.commit_tree(
+                executable_tree, [target], "Promote v2.0.0 with executable catalog",
+            )
+
+            with self.assertRaisesRegex(release.ReleaseError, "regular file"):
+                release.validate_catalog_promotion(
+                    fixture.git, target, integration, Mock(), "danielbyon/gpt-repo-mcp",
+                )
+
+    def test_catalog_only_validation_uses_exact_claude_blob_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(directory)
+            original_base = fixture.main
+            crlf_claude = fixture.git.show(original_base, release.CLAUDE_CATALOG).replace(
+                b"\n", b"\r\n",
+            )
+            base_tree = fixture.git.write_tree(original_base, {
+                release.CLAUDE_CATALOG: crlf_claude,
+            })
+            base = fixture.git.commit_tree(base_tree, [original_base], "CRLF Claude catalog")
+            target = fixture.git.commit_tree(
+                fixture.git.tree(base), [base], "Qualified v2.0.0 target",
+            )
+            fixture.git.run("tag", "v2.0.0", target)
+            controller = release.ReleaseController(fixture.root, "danielbyon/gpt-repo-mcp")
+            expected = release.catalog_with_release(
+                release._load_catalog(fixture.git, target), "danielbyon/gpt-repo-mcp",
+                release.Version.parse("2.0.0"), "v2.0.0",
+            )
+            proposed_tree = controller._catalog_tree(target, expected)
+            controller._validate_catalog_only(target, proposed_tree, expected)
+
+            changed_claude_tree = fixture.git.write_tree(target, {
+                release.CATALOG: (json.dumps(expected, indent=2, ensure_ascii=False) + "\n").encode(),
+                release.CLAUDE_CATALOG: crlf_claude + b"\r\n",
+            })
+            with self.assertRaisesRegex(release.ReleaseError, "Claude catalog changed"):
+                controller._validate_catalog_only(target, changed_claude_tree, expected)
+
+            bad_mode_tree = fixture.git.write_tree(target, {
+                release.CATALOG: (json.dumps(expected, indent=2, ensure_ascii=False) + "\n").encode(),
+            })
+            blob = fixture.git.blob_id(bad_mode_tree, release.CLAUDE_CATALOG)
+            with tempfile.TemporaryDirectory() as index_dir:
+                env = {"GIT_INDEX_FILE": str(Path(index_dir) / "index")}
+                fixture.git.run("read-tree", target, env=env)
+                fixture.git.run(
+                    "update-index", "--cacheinfo", f"100755,{blob},{release.CLAUDE_CATALOG}", env=env,
+                )
+                bad_mode_tree = fixture.git.run("write-tree", env=env)
+            bad_mode_commit = fixture.git.commit_tree(
+                bad_mode_tree, [target], "Invalid Claude catalog mode",
+            )
+            with self.assertRaisesRegex(release.ReleaseError, "regular file"):
+                controller._validate_catalog_only(
+                    bad_mode_commit, controller._catalog_tree(bad_mode_commit, expected), expected,
+                )
 
     def test_catalog_promotion_rejects_line_ending_only_changes_to_unchanged_blobs(self):
         for path in (release.CATALOG, release.CLAUDE_CATALOG):
@@ -3483,7 +3728,11 @@ class LifecycleTests(unittest.TestCase):
               "labels": [{"name": "catalog-promotion"}],
               "body": "Release: `v1.1.0` (ID `2`) Target candidate: `a` / tree `b` Selected source: `c` / tree `d`"}
         hub.prs[5] = pr
-        for change in ({"user": hub.owner}, {"body": "different"}, {"head": {"ref": "fork"}}):
+        with patch.dict(pr, user={"login": "repository-owner"}):
+            self.assertIsNone(
+                self.controller._find_catalog_pr(version, {"id": 2}, record, base, expected),
+            )
+        for change in ({"body": "different"}, {"head": {"ref": "fork"}}):
             with patch.dict(pr, change), self.assertRaises(release.ReleaseError):
                 self.controller._find_catalog_pr(version, {"id": 2}, record, base, expected)
         with patch.dict(hub.prs, {6: pr}), self.assertRaisesRegex(release.ReleaseError, "Multiple"):
