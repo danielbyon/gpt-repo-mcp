@@ -1556,8 +1556,10 @@ def _ci_evidence(github, checks, required, head, *, retained, candidate=False):
                 raise ReleaseError(f"Contradictory native CI evidence at {path}")
             if path.startswith("actions/") and row.get("run_attempt") != 1:
                 raise ReleaseError("CI attempt differs from the accepted original")
-            if path.startswith("check-runs/") and row.get("app", {}).get("slug") != "github-actions":
-                raise ReleaseError("Required check was not authored by GitHub Actions")
+            if path.startswith("check-runs/"):
+                app = row.get("app")
+                if not isinstance(app, dict) or app.get("slug") != "github-actions":
+                    raise ReleaseError("Required check was not authored by GitHub Actions")
             if path.startswith("actions/jobs/") and check["name"] == context:
                 names = ["Verify revision and check committed diff"]
                 if candidate:

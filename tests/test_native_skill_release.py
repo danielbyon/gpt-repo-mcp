@@ -2888,10 +2888,26 @@ class LifecycleTests(unittest.TestCase):
                        {"workflow": "other"}):
             with patch.dict(hub.checks[1][0], change), self.assertRaises(release.ReleaseError):
                 release._ci_evidence(hub, hub.checks[1], [release.CI_CONTEXT], head, retained=True)
-        for path, change in (("actions/jobs/201", {"run_attempt": 2}),
-                             ("check-runs/201", {"app": {"slug": "other"}})):
+        for path, change in (("actions/jobs/201", {"run_attempt": 2}),):
             with patch.dict(hub.native[path], change), self.assertRaises(release.ReleaseError):
                 release._ci_evidence(hub, hub.checks[1], [release.CI_CONTEXT], head, retained=True)
+        check_run_path = "check-runs/201"
+        check_run = hub.native[check_run_path]
+        release._ci_evidence(hub, hub.checks[1], [release.CI_CONTEXT], head, retained=True)
+        malformed_apps = (None, [], "github-actions", {}, {"slug": "other"})
+        for app in malformed_apps:
+            with self.subTest(app=app):
+                malformed_check_run = dict(check_run, app=app)
+                with patch.dict(hub.native, {check_run_path: malformed_check_run}):
+                    with self.assertRaisesRegex(release.ReleaseError, "not authored by GitHub Actions"):
+                        release._ci_evidence(
+                            hub, hub.checks[1], [release.CI_CONTEXT], head, retained=True)
+        missing_app_check_run = dict(check_run)
+        missing_app_check_run.pop("app")
+        with patch.dict(hub.native, {check_run_path: missing_app_check_run}):
+            with self.assertRaisesRegex(release.ReleaseError, "not authored by GitHub Actions"):
+                release._ci_evidence(
+                    hub, hub.checks[1], [release.CI_CONTEXT], head, retained=True)
         actor = {"route": "promotion recovery", "id": release.OWNER_ID,
                  "triggering_actor_id": release.OWNER_ID, "run_attempt": 1, "prior_relay": None,
                  "original_authorization": None}
