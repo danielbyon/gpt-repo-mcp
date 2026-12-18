@@ -183,19 +183,23 @@ class CommandRunner:
         input_data: str | bytes | None = None,
         check: bool = True,
         timeout: float | None = None,
-    ) -> subprocess.CompletedProcess[str]:
+        text: bool | None = None,
+    ) -> subprocess.CompletedProcess[Any]:
         result = subprocess.run(
             command,
             cwd=cwd,
             env=env,
             input=input_data,
-            text=isinstance(input_data, str) or input_data is None,
+            text=(isinstance(input_data, str) or input_data is None)
+            if text is None else text,
             capture_output=True,
             check=False,
             timeout=timeout,
         )
         if check and result.returncode:
             detail = result.stderr.strip() or result.stdout.strip()
+            if isinstance(detail, bytes):
+                detail = detail.decode("utf-8", errors="replace")
             raise ReleaseError(f"Command failed ({result.returncode}): {command[0]}: {detail}")
         return result
 
@@ -247,7 +251,10 @@ class GitRepository:
     def show(self, commit: str, path: str) -> bytes:
         result = self.runner.run(
             ["git", "show", f"{commit}:{path}"], cwd=self.root,
+            text=False,
         )
+        if isinstance(result.stdout, bytes):
+            return result.stdout
         return result.stdout.encode("utf-8")
 
     def blob_id(self, commit: str, path: str) -> str:
@@ -266,8 +273,10 @@ class GitRepository:
             for path, content in sorted(files.items()):
                 blob = self.runner.run(
                     ["git", "hash-object", "-w", "--stdin"], cwd=self.root,
-                    input_data=content.decode("utf-8"),
+                    input_data=content,
                 ).stdout.strip()
+                if isinstance(blob, bytes):
+                    blob = blob.decode("ascii")
                 self.run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
             return self.run("write-tree", env=env)
 
@@ -979,18 +988,36 @@ def promotion_is_forward(git: GitRepository, source_sha: str,
     return current_tag_sha is None or git.is_ancestor(current_tag_sha, source_sha)
 
 
-def catalog_file_exists(git: GitRepository, rev: str,
-                        path: str = CATALOG) -> bool:
-    """Report whether a catalog path is present at a revision."""
+def _catalog_file_entry(git: GitRepository, rev: str,
+                        path: str) -> tuple[str, str, str] | None:
+    """Return a catalog file's mode, object type, and blob identity."""
     result = git.runner.run(
-        ["git", "ls-tree", rev, "--", path], cwd=git.root, check=False,
+        ["git", "ls-tree", "-z", rev, "--", path], cwd=git.root, check=False,
     )
     if result.returncode != 0:
         raise ReleaseError(
             f"Unable to query catalog path {path} at {rev}: "
             f"{result.stderr.strip()}"
         )
-    return bool(result.stdout.strip())
+    entries = [entry for entry in result.stdout.split("\0") if entry]
+    if len(entries) > 1:
+        raise ReleaseError(f"Catalog path {path} resolved to multiple tree entries")
+    if not entries:
+        return None
+    metadata, separator, listed_path = entries[0].partition("\t")
+    fields = metadata.split()
+    if not separator or listed_path != path or len(fields) != 3:
+        raise ReleaseError(f"Catalog path {path} has a malformed Git tree entry")
+    mode, object_type, object_id = fields
+    if mode != "100644" or object_type != "blob":
+        raise ReleaseError(f"Catalog path {path} must be a regular file")
+    return mode, object_type, object_id
+
+
+def catalog_file_exists(git: GitRepository, rev: str,
+                        path: str = CATALOG) -> bool:
+    """Report whether a regular catalog file is present at a revision."""
+    return _catalog_file_entry(git, rev, path) is not None
 
 
 def validate_catalog_introduction(git: GitRepository, base_sha: str,
@@ -1051,12 +1078,14 @@ def validate_catalog_promotion(git: GitRepository, base_sha: str,
     if not base_agents:
         validate_catalog_introduction(git, base_sha, integration_sha)
         return
-    if git.blob_id(base_sha, CLAUDE_CATALOG) != git.blob_id(integration_sha, CLAUDE_CATALOG):
+    if (_catalog_file_entry(git, base_sha, CLAUDE_CATALOG)
+            != _catalog_file_entry(git, integration_sha, CLAUDE_CATALOG)):
         raise ReleaseError("Claude catalog changed during Codex catalog promotion")
     previous = _catalog_tag(_load_catalog(git, base_sha))
     selected = _catalog_tag(_load_catalog(git, integration_sha))
     if selected == previous:
-        if git.blob_id(base_sha, CATALOG) != git.blob_id(integration_sha, CATALOG):
+        if (_catalog_file_entry(git, base_sha, CATALOG)
+                != _catalog_file_entry(git, integration_sha, CATALOG)):
             raise ReleaseError("Catalog changed without a new qualified selection")
         return
     if selected is None:
@@ -2441,8 +2470,10 @@ class ReleaseController:
             raise ReleaseError("Release lacks accepted protected preparation")
         tag = record["version"]
         version = Version.parse(tag[1:])
-        floor = _version_floor(self.git, self.github, record["source_sha"], main,
-                               _load_catalog(self.git, main))
+        floor = _version_floor(
+            self.git, self.github, record["source_sha"], main,
+            _load_catalog(self.git, main),
+        )
         prepared = _prepared(record)
         if version != floor:
             raise ReleaseError("Stale version or release-note predecessor")
@@ -3000,7 +3031,8 @@ class ReleaseController:
     def _verify_preparation_record(self, record: dict[str, str], preparation_pr: int,
                                    check_run_id: int, required: list[str],
                                    *, require_merged: bool = True,
-                                   allow_durable_evidence: bool = False) -> bool:
+                                   allow_durable_evidence: bool = False,
+                                   return_source: bool = False) -> bool | dict[str, Any]:
         if int(record["preparation_pr"]) != preparation_pr or int(record["preparation_check_run"]) != check_run_id:
             return False
         if allow_durable_evidence and not require_merged:
@@ -3058,7 +3090,7 @@ class ReleaseController:
             checks = self.github.required_pr_checks(preparation_pr, required)
             if normalize_check_evidence(checks) != evidence["prepared"]:
                 return False
-        return True
+        return source if return_source else True
 
     def _previous(self, source, state):
         """A reachable SemVer-shaped Git ref alone is not a published predecessor.
@@ -3116,8 +3148,8 @@ class ReleaseController:
             raise ReleaseError("Initial qualification evidence does not cover the affected paths")
         return disposition
 
-    def _first_qualified_compatibility_baseline(self) -> tuple[str, str]:
-        """Load the exact source commit and tag from the first verified release."""
+    def _first_qualified_compatibility_baseline(self) -> tuple[str, str, str, str]:
+        """Load the first release's verified source and initial host evidence identity."""
         published = []
         for item in self.github.list_releases():
             if not isinstance(item, dict):
@@ -3163,12 +3195,16 @@ class ReleaseController:
         validate_durable_qualification_evidence(record)
         evidence = json.loads(record["qualification_evidence"])
         required = evidence["required"]
-        if not self._verify_preparation_record(
+        verified_source = self._verify_preparation_record(
                 record, int(record["preparation_pr"]),
                 int(record["preparation_check_run"]), required,
-                allow_durable_evidence=True):
+                allow_durable_evidence=True, return_source=True)
+        if not isinstance(verified_source, dict):
             raise ReleaseError("The first published compatibility baseline evidence is incomplete")
-        return record["source_sha"], tag
+        return (
+            record["source_sha"], tag,
+            verified_source["acceptance"], verified_source["substantive_tree"],
+        )
 
     def _compatibility(self, source, sha, state):
         """Compare distribution contracts, ignoring version pins and ordinary Skill prose."""
@@ -3181,13 +3217,19 @@ class ReleaseController:
         def contract(commit, *, first_promotion_tag: str | None = None):
             manifest = _decode_json(self.git.show(commit, METADATA_PATHS[0]), "Plugin manifest")
             manifest.pop("version")
+
+            def compared_text(path):
+                """Treat CRLF and LF as equivalent in text contract comparisons."""
+                return self.git.show(commit, path).replace(b"\r\n", b"\n")
+
             discovery = []
             for skill in SKILLS:
                 path = f"{PACKAGE}/skills/{skill}"
-                discovery.append(self.git.show(commit, path + "/SKILL.md").split(b"\n---\n", 1)[0])
-                discovery.append(self.git.show(commit, path + "/agents/openai.yaml"))
+                discovery.append(compared_text(path + "/SKILL.md").split(b"\n---\n", 1)[0])
+                discovery.append(compared_text(path + "/agents/openai.yaml"))
             guide = self.git.show(commit, "docs/skill-releases.md")
             instructions = guide.split(b"## 5. ", 1)[1].split(b"## 6. ", 1)[0]
+            instructions = instructions.replace(b"\r\n", b"\n")
             catalog = _load_catalog(self.git, commit)
             if self.repository == SANDBOX:
                 # The synthetic qualification repository starts empty.
@@ -3224,13 +3266,24 @@ class ReleaseController:
 
         reference = source.get("compatibility_reference")
         first_promotion_tag = None
+        initial_acceptance = None
+        initial_substantive_tree = None
+        using_initial_fallback = False
         if not reference:
-            reference, first_promotion_tag = self._first_qualified_compatibility_baseline()
+            (
+                reference, first_promotion_tag,
+                initial_acceptance, initial_substantive_tree,
+            ) = self._first_qualified_compatibility_baseline()
+            using_initial_fallback = True
         if not isinstance(reference, str) or not SHA.fullmatch(reference):
             raise ReleaseError("Missing exact compatibility baseline")
         accepted = contract(reference, first_promotion_tag=first_promotion_tag)
         proposed = contract(sha)
         affected.update(host for host in supported if accepted[host] != proposed[host])
+        if (using_initial_fallback and accepted == proposed
+                and source.get("acceptance") == initial_acceptance
+                and source.get("substantive_tree") == initial_substantive_tree):
+            affected.update(supported)
         if disposition == "reuse" and not affected:
             return COMPATIBILITY_DISPOSITION
         if (not affected or not isinstance(disposition, str)

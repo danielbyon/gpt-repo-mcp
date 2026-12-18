@@ -156,7 +156,11 @@ function skillReferences(root) {
       toolNames.add(match[1]);
     }
     for (const match of text.matchAll(/connect-gpt\s+(config(?:\s+[a-z][a-z-]*)?|[a-z][a-z-]*)/g)) {
-      cliTokens.add(match[1]);
+      const reference = match[1];
+      const normalized = /\r?\n[ \t]*\r?\n/.test(reference)
+        ? reference
+        : reference.trim().replace(/[ \t]*\r?\n[ \t]*/g, " ").replace(/[ \t]+/g, " ");
+      cliTokens.add(normalized);
     }
     // Require at least one letter after the dashes so YAML frontmatter and
     // markdown horizontal rules (---) are not mistaken for CLI flags.

@@ -2484,7 +2484,7 @@ class ReleaseStatePreparationTests(unittest.TestCase):
         self.assertEqual(state, "qualified-and-promoted")
         baseline_sha = "9" * 40
         controller._first_qualified_compatibility_baseline.return_value = (
-            baseline_sha, "v1.0.0",
+            baseline_sha, "v1.0.0", "baseline-acceptance", "baseline-tree",
         )
         empty_catalog = {"name": "danielbyon-gpt-repo-mcp", "plugins": []}
         promoted_catalog = release.catalog_with_release(
@@ -2568,17 +2568,24 @@ class ReleaseStatePreparationTests(unittest.TestCase):
             "id": 50, "tag_name": "v1.0.0", "resolved_target_sha": "b" * 40,
             "preparation_record": initial_record,
         }
-        controller._verify_preparation_record.return_value = True
+        controller._verify_preparation_record.return_value = {
+            "acceptance": "initial-acceptance",
+            "substantive_tree": "initial-substantive-tree",
+        }
 
         with patch.dict(os.environ, {"RELEASE_APP_ID": "12345"}):
             baseline = release.ReleaseController._first_qualified_compatibility_baseline(
                 controller,
             )
 
-        self.assertEqual(baseline, ("a" * 40, "v1.0.0"))
+        self.assertEqual(
+            baseline,
+            ("a" * 40, "v1.0.0", "initial-acceptance", "initial-substantive-tree"),
+        )
         controller.verify_published.assert_called_once_with(50, "v1.0.0", "b" * 40)
         controller._verify_preparation_record.assert_called_once_with(
-            initial_record, 51, 61, ["CI"], allow_durable_evidence=True,
+            initial_record, 51, 61, ["CI"],
+            allow_durable_evidence=True, return_source=True,
         )
 
     def test_first_qualified_baseline_rejects_release_without_initial_provenance(self):
@@ -3613,14 +3620,132 @@ class LifecycleTests(unittest.TestCase):
             "v1.0.0",
         )
 
+        initial_tree = git.tree(initial_source)
+        initial_acceptance = "initial-ready-acceptance"
+        initial_compatibility = {
+            "compatibility": "focused-pass:issuecomment-901",
+            "acceptance": initial_acceptance,
+            "substantive_tree": initial_tree,
+        }
+        initial_comment = {
+            "user": {"id": release.OWNER_ID},
+            "id": 901,
+            "issue_url": (
+                f"https://api.github.com/repos/{repository}/issues/"
+                f"{release.QUALIFICATION_ISSUE}"
+            ),
+            "body": (
+                f"Compatibility PASS {initial_tree} ChatGPT Workspace and Codex\n"
+                "Both first-release host integrations passed."
+            ),
+        }
+        with patch.object(
+                self.controller, "_first_qualified_compatibility_baseline",
+                return_value=(initial_source, "v1.0.0", initial_acceptance, initial_tree)):
+            with patch.object(hub, "api", return_value=initial_comment):
+                self.assertEqual(
+                    self.controller._compatibility(
+                        initial_compatibility, first_promoted_source,
+                        "qualified-and-promoted",
+                    ),
+                    initial_compatibility["compatibility"],
+                )
+
+        unrelated_acceptance = dict(
+            initial_compatibility, acceptance="different-ready-acceptance",
+        )
+        with patch.object(
+                self.controller, "_first_qualified_compatibility_baseline",
+                return_value=(initial_source, "v1.0.0", initial_acceptance, initial_tree)):
+            with patch.object(hub, "api", return_value=initial_comment) as comment_api:
+                with self.assertRaisesRegex(
+                        release.ReleaseError, "applicable compatibility disposition"):
+                    self.controller._compatibility(
+                        unrelated_acceptance, first_promoted_source,
+                        "qualified-and-promoted",
+                    )
+                comment_api.assert_not_called()
+
+        changed_guide = git.show(
+            first_promoted_source, "docs/skill-releases.md",
+        ).replace(
+            b"Successful release qualification does not install or activate this Skill.",
+            b"Successful release qualification installs this Skill.",
+            1,
+        )
+        changed_source = git.commit_tree(
+            git.write_tree(
+                first_promoted_source,
+                {"docs/skill-releases.md": changed_guide},
+            ),
+            [first_promoted_source], "Change the host integration contract",
+        )
+        changed_compatibility = dict(
+            initial_compatibility,
+            substantive_tree=git.tree(changed_source),
+        )
+        with patch.object(
+                self.controller, "_first_qualified_compatibility_baseline",
+                return_value=(initial_source, "v1.0.0", initial_acceptance, initial_tree)):
+            with patch.object(hub, "api", return_value=initial_comment):
+                with self.assertRaisesRegex(
+                        release.ReleaseError, "Focused compatibility result"):
+                    self.controller._compatibility(
+                        changed_compatibility, changed_source,
+                        "qualified-and-promoted",
+                    )
+
+        def accepted_reuse_source(candidate):
+            # Reuse the exact accepted-review shape, including a later acceptance
+            # identity and the parser's default empty affected-host list.
+            base = initial_source
+            head = candidate
+            candidate_tree = git.tree(candidate)
+            evidence = {
+                "head": head,
+                "base": base,
+                "tree": candidate_tree,
+                "independent_review": "accepted",
+                "orchestrator_inspection": "accepted",
+                "required_ci": "passed",
+                "checks": {"required": "passed"},
+                "verdict": "READY",
+                "compatibility": "reuse",
+            }
+            comment_id = 902
+            comment = {
+                "user": {"id": release.OWNER_ID},
+                "id": comment_id,
+                "issue_url": (
+                    f"https://api.github.com/repos/{repository}/issues/{comment_id}"
+                ),
+                "body": "Accepted integration: " + json.dumps(evidence),
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": "2025-01-02T00:00:00Z",
+            }
+            github = Mock()
+            github.repository = repository
+            github.api.return_value = [comment]
+            pr = {
+                "number": comment_id,
+                "merged_by": {"id": release.OWNER_ID},
+                "merged_at": "2025-01-03T00:00:00Z",
+            }
+            source = release._accepted_review(
+                git, github, pr, base, head, candidate_tree,
+            )
+            self.assertEqual(source["affected_hosts"], [])
+            self.assertNotEqual(source["acceptance"], initial_acceptance)
+            self.assertEqual(source["substantive_tree"], candidate_tree)
+            return source
+
         def reuse_from_initial_fallback(candidate):
-            # The release verifier is exercised separately; this keeps the real
-            # production Git trees and compatibility comparison under test.
             with patch.object(
                     self.controller, "_first_qualified_compatibility_baseline",
-                    return_value=(initial_source, "v1.0.0")) as baseline:
+                    return_value=(initial_source, "v1.0.0", initial_acceptance, initial_tree)) as baseline:
                 result = self.controller._compatibility(
-                    {"compatibility": "reuse"}, candidate, "qualified-and-promoted",
+                    accepted_reuse_source(candidate), candidate,
+                    "qualified-and-promoted",
                 )
                 baseline.assert_called_once_with()
                 return result
@@ -3630,9 +3755,38 @@ class LifecycleTests(unittest.TestCase):
             release.COMPATIBILITY_DISPOSITION,
         )
 
+        def crlf(content):
+            return content.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+
+        crlf_files = {}
+        for skill in release.SKILLS:
+            skill_path = f"{release.PACKAGE}/skills/{skill}"
+            crlf_files[f"{skill_path}/SKILL.md"] = crlf(
+                git.show(first_promoted_source, f"{skill_path}/SKILL.md"),
+            )
+            crlf_files[f"{skill_path}/agents/openai.yaml"] = crlf(
+                git.show(first_promoted_source, f"{skill_path}/agents/openai.yaml"),
+            )
+        guide = git.show(first_promoted_source, "docs/skill-releases.md")
+        guide_before, guide_section = guide.split(b"## 5. ", 1)
+        compatibility_section, guide_after = guide_section.split(b"## 6. ", 1)
+        crlf_files["docs/skill-releases.md"] = (
+            guide_before + b"## 5. " + crlf(compatibility_section)
+            + b"## 6. " + guide_after
+        )
+        crlf_candidate = git.commit_tree(
+            git.write_tree(first_promoted_source, crlf_files),
+            [first_promoted_source], "Convert compared release text to CRLF",
+        )
+        self.assertNotEqual(git.tree(crlf_candidate), git.tree(first_promoted_source))
+        self.assertEqual(
+            reuse_from_initial_fallback(crlf_candidate),
+            release.COMPATIBILITY_DISPOSITION,
+        )
+
         with patch.object(
                 self.controller, "_first_qualified_compatibility_baseline",
-                return_value=(initial_source, "v1.0.0")):
+                return_value=(initial_source, "v1.0.0", initial_acceptance, initial_tree)):
             with self.assertRaisesRegex(release.ReleaseError, "applicable compatibility disposition"):
                 self.controller._compatibility(
                     {"compatibility": "reuse"}, initial_source, "qualified-and-promoted",
@@ -3677,6 +3831,113 @@ class LifecycleTests(unittest.TestCase):
                     first_promoted_source, "qualified-and-promoted",
                 )
             fallback.assert_not_called()
+
+    def test_catalog_promotion_rejects_mode_changes_with_unchanged_blob(self):
+        git = self.hub.git
+        repository = self.hub.repository
+        base = git.resolve("main")
+
+        for path in (release.CATALOG, release.CLAUDE_CATALOG):
+            with self.subTest(path=path):
+                blob = git.blob_id(base, path)
+                with tempfile.TemporaryDirectory() as directory:
+                    env = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+                    git.run("read-tree", base, env=env)
+                    git.run(
+                        "update-index", "--cacheinfo", f"100755,{blob},{path}",
+                        env=env,
+                    )
+                    tree = git.run("write-tree", env=env)
+                integration = git.commit_tree(
+                    tree, [base], f"Change catalog mode for {path}",
+                )
+
+                self.assertEqual(blob, git.blob_id(integration, path))
+                with self.assertRaises(release.ReleaseError):
+                    release.validate_catalog_promotion(
+                        git, base, integration, lambda *_: None, repository,
+                    )
+
+    def test_catalog_promotion_allows_codex_selection_when_claude_is_unchanged(self):
+        git = self.hub.git
+        repository = self.hub.repository
+        base = git.resolve("main")
+        target = git.commit_tree(git.tree(base), [base], "Qualified release target")
+        tag = "v99.0.0"
+        git.run("tag", tag, target)
+        git.run("update-ref", "refs/heads/main", target)
+        base = target
+        catalog = release.catalog_with_release(
+            release._load_catalog(git, base), repository,
+            release.Version.parse("99.0.0"), tag,
+        )
+        content = (json.dumps(catalog, indent=2, ensure_ascii=False) + "\n").encode()
+        integration_tree = git.write_tree(base, {release.CATALOG: content})
+        integration = git.commit_tree(
+            integration_tree, [base], "Promote qualified Codex release",
+        )
+
+        self.assertEqual(
+            git.blob_id(base, release.CLAUDE_CATALOG),
+            git.blob_id(integration, release.CLAUDE_CATALOG),
+        )
+        release.validate_catalog_promotion(
+            git, base, integration, lambda *_: None, repository,
+        )
+
+    def test_prepare_revisions_preserves_crlf_lockfile_blobs(self):
+        git = self.hub.git
+        base = git.resolve("main")
+        lock_path = "package-lock.json"
+        original = git.runner.run(
+            ["git", "cat-file", "blob", git.blob_id(base, lock_path)],
+            cwd=git.root, input_data=b"",
+        ).stdout
+        crlf_lock = original.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        lock_blob = git.runner.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=git.root, input_data=crlf_lock,
+        ).stdout.strip().decode("ascii")
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+            git.run("read-tree", base, env=env)
+            git.run(
+                "update-index", "--cacheinfo",
+                f"100644,{lock_blob},{lock_path}", env=env,
+            )
+            source_tree = git.run("write-tree", env=env)
+        source = git.commit_tree(source_tree, [base], "CRLF lockfile source")
+        current_main = git.commit_tree(source_tree, [source], "Advance main")
+        git.run("update-ref", "refs/heads/main", current_main)
+
+        def raw_file(commit, path):
+            return git.runner.run(
+                ["git", "cat-file", "blob", git.blob_id(commit, path)],
+                cwd=git.root, input_data=b"",
+            ).stdout
+
+        self.assertIn(b"\r\n", raw_file(source, lock_path))
+        metadata_paths = sorted(
+            set(release.METADATA_PATHS) | set(release.SERVER_METADATA_PATHS)
+        )
+        source_files = {path: raw_file(source, path) for path in metadata_paths}
+        base_files = {path: raw_file(current_main, path) for path in metadata_paths}
+        new_version = "99.0.0"
+        expected_candidate = release.update_package_metadata(
+            source_files, release.Version.parse(new_version), self.hub.repository,
+        )[lock_path]
+        expected_bridge = release.update_package_metadata(
+            base_files, release.Version.parse(new_version), self.hub.repository,
+        )[lock_path]
+
+        prepared = release.prepare_revisions(
+            git, source, current_main, new_version, self.hub.repository,
+        )
+
+        self.assertEqual(raw_file(prepared.candidate_sha, lock_path), expected_candidate)
+        self.assertEqual(raw_file(prepared.bridge_sha, lock_path), expected_bridge)
+        self.assertIn(b"\r\n", raw_file(prepared.candidate_sha, lock_path))
+        self.assertIn(b"\r\n", raw_file(prepared.bridge_sha, lock_path))
 
     def test_manual_draft_d17_retention_and_surviving_native_conflicts(self):
         hub = self.hub

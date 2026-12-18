@@ -79,6 +79,34 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toEqual([]);
   });
 
+  it("normalizes repeated spaces in a documented command path", () => {
+    const root = makeRoot("Use connect-gpt config  reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it("normalizes a wrapped documented command path", () => {
+    const root = makeRoot("Use connect-gpt config\n  reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it("does not treat a paragraph break as command whitespace", () => {
+    const root = makeRoot("Use connect-gpt config\n\n reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("skill references unknown CLI command");
+  });
+
   it("fails closed when CLI source is missing", () => {
     const root = makeRoot("Use connect-gpt doctor.\n");
     rmSync(join(root, "src/cli/connect-gpt.ts"));
