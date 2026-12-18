@@ -462,6 +462,19 @@ class AppCheckVisibilityTests(unittest.TestCase):
                 with self.assertRaisesRegex(release.ReleaseError, "Contradictory"):
                     release._app_check(self.github, self.record, False, created=True)
 
+        malformed_apps = (None, [], "not-an-app", {"id": "19"}, {"id": 20})
+        for app in malformed_apps:
+            with self.subTest(app=app):
+                malformed_check = dict(self.check, app=app)
+                self.run.side_effect = [self.failure(404), self.listing(malformed_check)]
+                with self.assertRaisesRegex(release.ReleaseError, "Contradictory"):
+                    release._app_check(self.github, self.record, False, created=True)
+        missing_app_check = dict(self.check)
+        missing_app_check.pop("app")
+        self.run.side_effect = [self.failure(404), self.listing(missing_app_check)]
+        with self.assertRaisesRegex(release.ReleaseError, "Contradictory"):
+            release._app_check(self.github, self.record, False, created=True)
+
     def test_listing_is_bounded_and_rejects_ambiguous_or_incomplete_evidence(self):
         for reply in (self.listing(self.check, self.check), self.listing(self.check, total=101),
                       self.failure(404), self.failure(403)):
@@ -1295,6 +1308,25 @@ class NativeEvidenceTests(unittest.TestCase):
             github.api = Mock(side_effect=[{"check_runs": []}, {"id": 82, "app": {"id": 19}}])
             self.assertEqual(github.create_check("a" * 40, "ready", "summary", "url", "operation"), (82, True))
             self.assertEqual(github.api.call_count, 2)
+            malformed_apps = (None, [], "not-an-app", {}, {"id": "19"}, {"id": 20})
+            for app in malformed_apps:
+                with self.subTest(app=app):
+                    github.api = Mock(return_value={"check_runs": [dict(check, app=app)]})
+                    with self.assertRaisesRegex(release.ReleaseError, "App-authored success"):
+                        github.create_check(
+                            "a" * 40, "ready", "summary", "url", "operation")
+                    github.api = Mock(side_effect=[{"check_runs": []}, {"id": 82, "app": app}])
+                    with self.assertRaisesRegex(release.ReleaseError, "authored by the installed"):
+                        github.create_check(
+                            "a" * 40, "ready", "summary", "url", "operation")
+            missing_app = dict(check)
+            missing_app.pop("app")
+            github.api = Mock(return_value={"check_runs": [missing_app]})
+            with self.assertRaisesRegex(release.ReleaseError, "App-authored success"):
+                github.create_check("a" * 40, "ready", "summary", "url", "operation")
+            github.api = Mock(side_effect=[{"check_runs": []}, {"id": 82}])
+            with self.assertRaisesRegex(release.ReleaseError, "authored by the installed"):
+                github.create_check("a" * 40, "ready", "summary", "url", "operation")
 
     def test_shared_verifier_checks_native_release_and_rejects_prerelease(self):
         prepared, version, _ = self._record()

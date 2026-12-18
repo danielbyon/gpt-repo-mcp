@@ -1088,13 +1088,16 @@ class GitHub:
                    if item.get("external_id") == external_id
                    and item.get("name") == "Native Skill release qualification"]
         app_id = os.environ.get("RELEASE_APP_ID", "")
+        if not app_id.isdigit():
+            raise ReleaseError("Release App identity is unavailable or malformed")
+        expected_app_id = int(app_id)
         if len(matches) > 1:
             raise ReleaseError("Multiple preparation Check Runs share the same operation identity")
         if matches:
             check_run = matches[0]
             if (check_run.get("status") != "completed"
                     or check_run.get("conclusion") != "success"
-                    or (app_id and (check_run.get("app") or {}).get("id") != int(app_id))):
+                    or _check_app_id(check_run) != expected_app_id):
                 raise ReleaseError("Existing preparation Check Run is not an App-authored success")
             return int(check_run["id"]), False
         result = self.api(f"/repos/{self.repository}/check-runs", method="POST", body={
@@ -1108,7 +1111,7 @@ class GitHub:
         })
         if not isinstance(result, dict) or not isinstance(result.get("id"), int):
             raise ReleaseError("GitHub did not create the native qualification Check Run")
-        if app_id and (result.get("app") or {}).get("id") != int(app_id):
+        if _check_app_id(result) != expected_app_id:
             raise ReleaseError("Preparation Check Run was not authored by the installed release App")
         return result["id"], True
 
@@ -1611,9 +1614,12 @@ def _app_check(github, record, retained, *, created=False):
     check = _read_app_check(github, record["candidate_sha"], check_id, retained, created)
     if check is None and retained:
         return
+    app_id = os.environ.get("RELEASE_APP_ID", "")
+    if not app_id.isdigit():
+        raise ReleaseError("Release App identity is unavailable or malformed")
     if (not isinstance(check, dict) or check.get("id") != check_id
             or check.get("name") != CHECK_NAME or check.get("head_sha") != record["candidate_sha"]
-            or check.get("app", {}).get("id") != int(os.environ["RELEASE_APP_ID"])
+            or _check_app_id(check) != int(app_id)
             or check.get("status") != "completed" or check.get("conclusion") != "success"
             or check.get("details_url") != _run_url(github.repository, run)
             or check.get("external_id") != f"release-preparation:{run}:{record['version']}:{record['bridge_sha']}"):
