@@ -2,6 +2,7 @@ import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
+import ts from "typescript";
 
 const PLUGIN_ROOT = "plugins/gpt-repo-mcp";
 const SKILL_DIR = `${PLUGIN_ROOT}/skills/gpt-repo-mcp`;
@@ -13,45 +14,127 @@ const REFERENCE_FILES = [
   "references/troubleshooting.md"
 ];
 
-/** Extracts the canonical MCP tool names exported by the server registry. */
-function canonicalToolNames(source) {
-  const match = source.match(/export const CANONICAL_TOOL_ORDER = \[([\s\S]*?)\] as const/);
-  if (!match) {
-    return null;
-  }
-  return [...match[1].matchAll(/"([^"]+)"/g)].map((entry) => entry[1]);
+function parseTypeScript(source, fileName) {
+  const sourceFile = ts.createSourceFile(
+    fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS,
+  );
+  return sourceFile.parseDiagnostics.length === 0 ? sourceFile : null;
 }
 
-/** Extracts connect-gpt subcommands and flags documented in the CLI source. */
-function cliContract(source) {
+function findVariable(sourceFile, name) {
+  const matches = [];
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)
+        && node.name.text === name) {
+      matches.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function unwrapExpression(node) {
+  while (node && (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)
+      || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node))) {
+    node = node.expression;
+  }
+  return node;
+}
+
+function stringArray(node) {
+  const array = unwrapExpression(node);
+  if (!array || !ts.isArrayLiteralExpression(array)
+      || !array.elements.every(ts.isStringLiteral)) {
+    return null;
+  }
+  return array.elements.map((element) => element.text);
+}
+
+/** Extracts canonical MCP tool names from actual string members in the registry. */
+export function canonicalToolNames(source) {
+  const sourceFile = parseTypeScript(source, "registry.ts");
+  if (!sourceFile) {
+    return null;
+  }
+  const declaration = findVariable(sourceFile, "CANONICAL_TOOL_ORDER");
+  return declaration ? stringArray(declaration.initializer) : null;
+}
+
+function usageStrings(sourceFile) {
+  const declaration = findVariable(sourceFile, "usage");
+  const initializer = unwrapExpression(declaration?.initializer);
+  if (!initializer || !ts.isCallExpression(initializer)
+      || initializer.arguments.length !== 1
+      || !ts.isPropertyAccessExpression(initializer.expression)
+      || initializer.expression.name.text !== "join") {
+    return null;
+  }
+  return stringArray(initializer.expression.expression);
+}
+
+function isProperty(node, objectName, propertyName) {
+  return ts.isPropertyAccessExpression(node)
+    && ts.isIdentifier(node.expression) && node.expression.text === objectName
+    && node.name.text === propertyName;
+}
+
+function isArgumentAt(node, index) {
+  return ts.isElementAccessExpression(node)
+    && ts.isIdentifier(node.expression) && node.expression.text === "args"
+    && node.argumentExpression && ts.isNumericLiteral(node.argumentExpression)
+    && node.argumentExpression.text === String(index);
+}
+
+/** Extracts CLI paths and flags from actual TypeScript expressions and usage strings. */
+export function cliContract(source) {
   const commands = new Set();
   const flags = new Set();
-  // The shipped usage block is the authoritative command and flag contract.
-  const usageBlock = source.match(/const usage = \[([\s\S]*?)\]\.join/);
-  if (usageBlock) {
-    for (const match of usageBlock[1].matchAll(/gpt-repo ([a-z-]+)/g)) {
+  const sourceFile = parseTypeScript(source, "connect-gpt.ts");
+  if (!sourceFile) {
+    return { commands, flags };
+  }
+
+  const usage = usageStrings(sourceFile);
+  if (!usage) {
+    return { commands, flags };
+  }
+  for (const line of usage) {
+    for (const match of line.matchAll(/gpt-repo ([a-z][a-z-]*(?: [a-z][a-z-]*)?)/g)) {
       commands.add(match[1]);
     }
-    for (const match of usageBlock[1].matchAll(/--([a-z-]+)/g)) {
-      flags.add("--" + match[1]);
+    for (const match of line.matchAll(/--([a-z][a-z-]*)/g)) {
+      flags.add(`--${match[1]}`);
     }
   }
-  // Command dispatch sites are the second source of truth. A command registered
-  // in code but missing from the usage block must still be visible so a skill
-  // reference to a removed or misspelled command does not pass CI.
-  for (const match of source.matchAll(/command\.name === "([a-z-]+)"/g)) {
-    commands.add(match[1]);
-  }
-  for (const match of source.matchAll(/args\[1\] === "([a-z-]+)"/g)) {
-    commands.add(match[1]);
-  }
-  // Hand-parsed flag match sites complete the contract.
-  for (const match of source.matchAll(/arg === "(--[a-z-]+)"/g)) {
-    flags.add(match[1]);
-  }
-  for (const match of source.matchAll(/arg\.startsWith\("(--[a-z-]+)="/g)) {
-    flags.add(match[1]);
-  }
+
+  const visit = (node) => {
+    if (ts.isBinaryExpression(node)
+        && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+        && ts.isStringLiteral(node.right)) {
+      if (isProperty(node.left, "command", "name")
+          && /^[a-z][a-z-]*$/.test(node.right.text)) {
+        commands.add(node.right.text);
+      }
+      if (isArgumentAt(node.left, 1) && /^[a-z][a-z-]*$/.test(node.right.text)) {
+        commands.add(`config ${node.right.text}`);
+      }
+      if (ts.isIdentifier(node.left) && node.left.text === "arg"
+          && /^--[a-z-]+$/.test(node.right.text)) {
+        flags.add(node.right.text);
+      }
+    }
+    if (ts.isCallExpression(node) && node.arguments.length === 1
+        && isProperty(node.expression, "arg", "startsWith")
+        && ts.isStringLiteral(node.arguments[0])) {
+      const match = node.arguments[0].text.match(/^(--[a-z-]+)=/);
+      if (match) {
+        flags.add(match[1]);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
   return { commands, flags };
 }
 
@@ -72,7 +155,7 @@ function skillReferences(root) {
     for (const match of text.matchAll(/`([a-z_]+)`/g)) {
       toolNames.add(match[1]);
     }
-    for (const match of text.matchAll(/connect-gpt ([a-z-]+)/g)) {
+    for (const match of text.matchAll(/connect-gpt\s+(config(?:\s+[a-z][a-z-]*)?|[a-z][a-z-]*)/g)) {
       cliTokens.add(match[1]);
     }
     // Require at least one letter after the dashes so YAML frontmatter and
@@ -128,13 +211,15 @@ function checkReferenceLinks(root, failures) {
   }
 }
 
-function checkToolNames(root, failures) {
+export function checkToolNames(root, failures) {
   const registryPath = join(root, "src/tools/registry.ts");
   if (!existsSync(registryPath)) {
+    failures.push("canonical MCP tool registry is missing; skill references were not checked");
     return;
   }
   const names = canonicalToolNames(readText(root, "src/tools/registry.ts"));
-  if (!names) {
+  if (!Array.isArray(names) || names.length === 0) {
+    failures.push("canonical MCP tool names could not be extracted; skill references were not checked");
     return;
   }
   const canonical = new Set(names);
@@ -146,14 +231,15 @@ function checkToolNames(root, failures) {
   }
 }
 
-function checkCliReferences(root, failures) {
+export function checkCliReferences(root, failures) {
   const cliPath = join(root, "src/cli/connect-gpt.ts");
   if (!existsSync(cliPath)) {
+    failures.push("CLI source is missing; skill command references were not checked");
     return;
   }
   const { commands, flags } = cliContract(readText(root, "src/cli/connect-gpt.ts"));
-  if (commands.size === 0 && flags.size === 0) {
-    failures.push("CLI contract extraction found no commands or flags");
+  if (commands.size === 0) {
+    failures.push("CLI command-path extraction found no commands");
     return;
   }
   const { cliTokens } = skillReferences(root);

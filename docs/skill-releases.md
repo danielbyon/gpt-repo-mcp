@@ -114,6 +114,22 @@ immediately after publication. Only the initial verification gate may retry.
 Promotion still requires successful native `gh release verify` and the
 independent identity, preparation, protection, and catalog checks.
 
+#### Emergency compatibility hold
+
+Leave `RELEASE_COMPATIBILITY_HOLD` unset when no contradictory host evidence is
+outstanding. If a contradiction remains unresolved, set it to a reference that
+lets the Owner locate that evidence. The controller checks only whether the
+value is nonempty; it does not interpret or validate the reference. The value is
+not a boolean: `false` keeps the hold active.
+
+An active hold stops catalog verification and promotion. Changing the variable
+does not start a release, provide qualification evidence, or authorize
+publication. When the variable is unset, it adds no release prerequisite;
+ordinary source review, applicable CI, native release checks, and Owner
+authorization still apply. After the contradiction has been reviewed and
+resolved, the Owner can clear the value through the existing authorized
+repository-variable process.
+
 ### 2b. Manual publication and recovery
 
 The Releases UI cannot run controller preflight before the Owner selects Publish

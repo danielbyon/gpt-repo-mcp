@@ -67,9 +67,11 @@ Review any full-audit development advisory against
 - Use the native release controller on `main` for shared server and Skill
   releases. Follow `docs/skill-releases.md` for its draft, publish, recovery, and
   catalog-promotion steps.
-- Do not create or move version tags or publish a release by hand. The controller
-  binds publication to the reviewed candidate and verifies the release before
-  promotion.
+- Do not create or move version tags. The Owner may publish only the exact
+  prepared, qualified candidate described in `docs/skill-releases.md` §2b: its
+  existing draft, or that exact candidate if no draft exists. Keep its tag,
+  target, and preparation record intact, then let the existing relay verify
+  publication before catalog promotion.
 - After the controller completes, verify the immutable tag and release, catalog,
   README links, and install instructions from the public repository.
 

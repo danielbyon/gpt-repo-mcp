@@ -250,6 +250,10 @@ class GitRepository:
         )
         return result.stdout.encode("utf-8")
 
+    def blob_id(self, commit: str, path: str) -> str:
+        """Return the Git object identity for a file without text conversion."""
+        return self.run("rev-parse", f"{commit}:{path}")
+
     def tags(self) -> list[tuple[str, str]]:
         lines = self.run("for-each-ref", "--format=%(refname:strip=2)", "refs/tags").splitlines()
         return [(tag, self.resolve(f"refs/tags/{tag}")) for tag in lines if tag]
@@ -319,6 +323,47 @@ def _active_links(text, repository, old_version, replacement=None):
     return "".join(lines)
 
 
+def _json_object_member_span(text: str, object_start: int, key: str,
+                             label: str) -> tuple[int, int, Any]:
+    """Return one direct JSON member's source span without rewriting its object."""
+    if object_start >= len(text) or text[object_start] != "{":
+        raise ReleaseError(f"{label} is not a JSON object")
+    decoder = json.JSONDecoder()
+    cursor = object_start + 1
+    while cursor < len(text):
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if cursor >= len(text) or text[cursor] == "}":
+            break
+        try:
+            member, cursor = decoder.raw_decode(text, cursor)
+        except json.JSONDecodeError as error:
+            raise ReleaseError(f"{label} contains an invalid object key") from error
+        if not isinstance(member, str):
+            raise ReleaseError(f"{label} contains a non-string object key")
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if cursor >= len(text) or text[cursor] != ":":
+            raise ReleaseError(f"{label} contains an invalid object member")
+        cursor += 1
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        value_start = cursor
+        try:
+            value, cursor = decoder.raw_decode(text, cursor)
+        except json.JSONDecodeError as error:
+            raise ReleaseError(f"{label} contains an invalid object value") from error
+        if member == key:
+            return value_start, cursor, value
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if cursor < len(text) and text[cursor] == ",":
+            cursor += 1
+        elif cursor < len(text) and text[cursor] != "}":
+            raise ReleaseError(f"{label} contains an invalid object separator")
+    raise ReleaseError(f"{label} is missing the {key!r} field")
+
+
 def update_package_metadata(
     files: dict[str, bytes], version: Version, repository: str,
 ) -> dict[str, bytes]:
@@ -376,42 +421,53 @@ def update_package_metadata(
 
     lock_path = "package-lock.json"
     if lock_path in files:
-        lock = _decode_json_without_duplicates(files[lock_path], "Root lockfile")
+        lock = _decode_json_object_without_duplicates(files[lock_path], "Root lockfile")
+        packages = lock.get("packages")
+        if not isinstance(packages, dict):
+            raise ReleaseError("Root lockfile packages field must be an object")
+        root_entry = packages.get("")
+        if not isinstance(root_entry, dict):
+            raise ReleaseError("Root lockfile root package entry must be an object")
+        if any(not isinstance(name, str) or not isinstance(entry, dict)
+               for name, entry in packages.items()):
+            raise ReleaseError("Root lockfile package entries must be objects")
         top = lock.get("version")
-        root_entry = lock.get("packages", {}).get("", {}).get("version")
-        if top != old_version or root_entry != old_version:
+        root_version = root_entry.get("version")
+        if top != old_version or root_version != old_version:
             raise ReleaseError("Lockfile version fields do not match the development version")
-        # Rewrite only the top-level version and packages[""] version. A
-        # line-based substitution would also match dependency entries that
-        # happen to carry the same version, producing an inconsistent record.
         dependency_before = {
-            name: entry.get("version")
-            for name, entry in lock.get("packages", {}).items() if name
+            name: entry.get("version") for name, entry in packages.items() if name
         }
-        # Rewrite only the two root version fields in the original text so the
-        # rest of the lockfile keeps its exact formatting and serialization.
         lock_text = files[lock_path].decode("utf-8")
-        top_field = re.compile(
-            r'(?m)^(  "version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?)$')
-        lock_text, top_count = top_field.subn(
-            r'\g<1>"' + str(version) + r'"\g<2>', lock_text, count=1)
-        if top_count != 1:
-            raise ReleaseError("Lockfile top-level version field is missing or duplicated")
-        root_field = re.compile(
-            r'(?m)^(\s{6}"version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?)$')
-        lock_text, root_count = root_field.subn(
-            r'\g<1>"' + str(version) + r'"\g<2>', lock_text, count=1)
-        if root_count != 1:
-            raise ReleaseError("Lockfile root package version field is missing or duplicated")
-        rewritten = _decode_json_without_duplicates(
+        object_start = len(lock_text) - len(lock_text.lstrip())
+        top_span = _json_object_member_span(
+            lock_text, object_start, "version", "Root lockfile",
+        )
+        packages_span = _json_object_member_span(
+            lock_text, object_start, "packages", "Root lockfile",
+        )
+        root_span = _json_object_member_span(
+            lock_text, packages_span[0], "", "Root lockfile packages",
+        )
+        root_version_span = _json_object_member_span(
+            lock_text, root_span[0], "version", "Root lockfile root package",
+        )
+        if top_span[2] != old_version or root_version_span[2] != old_version:
+            raise ReleaseError("Lockfile version fields do not match the development version")
+        replacement = json.dumps(str(version), ensure_ascii=False)
+        for start, end in sorted((top_span[:2], root_version_span[:2]), reverse=True):
+            lock_text = lock_text[:start] + replacement + lock_text[end:]
+        rewritten = _decode_json_object_without_duplicates(
             lock_text.encode("utf-8"), "Rewritten lockfile",
         )
+        rewritten_packages = rewritten.get("packages")
+        rewritten_root = rewritten_packages.get("") if isinstance(rewritten_packages, dict) else None
         if (rewritten.get("version") != str(version)
-                or rewritten.get("packages", {}).get("", {}).get("version") != str(version)):
+                or not isinstance(rewritten_root, dict)
+                or rewritten_root.get("version") != str(version)):
             raise ReleaseError("Lockfile rewrite did not update both exact root version fields")
         dependency_after = {
-            name: entry.get("version")
-            for name, entry in rewritten.get("packages", {}).items() if name
+            name: entry.get("version") for name, entry in rewritten_packages.items() if name
         }
         if dependency_before != dependency_after:
             raise ReleaseError("Lockfile dependency versions changed during rewrite")
@@ -995,14 +1051,12 @@ def validate_catalog_promotion(git: GitRepository, base_sha: str,
     if not base_agents:
         validate_catalog_introduction(git, base_sha, integration_sha)
         return
-    base_catalog = git.show(base_sha, CATALOG)
-    integration_catalog = git.show(integration_sha, CATALOG)
-    if git.show(base_sha, CLAUDE_CATALOG) != git.show(integration_sha, CLAUDE_CATALOG):
+    if git.blob_id(base_sha, CLAUDE_CATALOG) != git.blob_id(integration_sha, CLAUDE_CATALOG):
         raise ReleaseError("Claude catalog changed during Codex catalog promotion")
     previous = _catalog_tag(_load_catalog(git, base_sha))
     selected = _catalog_tag(_load_catalog(git, integration_sha))
     if selected == previous:
-        if base_catalog != integration_catalog:
+        if git.blob_id(base_sha, CATALOG) != git.blob_id(integration_sha, CATALOG):
             raise ReleaseError("Catalog changed without a new qualified selection")
         return
     if selected is None:
@@ -2951,7 +3005,6 @@ class ReleaseController:
             return False
         if allow_durable_evidence and not require_merged:
             return False
-        validate_durable_qualification_evidence(record)
         evidence = json.loads(record["qualification_evidence"])
         if required and sorted(required) != evidence["required"]:
             return False
@@ -3035,20 +3088,19 @@ class ReleaseController:
         return tag
 
 
-    @staticmethod
-
-
     def _initial_compatibility(self, source, disposition):
         """Qualify the first plugin release without fabricating a baseline.
 
         The initial qualification evidence is an Owner-authored comment whose
-        first line binds the exact substantive tree and host scope. The
+        first line binds the exact substantive tree and every advertised host.
         controller never synthesizes a baseline SHA for this repository.
         """
         supported = {"ChatGPT Workspace", "Codex"}
         affected = set(source.get("affected_hosts", []))
         if not affected:
             affected = set(supported)
+        if affected != supported:
+            raise ReleaseError("Initial qualification must cover both supported hosts")
         if not isinstance(disposition, str) or not re.fullmatch(
                 r"focused-pass:issuecomment-[1-9][0-9]*", disposition):
             raise ReleaseError("Initial release lacks bound qualification evidence")
@@ -3064,6 +3116,60 @@ class ReleaseController:
             raise ReleaseError("Initial qualification evidence does not cover the affected paths")
         return disposition
 
+    def _first_qualified_compatibility_baseline(self) -> tuple[str, str]:
+        """Load the exact source commit and tag from the first verified release."""
+        published = []
+        for item in self.github.list_releases():
+            if not isinstance(item, dict):
+                raise ReleaseError("GitHub returned a malformed release inventory")
+            draft = item.get("draft")
+            if type(draft) is not bool:
+                raise ReleaseError("GitHub returned a release without a valid draft state")
+            if draft:
+                continue
+            tag = item.get("tag_name")
+            if not isinstance(tag, str):
+                raise ReleaseError("Published release is missing its exact tag")
+            version = Version.from_tag(tag)
+            if version is not None:
+                published.append((version, item))
+        if not published:
+            raise ReleaseError("No published initial compatibility baseline exists")
+
+        first_version = min(version for version, _ in published)
+        first_releases = [item for version, item in published if version == first_version]
+        if len(first_releases) != 1:
+            raise ReleaseError("The first published compatibility baseline is ambiguous")
+        release = first_releases[0]
+        release_id = release.get("id")
+        tag = release.get("tag_name")
+        if type(release_id) is not int or release_id <= 0 or not isinstance(tag, str):
+            raise ReleaseError("The first published compatibility baseline has invalid identity")
+        target_sha = self.github.resolve_tag(tag)
+        if not isinstance(target_sha, str) or not SHA.fullmatch(target_sha):
+            raise ReleaseError("The first published compatibility baseline tag is unresolved")
+        verified = self.verify_published(release_id, tag, target_sha)
+        if (verified.get("id") != release_id or verified.get("tag_name") != tag
+                or verified.get("resolved_target_sha") != target_sha):
+            raise ReleaseError("The first published compatibility baseline changed during verification")
+        record = verified.get("preparation_record")
+        if (not isinstance(record, dict) or record.get("version") != tag
+                or record.get("candidate_sha") != target_sha
+                or record.get("qualification_mode") != "initial"
+                or record.get("previous_tag") != "none"
+                or not isinstance(record.get("source_sha"), str)
+                or not SHA.fullmatch(record["source_sha"])):
+            raise ReleaseError("The first published release lacks initial compatibility baseline provenance")
+        validate_durable_qualification_evidence(record)
+        evidence = json.loads(record["qualification_evidence"])
+        required = evidence["required"]
+        if not self._verify_preparation_record(
+                record, int(record["preparation_pr"]),
+                int(record["preparation_check_run"]), required,
+                allow_durable_evidence=True):
+            raise ReleaseError("The first published compatibility baseline evidence is incomplete")
+        return record["source_sha"], tag
+
     def _compatibility(self, source, sha, state):
         """Compare distribution contracts, ignoring version pins and ordinary Skill prose."""
         disposition = source["compatibility"]
@@ -3072,7 +3178,7 @@ class ReleaseController:
         if not affected <= supported:
             raise ReleaseError("Unsupported host compatibility scope")
 
-        def contract(commit):
+        def contract(commit, *, first_promotion_tag: str | None = None):
             manifest = _decode_json(self.git.show(commit, METADATA_PATHS[0]), "Plugin manifest")
             manifest.pop("version")
             discovery = []
@@ -3083,10 +3189,21 @@ class ReleaseController:
             guide = self.git.show(commit, "docs/skill-releases.md")
             instructions = guide.split(b"## 5. ", 1)[1].split(b"## 6. ", 1)[0]
             catalog = _load_catalog(self.git, commit)
-            # The synthetic qualification repository starts without a final
-            # release. Compare its first promotion to the exact approved entry.
-            if self.repository == SANDBOX and _catalog_tag(catalog) is None:
-                catalog = catalog_with_release(catalog, self.repository, Version.parse("0.0.0"), "v0.0.0")
+            if self.repository == SANDBOX:
+                # The synthetic qualification repository starts empty.
+                if _catalog_tag(catalog) is None:
+                    catalog = catalog_with_release(
+                        catalog, self.repository, Version.parse("0.0.0"), "v0.0.0",
+                    )
+            elif first_promotion_tag is not None and _catalog_tag(catalog) is None:
+                # A verified production baseline can predate its first catalog
+                # promotion. Normalize only that baseline; candidates stay raw.
+                first_version = Version.from_tag(first_promotion_tag)
+                if first_version is None:
+                    raise ReleaseError("Initial compatibility baseline has an invalid release tag")
+                catalog = catalog_with_release(
+                    catalog, self.repository, first_version, first_promotion_tag,
+                )
             for plugin in catalog["plugins"]:
                 if plugin["name"] == "gpt-repo-mcp":
                     plugin["source"].pop("ref")
@@ -3106,9 +3223,13 @@ class ReleaseController:
             return self._initial_compatibility(source, disposition)
 
         reference = source.get("compatibility_reference")
-        if not reference or not SHA.fullmatch(reference):
+        first_promotion_tag = None
+        if not reference:
+            reference, first_promotion_tag = self._first_qualified_compatibility_baseline()
+        if not isinstance(reference, str) or not SHA.fullmatch(reference):
             raise ReleaseError("Missing exact compatibility baseline")
-        accepted, proposed = contract(reference), contract(sha)
+        accepted = contract(reference, first_promotion_tag=first_promotion_tag)
+        proposed = contract(sha)
         affected.update(host for host in supported if accepted[host] != proposed[host])
         if disposition == "reuse" and not affected:
             return COMPATIBILITY_DISPOSITION
@@ -3404,6 +3525,45 @@ class ReleaseController:
                 raise ReleaseError("A conflicting open catalog PR prevents stale-release cleanup")
             self.github.close_pull_request(pr["number"])
 
+    def _require_latest_published_release(self, release: dict[str, Any],
+                                          version: Version,
+                                          record: dict[str, str]) -> None:
+        """Keep a catalog PR from selecting a release superseded during its checks."""
+        release_id = release.get("id")
+        tag = release.get("tag_name")
+        if (type(release_id) is not int or release_id <= 0 or not isinstance(tag, str)
+                or Version.from_tag(tag) != version):
+            raise ReleaseError("Catalog promotion has an invalid published release identity")
+
+        published = []
+        for item in self.github.list_releases():
+            if not isinstance(item, dict):
+                raise ReleaseError("GitHub returned a malformed release inventory")
+            draft = item.get("draft")
+            if type(draft) is not bool:
+                raise ReleaseError("GitHub returned a release without a valid draft state")
+            if draft:
+                continue
+            item_tag = item.get("tag_name")
+            if not isinstance(item_tag, str):
+                raise ReleaseError("Published release is missing its exact tag")
+            item_version = Version.from_tag(item_tag)
+            if item_version is not None:
+                item_id = item.get("id")
+                if type(item_id) is not int or item_id <= 0:
+                    raise ReleaseError("Published release is missing its exact identity")
+                published.append((item_version, item))
+        if not published:
+            self._close_stale_catalog_pr(version, release, record)
+            raise ReleaseError("Catalog release is no longer the latest published release")
+
+        latest_version = max(item_version for item_version, _ in published)
+        latest = [item for item_version, item in published if item_version == latest_version]
+        if (len(latest) != 1 or latest[0].get("id") != release_id
+                or latest[0].get("tag_name") != tag):
+            self._close_stale_catalog_pr(version, release, record)
+            raise ReleaseError("Catalog release is no longer the latest published release")
+
     def promote(self, release: dict[str, Any], source_sha: str,
                 required: list[str]) -> dict[str, Any]:
         self._check_hold()
@@ -3562,6 +3722,7 @@ class ReleaseController:
                     or self.github.api(f"/repos/{self.repository}/branches/main",
                                        token="github")["commit"]["sha"] != base_sha):
                 raise ReleaseError("Protected promotion base changed")
+            self._require_latest_published_release(release, version, record)
             merged = self.github.merge_pull_request(pr["number"], commit, accepted)
             self.git.run("fetch", "origin", "+refs/heads/main:refs/remotes/origin/main", "--tags")
             after = self.github.api(

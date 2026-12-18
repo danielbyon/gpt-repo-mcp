@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import replace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1512,12 +1512,12 @@ class WorkflowBoundaryTests(unittest.TestCase):
 
 @patch.dict(os.environ, {"RELEASE_APP_ID": "19", "RELEASE_APP_SLUG": "release-app", "OPERATION": "draft"})
 class RecoveryAndPromotionTests(unittest.TestCase):
-    def _record_body(self):
+    def _record_body(self, version_text="1.1.0", previous_tag="v1.0.0"):
         prepared = release.PreparedRevision(
             "a" * 40, "b" * 40, "c" * 40, "d" * 40,
-            "e" * 40, "f" * 40, "1" * 40, "2" * 40, "v1.0.0",
+            "e" * 40, "f" * 40, "1" * 40, "2" * 40, previous_tag,
         )
-        version = release.Version.parse("1.1.0")
+        version = release.Version.parse(version_text)
         run = {"id": 44, "run_attempt": 1,
                "actor": {"id": release.OWNER_ID},
                "triggering_actor": {"id": release.OWNER_ID},
@@ -1530,7 +1530,7 @@ class RecoveryAndPromotionTests(unittest.TestCase):
         preparation_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
                                "link": check_link + "/attempts/1", "workflow": "CI"}]
         body = release.release_record_body(
-            prepared, version, 50, 60, "v1.0.0", "predecessor",
+            prepared, version, 50, 60, previous_tag, "predecessor",
             release.COMPATIBILITY_DISPOSITION,
             40, [check_link], source_checks, preparation_checks, ["CI"], run, "pullrequestreview-40",
         )
@@ -1638,19 +1638,19 @@ class RecoveryAndPromotionTests(unittest.TestCase):
             controller.github.ensure_label = Mock()
             controller.github.resolve_tag = Mock(return_value=current)
             controller.github.list_releases = Mock(return_value=[
-                {"id": 81, "tag_name": "v1.1.0", "draft": False},
+                {"id": 81, "tag_name": "v2.1.0", "draft": False},
             ])
-            prepared, _, record = self._record_body()
+            prepared, _, record = self._record_body("2.1.0", "v2.0.0")
             release_record = {
-                "id": 81, "tag_name": "v1.1.0",
+                "id": 81, "tag_name": "v2.1.0",
                 "resolved_target_sha": prepared.candidate_sha,
                 "preparation_record": record, "attestation_result": "verified",
             }
             pr = {
-                "number": 99, "title": "chore(catalog): promote v1.1.0", "state": "open",
+                "number": 99, "title": "chore(catalog): promote v2.1.0", "state": "open",
                 "user": {"login": "release-app[bot]"},
                 "body": "\n".join((
-                    "Release: `v1.1.0` (ID `81`)",
+                    "Release: `v2.1.0` (ID `81`)",
                     f"Target candidate: `{record['candidate_sha']}` / tree `{record['candidate_tree']}`",
                     f"Selected source: `{record['source_sha']}` / tree `{record['source_tree']}`",
                 )),
@@ -1662,8 +1662,29 @@ class RecoveryAndPromotionTests(unittest.TestCase):
 
             result = controller.promote(release_record, record["source_sha"], [])
 
-            self.assertIn("BLOCKED", result["promotion"])
+            self.assertIn("source is behind or not descended", result["promotion"])
             controller.github.close_pull_request.assert_called_once_with(99)
+
+    def test_catalog_merge_gate_rechecks_latest_published_release(self):
+        controller = Mock(spec=release.ReleaseController)
+        controller.github = Mock()
+        controller.github.list_releases.return_value = [
+            {"id": 81, "tag_name": "v2.1.0", "draft": False},
+            {"id": 82, "tag_name": "v2.2.0", "draft": False},
+        ]
+        controller._close_stale_catalog_pr = Mock()
+        candidate = {"id": 81, "tag_name": "v2.1.0"}
+        record = {"version": "v2.1.0"}
+        version = release.Version.parse("2.1.0")
+
+        with self.assertRaisesRegex(release.ReleaseError, "no longer the latest"):
+            release.ReleaseController._require_latest_published_release(
+                controller, candidate, version, record,
+            )
+
+        controller._close_stale_catalog_pr.assert_called_once_with(
+            version, candidate, record,
+        )
 
 
 class CatalogPromotionCITests(unittest.TestCase):
@@ -1677,6 +1698,24 @@ class CatalogPromotionCITests(unittest.TestCase):
         git(fixture.root, "add", release.CATALOG)
         git(fixture.root, "-c", "commit.gpgsign=false", "commit", "-qm", "Catalog v1.0.0")
         return git(fixture.root, "rev-parse", "HEAD")
+
+    def test_catalog_promotion_rejects_line_ending_only_changes_to_unchanged_blobs(self):
+        for path in (release.CATALOG, release.CLAUDE_CATALOG):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
+                fixture = GitFixture(directory)
+                base = fixture.main
+                original = fixture.git.show(base, path)
+                crlf = original.replace(b"\n", b"\r\n")
+                tree = fixture.git.write_tree(base, {path: crlf})
+                integration = fixture.git.commit_tree(
+                    tree, [base], "Change only catalog line endings",
+                )
+
+                with self.assertRaisesRegex(release.ReleaseError, "(?i)catalog"):
+                    release.validate_catalog_promotion(
+                        fixture.git, base, integration, Mock(),
+                        repository="danielbyon/gpt-repo-mcp",
+                    )
 
     def test_same_tag_catalog_metadata_changes_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1825,6 +1864,23 @@ class CatalogPromotionCITests(unittest.TestCase):
 
 class CorrectionRegressionTests(unittest.TestCase):
     """Cover release manifest, catalog, and source integrity regressions."""
+
+    def _package_files_with_lockfile(self, lockfile: bytes) -> dict[str, bytes]:
+        manifest = json.dumps(
+            {"name": "gpt-repo-mcp", "version": "1.0.0"}, indent=2,
+        ).encode() + b"\n"
+        skills = {
+            f"{release.PACKAGE}/skills/{name}/SKILL.md": (
+                b"Release SemVer: 1.0.0\n"
+                b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/\n"
+            )
+            for name in release.SKILLS
+        }
+        return {
+            f"{release.PACKAGE}/plugin.json": manifest,
+            "package-lock.json": lockfile,
+            **skills,
+        }
 
     def _base_without_catalog(self, fixture: GitFixture) -> str:
         """Build a commit whose tree excludes the production catalog files."""
@@ -2004,6 +2060,47 @@ class CorrectionRegressionTests(unittest.TestCase):
                     release.update_package_metadata(
                         files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
                     )
+
+    def test_lockfile_transform_rejects_non_object_shapes(self):
+        malformed_lockfiles = (
+            b"[]\n",
+            b'{"version":"1.0.0","packages":[]}\n',
+            b'{"version":"1.0.0","packages":{"":"invalid"}}\n',
+            b'{"version":"1.0.0","packages":{"":{"version":"1.0.0"},'
+            b'"node_modules/example":[]}}\n',
+        )
+        for lockfile in malformed_lockfiles:
+            with self.subTest(lockfile=lockfile):
+                with self.assertRaisesRegex(release.ReleaseError, "lockfile"):
+                    release.update_package_metadata(
+                        self._package_files_with_lockfile(lockfile),
+                        release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+                    )
+
+    def test_lockfile_transform_updates_root_version_when_dependency_is_first(self):
+        lock = {
+            "name": "gpt-repo-mcp",
+            "version": "1.0.0",
+            "packages": {
+                "node_modules/forwarded": {
+                    "version": "1.0.0",
+                    "resolved": "https://registry.npmjs.org/forwarded/-/forwarded-1.0.0.tgz",
+                },
+                "": {"name": "gpt-repo-mcp", "version": "1.0.0"},
+            },
+        }
+        files = self._package_files_with_lockfile(
+            json.dumps(lock, indent=2).encode() + b"\n",
+        )
+
+        transformed = release.update_package_metadata(
+            files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+        )
+        rewritten = json.loads(transformed["package-lock.json"])
+
+        self.assertEqual(rewritten["version"], "1.1.0")
+        self.assertEqual(rewritten["packages"][""]["version"], "1.1.0")
+        self.assertEqual(rewritten["packages"]["node_modules/forwarded"]["version"], "1.0.0")
 
     def test_grandfathered_tags_require_verified_target(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2350,7 +2447,11 @@ class ReleaseStatePreparationTests(unittest.TestCase):
             "draft-created", "published-not-promoted", "qualified-and-promoted",
         )
         disposition = "focused-pass:issuecomment-42"
-        source = {"compatibility": disposition, "affected_hosts": ["Codex"]}
+        source = {
+            "compatibility": disposition,
+            "affected_hosts": ["ChatGPT Workspace", "Codex"],
+            "substantive_tree": "f" * 40,
+        }
         controller._initial_release = lambda state: release.ReleaseController._initial_release(
             controller, state)
         controller._initial_compatibility = Mock(return_value=disposition)
@@ -2369,6 +2470,9 @@ class ReleaseStatePreparationTests(unittest.TestCase):
                 )
 
         self.assertEqual(controller._initial_compatibility.call_count, len(recovery_states))
+        controller._initial_compatibility.assert_has_calls(
+            [call(source, disposition) for _ in recovery_states],
+        )
         later_preparation = release.PreparedRevision(
             "a" * 40, "b" * 40, "c" * 40, "d" * 40,
             "e" * 40, "f" * 40, "1" * 40, "2" * 40, "v1.0.0",
@@ -2378,11 +2482,38 @@ class ReleaseStatePreparationTests(unittest.TestCase):
             controller, release.Version.parse("1.1.0"), later_preparation, "predecessor",
         )
         self.assertEqual(state, "qualified-and-promoted")
-        with self.assertRaisesRegex(release.ReleaseError, "Missing exact compatibility baseline"):
-            release.ReleaseController._compatibility(
-                controller, {"compatibility": "reuse", "affected_hosts": ["Codex"]},
-                later_preparation.source_sha, state,
+        baseline_sha = "9" * 40
+        controller._first_qualified_compatibility_baseline.return_value = (
+            baseline_sha, "v1.0.0",
+        )
+        empty_catalog = {"name": "danielbyon-gpt-repo-mcp", "plugins": []}
+        promoted_catalog = release.catalog_with_release(
+            empty_catalog, controller.repository, release.Version.parse("1.0.0"), "v1.0.0",
+        )
+
+        def catalog_for(commit):
+            return empty_catalog if commit == baseline_sha else promoted_catalog
+
+        controller.git.show.return_value = (
+            b"## 5. Verification\n### ChatGPT Workspace\nworkspace\n"
+            b"### Codex CLI and Desktop\ncodex\n### Claude Code\nclaude\n"
+            b"### Owner-controlled migration\nmigration\n## 6. Recovery\n"
+        )
+        with patch.object(
+                release, "_decode_json",
+                side_effect=lambda *_args: {"name": "gpt-repo-mcp", "version": "1.0.0"}), \
+                patch.object(
+                    release, "_load_catalog",
+                    side_effect=lambda _git, commit: catalog_for(commit),
+                ):
+            self.assertEqual(
+                release.ReleaseController._compatibility(
+                    controller, {"compatibility": "reuse", "affected_hosts": []},
+                    later_preparation.source_sha, state,
+                ),
+                release.COMPATIBILITY_DISPOSITION,
             )
+        controller._first_qualified_compatibility_baseline.assert_called_once_with()
 
         missing_predecessor = replace(later_preparation, previous_tag=None)
         with self.assertRaisesRegex(release.ReleaseError, "lacks a recorded predecessor"):
@@ -2390,6 +2521,124 @@ class ReleaseStatePreparationTests(unittest.TestCase):
                 controller, release.Version.parse("1.1.0"), missing_predecessor,
                 "predecessor",
             )
+
+    def test_first_qualified_baseline_uses_exact_verified_initial_release(self):
+        controller = self._controller([], [])
+        initial_record = {
+            "version": "v1.0.0",
+            "source_sha": "a" * 40,
+            "source_tree": "c" * 40,
+            "candidate_sha": "b" * 40,
+            "candidate_tree": "d" * 40,
+            "bridge_sha": "e" * 40,
+            "bridge_tree": "f" * 40,
+            "base_sha": "1" * 40,
+            "base_tree": "2" * 40,
+            "preparation_pr": "51",
+            "preparation_check_run": "61",
+            "source_pr": "53",
+            "source_check_links": "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40",
+            "qualification_mode": "initial",
+            "previous_tag": "none",
+            "qualification_evidence": json.dumps({
+                "required": ["CI"],
+                "source": [{
+                    "name": "CI", "state": "SUCCESS", "bucket": "pass",
+                    "link": "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40",
+                    "workflow": "CI",
+                }],
+                "prepared": [{
+                    "name": "CI", "state": "SUCCESS", "bucket": "pass",
+                    "link": "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40/attempts/1",
+                    "workflow": "CI",
+                }],
+                "app_check": {
+                    "id": "61", "sha": "b" * 40, "tree": "d" * 40,
+                    "app_id": "12345", "status": "completed", "conclusion": "success",
+                },
+            }),
+        }
+        controller.github.list_releases.return_value = [
+            {"id": 52, "tag_name": "v1.1.0", "draft": False},
+            {"id": 50, "tag_name": "v1.0.0", "draft": False},
+            {"id": 49, "tag_name": "v2.0.0", "draft": True},
+        ]
+        controller.github.resolve_tag.return_value = "b" * 40
+        controller.verify_published.return_value = {
+            "id": 50, "tag_name": "v1.0.0", "resolved_target_sha": "b" * 40,
+            "preparation_record": initial_record,
+        }
+        controller._verify_preparation_record.return_value = True
+
+        with patch.dict(os.environ, {"RELEASE_APP_ID": "12345"}):
+            baseline = release.ReleaseController._first_qualified_compatibility_baseline(
+                controller,
+            )
+
+        self.assertEqual(baseline, ("a" * 40, "v1.0.0"))
+        controller.verify_published.assert_called_once_with(50, "v1.0.0", "b" * 40)
+        controller._verify_preparation_record.assert_called_once_with(
+            initial_record, 51, 61, ["CI"], allow_durable_evidence=True,
+        )
+
+    def test_first_qualified_baseline_rejects_release_without_initial_provenance(self):
+        controller = self._controller([], [])
+        record = {
+            "version": "v1.0.0",
+            "source_sha": "a" * 40,
+            "candidate_sha": "b" * 40,
+            "preparation_pr": "51",
+            "preparation_check_run": "61",
+            "qualification_mode": "predecessor",
+            "previous_tag": "none",
+            "qualification_evidence": json.dumps({"required": ["CI"]}),
+        }
+        controller.github.list_releases.return_value = [
+            {"id": 50, "tag_name": "v1.0.0", "draft": False},
+        ]
+        controller.github.resolve_tag.return_value = "b" * 40
+        controller.verify_published.return_value = {
+            "id": 50, "tag_name": "v1.0.0", "resolved_target_sha": "b" * 40,
+            "preparation_record": record,
+        }
+
+        with self.assertRaisesRegex(release.ReleaseError, "initial compatibility baseline"):
+            release.ReleaseController._first_qualified_compatibility_baseline(controller)
+
+    def test_initial_compatibility_is_bound_and_requires_both_advertised_hosts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller = release.ReleaseController(
+                Path(directory), "danielbyon/gpt-repo-mcp",
+            )
+            controller.github = Mock()
+            disposition = "focused-pass:issuecomment-42"
+            tree = "f" * 40
+            controller.github.api.return_value = {
+                "id": 42,
+                "user": {"id": release.OWNER_ID},
+                "issue_url": (
+                    "https://api.github.com/repos/danielbyon/gpt-repo-mcp/issues/100"
+                ),
+                "body": (
+                    f"Compatibility PASS {tree} ChatGPT Workspace and Codex\n"
+                    "Checked initial discovery and invocation on both hosts"
+                ),
+            }
+            source = {
+                "substantive_tree": tree,
+                "affected_hosts": ["ChatGPT Workspace", "Codex"],
+            }
+
+            self.assertEqual(
+                controller._initial_compatibility(source, disposition), disposition,
+            )
+            controller.github.api.assert_called_once_with(
+                "/repos/danielbyon/gpt-repo-mcp/issues/comments/42", token="github",
+            )
+            with self.assertRaisesRegex(release.ReleaseError, "both supported hosts"):
+                controller._initial_compatibility(
+                    {**source, "affected_hosts": ["Codex"]}, disposition,
+                )
 
 
 
@@ -2399,10 +2648,19 @@ class CheckRunAppGuardTests(unittest.TestCase):
     publication gate, and must not raise while release state is inspected."""
 
     def setUp(self):
-        os.environ["RELEASE_APP_ID"] = "12345"
+        app_id = patch.dict(os.environ, {"RELEASE_APP_ID": "12345"})
+        app_id.start()
+        self.addCleanup(app_id.stop)
 
-    def tearDown(self):
-        os.environ.pop("RELEASE_APP_ID", None)
+    def test_fixture_restores_preexisting_release_app_id(self):
+        with patch.dict(os.environ, {"RELEASE_APP_ID": "54321"}):
+            probe = CheckRunAppGuardTests(
+                methodName="test_fixture_restores_preexisting_release_app_id",
+            )
+            probe.setUp()
+            self.assertEqual(os.environ["RELEASE_APP_ID"], "12345")
+            probe.doCleanups()
+            self.assertEqual(os.environ["RELEASE_APP_ID"], "54321")
 
     def _data(self):
         return {"release_id": 7, "tag": "v1.1.0", "target": "a" * 40}
@@ -2702,8 +2960,9 @@ class ControlledGitHub(release.GitHub):
                 # The publish PATCH carries the validated candidate target so the
                 # published tag cannot depend on a draft target edited later.
                 assert token == "github" and body.get("draft") is False
-                assert isinstance(body.get("target_commitish"), str)
-                self.publish_fixture(n)
+                target_sha = body.get("target_commitish")
+                assert target_sha == self.releases[n]["target_commitish"]
+                self.publish_fixture(n, target_sha)
             return self.releases[n].copy()
         if key.startswith(("actions/", "check-runs/")):
             if check:
@@ -2711,9 +2970,11 @@ class ControlledGitHub(release.GitHub):
             return None
         raise AssertionError((method, key))
 
-    def publish_fixture(self, number):
+    def publish_fixture(self, number, target_sha=None):
         item = self.releases[number]
-        git(self.root, "tag", item["tag_name"], item["target_commitish"])
+        target_sha = target_sha or item["target_commitish"]
+        item["target_commitish"] = target_sha
+        git(self.root, "tag", item["tag_name"], target_sha)
         item.update(immutable=True, draft=False, published_at="2026-01-04T00:00:00Z")
 
 
@@ -3306,6 +3567,116 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(second["preparation_record"]["source_sha"], main)
         self.assertEqual(hub.notes["previous_tag_name"], "v1.1.0")
         self.assertEqual(release._catalog_tag(release._load_catalog(hub.git, "main")), "v1.2.0")
+
+    def test_first_catalog_promotion_reuses_only_verified_initial_fallback_shape(self):
+        hub = self.hub
+        git = hub.git
+        repository = "danielbyon/gpt-repo-mcp"
+        hub.repository = repository
+        self.controller.repository = repository
+        initial_catalog = json.loads(json.dumps(release._load_catalog(git, "main")))
+        initial_catalog["plugins"] = [
+            plugin for plugin in initial_catalog["plugins"]
+            if plugin.get("name") != "gpt-repo-mcp"
+        ]
+        initial_catalog["plugins"].append({
+            "name": "unrelated-plugin",
+            "source": {
+                "source": "git-subdir",
+                "url": "https://github.com/example/unrelated.git",
+                "path": "./plugins/unrelated",
+                "ref": "v1.0.0",
+            },
+        })
+
+        def commit_catalog(parent, catalog, message):
+            content = (json.dumps(catalog, indent=2, ensure_ascii=False) + "\n").encode()
+            tree = git.write_tree(parent, {release.CATALOG: content})
+            return git.commit_tree(tree, [parent], message)
+
+        initial_content = (json.dumps(initial_catalog, indent=2, ensure_ascii=False) + "\n").encode()
+        initial_tree = git.write_tree(git.resolve("main"), {release.CATALOG: initial_content})
+        initial_source = git.commit_tree(initial_tree, [], "initial release source")
+        promoted_catalog = release.catalog_with_release(
+            initial_catalog, hub.repository, release.Version.parse("1.0.0"), "v1.0.0",
+        )
+        first_promoted_source = commit_catalog(
+            initial_source, promoted_catalog, "first catalog promotion",
+        )
+        self.assertEqual(hub.repository, "danielbyon/gpt-repo-mcp")
+        self.assertNotEqual(hub.repository, release.SANDBOX)
+        self.assertEqual(git.parents(initial_source), [])
+        self.assertEqual(git.parents(first_promoted_source), [initial_source])
+        self.assertIsNone(release._catalog_tag(release._load_catalog(git, initial_source)))
+        self.assertEqual(
+            release._catalog_tag(release._load_catalog(git, first_promoted_source)),
+            "v1.0.0",
+        )
+
+        def reuse_from_initial_fallback(candidate):
+            # The release verifier is exercised separately; this keeps the real
+            # production Git trees and compatibility comparison under test.
+            with patch.object(
+                    self.controller, "_first_qualified_compatibility_baseline",
+                    return_value=(initial_source, "v1.0.0")) as baseline:
+                result = self.controller._compatibility(
+                    {"compatibility": "reuse"}, candidate, "qualified-and-promoted",
+                )
+                baseline.assert_called_once_with()
+                return result
+
+        self.assertEqual(
+            reuse_from_initial_fallback(first_promoted_source),
+            release.COMPATIBILITY_DISPOSITION,
+        )
+
+        with patch.object(
+                self.controller, "_first_qualified_compatibility_baseline",
+                return_value=(initial_source, "v1.0.0")):
+            with self.assertRaisesRegex(release.ReleaseError, "applicable compatibility disposition"):
+                self.controller._compatibility(
+                    {"compatibility": "reuse"}, initial_source, "qualified-and-promoted",
+                )
+
+            altered_self_catalog = json.loads(json.dumps(promoted_catalog))
+            own_entry = next(
+                plugin for plugin in altered_self_catalog["plugins"]
+                if plugin["name"] == "gpt-repo-mcp"
+            )
+            own_entry["source"]["path"] = "./plugins/altered"
+            altered_self = commit_catalog(
+                first_promoted_source, altered_self_catalog, "altered self catalog entry",
+            )
+            with self.assertRaisesRegex(release.ReleaseError, "applicable compatibility disposition"):
+                self.controller._compatibility(
+                    {"compatibility": "reuse"}, altered_self, "qualified-and-promoted",
+                )
+
+            altered_unrelated_catalog = json.loads(json.dumps(promoted_catalog))
+            unrelated_entry = next(
+                plugin for plugin in altered_unrelated_catalog["plugins"]
+                if plugin["name"] == "unrelated-plugin"
+            )
+            unrelated_entry["source"]["ref"] = "v1.1.0"
+            altered_unrelated = commit_catalog(
+                first_promoted_source, altered_unrelated_catalog,
+                "altered unrelated catalog entry",
+            )
+            with self.assertRaisesRegex(release.ReleaseError, "applicable compatibility disposition"):
+                self.controller._compatibility(
+                    {"compatibility": "reuse"}, altered_unrelated, "qualified-and-promoted",
+                )
+
+        with patch.object(self.controller, "_first_qualified_compatibility_baseline") as fallback:
+            with self.assertRaisesRegex(release.ReleaseError, "applicable compatibility disposition"):
+                self.controller._compatibility(
+                    {
+                        "compatibility": "reuse",
+                        "compatibility_reference": initial_source,
+                    },
+                    first_promoted_source, "qualified-and-promoted",
+                )
+            fallback.assert_not_called()
 
     def test_manual_draft_d17_retention_and_surviving_native_conflicts(self):
         hub = self.hub
