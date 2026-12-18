@@ -26,10 +26,30 @@ function canonicalToolNames(source) {
 function cliContract(source) {
   const commands = new Set();
   const flags = new Set();
-  for (const match of source.matchAll(/\.command\("([^"]+)"/g)) {
-    commands.add(match[1].split(" ")[0]);
+  // The shipped usage block is the authoritative command and flag contract.
+  const usageBlock = source.match(/const usage = \[([\s\S]*?)\]\.join/);
+  if (usageBlock) {
+    for (const match of usageBlock[1].matchAll(/gpt-repo ([a-z-]+)/g)) {
+      commands.add(match[1]);
+    }
+    for (const match of usageBlock[1].matchAll(/--([a-z-]+)/g)) {
+      flags.add("--" + match[1]);
+    }
   }
-  for (const match of source.matchAll(/option\("([^"\s]+)"/g)) {
+  // Command dispatch sites are the second source of truth. A command registered
+  // in code but missing from the usage block must still be visible so a skill
+  // reference to a removed or misspelled command does not pass CI.
+  for (const match of source.matchAll(/command\.name === "([a-z-]+)"/g)) {
+    commands.add(match[1]);
+  }
+  for (const match of source.matchAll(/args\[1\] === "([a-z-]+)"/g)) {
+    commands.add(match[1]);
+  }
+  // Hand-parsed flag match sites complete the contract.
+  for (const match of source.matchAll(/arg === "(--[a-z-]+)"/g)) {
+    flags.add(match[1]);
+  }
+  for (const match of source.matchAll(/arg\.startsWith\("(--[a-z-]+)="/g)) {
     flags.add(match[1]);
   }
   return { commands, flags };
@@ -55,7 +75,9 @@ function skillReferences(root) {
     for (const match of text.matchAll(/connect-gpt ([a-z-]+)/g)) {
       cliTokens.add(match[1]);
     }
-    for (const match of text.matchAll(/--([a-z-]+)/g)) {
+    // Require at least one letter after the dashes so YAML frontmatter and
+    // markdown horizontal rules (---) are not mistaken for CLI flags.
+    for (const match of text.matchAll(/--([a-z][a-z-]*)/g)) {
       cliTokens.add("--" + match[1]);
     }
   }
@@ -131,6 +153,7 @@ function checkCliReferences(root, failures) {
   }
   const { commands, flags } = cliContract(readText(root, "src/cli/connect-gpt.ts"));
   if (commands.size === 0 && flags.size === 0) {
+    failures.push("CLI contract extraction found no commands or flags");
     return;
   }
   const { cliTokens } = skillReferences(root);

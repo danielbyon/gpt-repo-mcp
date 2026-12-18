@@ -132,6 +132,17 @@ forward-source check stops promotion. Do not substitute a custom signature, tag
 ruleset, bypass, or artifact verifier. Publication and catalog promotion do not
 install or activate a Skill.
 
+Two recovery states are intentionally unsupported and fail closed rather than
+granting new authority. A draft that already carries a publication authorization
+but has not been published cannot be recovered by an automated `publish` retry;
+the Owner must resolve that draft through an authorized publication path first.
+A release published manually from the current `main`, where the selected source
+and the protected base are the same commit, is outside the `reconcile` route;
+the controller rejects it as not applicable. In both cases the safe action is to
+stop, preserve the existing evidence, and have the Owner complete the publication
+through the supported route. Do not move a tag, overwrite a draft, or widen the
+App permissions to force recovery.
+
 ## 3. Routine release validation and evidence reuse
 
 Existing host compatibility evidence remains applicable across releases unless a

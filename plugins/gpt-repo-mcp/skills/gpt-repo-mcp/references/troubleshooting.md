@@ -32,9 +32,10 @@ Target the selected instance. Do not require or claim fleet-wide verification
 for ordinary server administration. Other instances may retain their own
 previous active state, and there is no implicit global access guarantee.
 
-Do not require quiescence verification as a completion gate for physical
-deletion. Admitted calls and jobs can continue. Report verified facts,
-uncertainties, and limitations rather than deletion readiness.
+Physical deletion and any quiescence gate belong to the invoking lifecycle
+workflow, not to this Skill. Report which admitted calls and jobs can continue
+under the selected instance, along with verified facts, uncertainties, and
+limitations. Leave the deletion-readiness decision to the workflow that owns it.
 
 ## Unsupported capabilities
 

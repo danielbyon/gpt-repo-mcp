@@ -112,8 +112,14 @@ class NativePluginTests(unittest.TestCase):
                 # The development identity is explicitly unreleased and derived
                 # from the shared package version, never a fabricated tag.
                 self.assertEqual(skill.count('Release SemVer:'), 1)
-                self.assertIn(f'Release SemVer: {ACTIVE_VERSION}', skill)
-                self.assertIn('unreleased', skill)
+                # Accept the development identity (explicitly unreleased) or the
+                # released identity. Preparation CI sees the released form after
+                # the controller strips the unreleased marker.
+                identity = f'Release SemVer: {ACTIVE_VERSION}'
+                self.assertTrue(
+                    identity + ' (unreleased' in skill
+                    or skill.splitlines().count(identity) == 1,
+                    'Skill identity is neither the development nor released form')
                 self.assertNotRegex(skill, r'\{\{(?:release_tag|source_revision|policy_revision|builder_revision)\}\}')
                 self.assertNotRegex(skill, r'(?m)^(?:Source|Policy|Builder) revision:')
                 metadata = yaml.safe_load((paths[0].parent / 'agents/openai.yaml').read_text())
@@ -129,13 +135,23 @@ class NativePluginTests(unittest.TestCase):
         # The entry point stays compact; operational detail lives in references.
         self.assertLess(len(skill.splitlines()), 140)
 
-    def test_catalogs_start_empty_until_a_qualified_release_exists(self):
+    def test_catalogs_are_empty_or_qualified(self):
         for catalog_path in CATALOGS:
             with self.subTest(catalog=catalog_path):
                 catalog = json.loads((ROOT / catalog_path).read_text())
                 surface = 'claude' if catalog_path.startswith('.claude-plugin') else 'codex'
                 validate_catalog_metadata(catalog, surface)
-                self.assertEqual(catalog['plugins'], [])
+                plugins = catalog['plugins']
+                if surface == 'claude':
+                    # The Claude catalog stays empty until it is qualified.
+                    self.assertEqual(plugins, [])
+                else:
+                    # The Codex catalog is either an empty bootstrap or a promoted
+                    # qualified entry pinned to an immutable release tag.
+                    for entry in plugins:
+                        self.assertEqual(entry['name'], 'gpt-repo-mcp')
+                        ref = entry['source']['ref']
+                        self.assertRegex(ref, r'^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$')
 
     def test_manifest_version_matches_package_version(self):
         manifest = json.loads((ROOT / PACKAGE / 'plugin.json').read_text())

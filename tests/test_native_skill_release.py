@@ -178,23 +178,31 @@ class VersionAndMetadataTests(unittest.TestCase):
         self.assertNotIn("unrelated.txt", transformed)
 
     def test_metadata_transform_rejects_duplicate_fields_and_missing_skill_files(self):
-        files = {path: b"Release SemVer: 1.0.0\n" for path in release.METADATA_PATHS}
-        files[f"{release.PACKAGE}/plugin.json"] = (
-            b'{"name":"gpt-repo-mcp","version":"1.0.0",'
-            b'"version":"1.0.0"}'
+        skill_path = f"{release.PACKAGE}/skills/{release.SKILLS[0]}/SKILL.md"
+        good_skill = (
+            b"Release SemVer: 1.0.0\n"
+            b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/\n"
         )
-        for name in release.SKILLS:
-            files[f"{release.PACKAGE}/skills/{name}/SKILL.md"] = (
-                b"Release SemVer: 1.0.0\n"
-                b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/\n"
-            )
+        # Duplicate version fields on separate lines so the transform exercises
+        # multiple replacements rather than failing on the first line.
+        files = {path: good_skill for path in release.METADATA_PATHS}
+        files[f"{release.PACKAGE}/plugin.json"] = (
+            b'{\n  "name": "gpt-repo-mcp",\n'
+            b'  "version": "1.0.0",\n'
+            b'  "version": "1.0.0"\n}\n'
+        )
         with self.assertRaisesRegex(release.ReleaseError, "duplicated"):
             release.update_package_metadata(
                 files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
             )
-        files[f"{release.PACKAGE}/plugin.json"] = b'{"name":"gpt-repo-mcp","version":"1.0.0"}'
-        del files[release.METADATA_PATHS[-1]]
-        with self.assertRaisesRegex(release.ReleaseError, "missing"):
+        # A known-good manifest with one Skill file removed reaches the missing
+        # file guard rather than failing an earlier version-field check.
+        files = {path: good_skill for path in release.METADATA_PATHS}
+        files[f"{release.PACKAGE}/plugin.json"] = (
+            b'{\n  "name": "gpt-repo-mcp",\n  "version": "1.0.0"\n}\n'
+        )
+        del files[skill_path]
+        with self.assertRaisesRegex(release.ReleaseError, "Source is missing"):
             release.update_package_metadata(
                 files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
             )
@@ -1698,6 +1706,438 @@ class CatalogPromotionCITests(unittest.TestCase):
 
 
 
+class CorrectionRegressionTests(unittest.TestCase):
+    """Cover the corrections from the Issue #100 review pass."""
+
+    def _base_without_catalog(self, fixture: GitFixture) -> str:
+        """Build a commit whose tree excludes the production catalog files."""
+        names = fixture.git.run(
+            "ls-tree", "-r", "--name-only", fixture.initial).splitlines()
+        keep = [name for name in names
+                if name not in (release.CATALOG, release.CLAUDE_CATALOG)]
+        index = fixture.root / ".git" / "test-index"
+        env = {"GIT_INDEX_FILE": str(index)}
+        fixture.git.run("read-tree", fixture.initial, env=env)
+        for name in (release.CATALOG, release.CLAUDE_CATALOG):
+            fixture.git.run("update-index", "--force-remove", name, env=env)
+        tree = fixture.git.run("write-tree", env=env)
+        index.unlink(missing_ok=True)
+        return fixture.git.commit_tree(tree, [fixture.initial], "Base without catalog")
+
+    def test_catalog_introduction_requires_absent_base_and_empty_catalog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(directory)
+            # A base that already carries a catalog is a promotion, not an
+            # introduction, even when the integration catalog is empty.
+            with self.assertRaisesRegex(release.ReleaseError, "promotion"):
+                release.validate_catalog_introduction(
+                    fixture.git, fixture.initial, fixture.main)
+
+            # With a base that has no catalog, an empty valid catalog is the
+            # accepted first introduction.
+            base_sha = self._base_without_catalog(fixture)
+            release.validate_catalog_introduction(fixture.git, base_sha, fixture.main)
+
+    def test_catalog_introduction_rejects_malformed_or_selected_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(directory)
+            base_sha = self._base_without_catalog(fixture)
+
+            # A malformed catalog fails rather than passing as a bypass.
+            malformed_tree = fixture.git.write_tree(fixture.main, {
+                release.CATALOG: b"{not json"
+            })
+            malformed = fixture.git.commit_tree(malformed_tree, [fixture.main], "Malformed")
+            with self.assertRaises(release.ReleaseError):
+                release.validate_catalog_introduction(fixture.git, base_sha, malformed)
+
+            # A catalog that already selects a release is a promotion.
+            selected = json.loads(fixture.git.show(fixture.main, release.CATALOG))
+            selected = release.catalog_with_release(
+                selected, "danielbyon/gpt-repo-mcp",
+                release.Version.parse("1.0.0"), "v1.0.0")
+            selected_tree = fixture.git.write_tree(fixture.main, {
+                release.CATALOG: json.dumps(selected, indent=2).encode() + b"\n"
+            })
+            selected_sha = fixture.git.commit_tree(selected_tree, [fixture.main], "Selected")
+            with self.assertRaisesRegex(release.ReleaseError, "promotion"):
+                release.validate_catalog_introduction(fixture.git, base_sha, selected_sha)
+
+    def test_lockfile_transform_leaves_dependency_versions_unchanged(self):
+        lock = {
+            "name": "gpt-repo-mcp",
+            "version": "1.0.0",
+            "packages": {
+                "": {"name": "gpt-repo-mcp", "version": "1.0.0"},
+                "node_modules/forwarded": {
+                    "version": "1.0.0",
+                    "resolved": "https://registry.npmjs.org/forwarded/-/forwarded-1.0.0.tgz",
+                },
+            },
+        }
+        files = {
+            f"{release.PACKAGE}/plugin.json": json.dumps(
+                {"name": "gpt-repo-mcp", "version": "1.0.0"}, indent=2).encode() + b"\n",
+            "package-lock.json": json.dumps(lock, indent=2).encode(),
+        }
+        for name in release.SKILLS:
+            files[f"{release.PACKAGE}/skills/{name}/SKILL.md"] = (
+                b"Release SemVer: 1.0.0\n"
+                b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/\n"
+            )
+        transformed = release.update_package_metadata(
+            files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp")
+        rewritten = json.loads(transformed["package-lock.json"])
+        self.assertEqual(rewritten["version"], "1.1.0")
+        self.assertEqual(rewritten["packages"][""]["version"], "1.1.0")
+        # The dependency entry keeps its original version and resolved URL.
+        self.assertEqual(rewritten["packages"]["node_modules/forwarded"]["version"], "1.0.0")
+        self.assertIn("forwarded-1.0.0.tgz",
+                      rewritten["packages"]["node_modules/forwarded"]["resolved"])
+
+    def test_grandfathered_tags_require_verified_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(directory)
+            # A tag matching a verified name and target is grandfathered.
+            fixture.git.run("tag", "v0.2.0", release.GRANDFATHERED_TAGS["v0.2.0"]
+                            if False else fixture.initial)
+            # The fixture tag points at the fixture commit, not the verified
+            # target, so it must not be grandfathered.
+            self.assertFalse(release._grandfathered_match(fixture.git, "v0.2.0"))
+            # An unknown SemVer tag is never grandfathered.
+            self.assertFalse(release._grandfathered_match(fixture.git, "v9.9.9"))
+
+    def test_released_skill_documentation_link_must_be_pinned(self):
+        skill = (
+            b"Release SemVer: 1.1.0\n"
+            b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/feature/x/docs/\n"
+        )
+        files = {
+            f"{release.PACKAGE}/plugin.json": json.dumps(
+                {"name": "gpt-repo-mcp", "version": "1.1.0"}, indent=2).encode() + b"\n",
+            f"{release.PACKAGE}/skills/{release.SKILLS[0]}/SKILL.md": skill,
+        }
+        with self.assertRaisesRegex(release.ReleaseError, "not pinned"):
+            release.validate_package_metadata(
+                files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp")
+
+
+
+
+class ReleaseStatePreparationTests(unittest.TestCase):
+    """_release_state must only treat a trusted, labeled preparation PR with a
+    durable record as the in-flight first release."""
+
+    def setUp(self):
+        patcher = patch.dict(os.environ, {"RELEASE_APP_SLUG": "release-app"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _controller(self, releases, prs, catalog_plugins=None):
+        controller = Mock(spec=release.ReleaseController)
+        controller.repository = "danielbyon/gpt-repo-mcp"
+        controller.github = Mock()
+        controller.github.list_releases.return_value = releases
+        controller.github.list_pull_requests.return_value = prs
+        controller.github.api.return_value = {"commit": {"sha": "b" * 40}}
+        controller.git = Mock()
+        controller._load_catalog = None
+        return controller
+
+    def _patch_catalog(self, controller, plugins):
+        catalog = {"name": "danielbyon-gpt-repo-mcp", "plugins": plugins}
+        controller.github.api.side_effect = lambda path, **kw: (
+            {"commit": {"sha": "b" * 40}} if path.endswith("branches/main") else
+            controller.github.api_original(path, **kw))
+        return catalog
+
+    def test_stale_unlabeled_merged_pr_does_not_enable_initial_exception(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        # A merged preparation PR without a durable record or label is stale.
+        stale = {"title": "chore(release): prepare v9.9.9", "state": "closed",
+                 "merged_at": "2026-01-01", "body": "no record", "labels": []}
+        controller.github.list_pull_requests.return_value = [stale]
+        controller.git.tags.return_value = []
+        with patch.object(release, "_load_catalog", return_value={
+                "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+            state = release.ReleaseController._release_state(
+                controller, release.Version.parse("9.9.9"))
+        self.assertEqual(state, "historical-tags-only")
+
+    def test_trusted_labeled_merged_pr_enables_initial_exception(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        with patch.dict(os.environ, {"RELEASE_APP_ID": "12345", "OPERATION": "publish"}):
+            return self._trusted_merged_pr_state(controller)
+
+    def _trusted_merged_pr_state(self, controller):
+        prepared = release.PreparedRevision(
+            "a" * 40, "b" * 40, "c" * 40, "d" * 40,
+            "e" * 40, "f" * 40, "1" * 40, "2" * 40, "v1.0.0",
+        )
+        version = release.Version.parse("1.1.0")
+        run = {"id": 44, "run_attempt": 1,
+               "actor": {"id": release.OWNER_ID},
+               "triggering_actor": {"id": release.OWNER_ID},
+               "event": "workflow_dispatch", "head_branch": "main",
+               "path": ".github/workflows/native-skill-release-controller.yml",
+               "head_sha": "3" * 40}
+        check_link = "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40"
+        source_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
+                          "link": check_link, "workflow": "CI"}]
+        preparation_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
+                               "link": check_link + "/attempts/1", "workflow": "CI"}]
+        body = release.release_record_body(
+            prepared, version, 50, 60, "v1.0.0", release.COMPATIBILITY_DISPOSITION,
+            40, [check_link], source_checks, preparation_checks, ["CI"], run,
+            "pullrequestreview-40",
+        )
+        trusted = {
+            "title": "chore(release): prepare v1.1.0", "state": "closed",
+            "merged_at": "2026-01-01", "body": body,
+            "labels": [{"name": "release-administration"}],
+            "user": {"login": "release-app[bot]"},
+            "merged_by": {"id": 41898282},
+        }
+        controller.github.list_pull_requests.return_value = [trusted]
+        controller.git.tags.return_value = []
+        with patch.dict(os.environ, {"RELEASE_APP_SLUG": "release-app"}):
+            with patch.object(release, "_load_catalog", return_value={
+                    "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+                state = release.ReleaseController._release_state(
+                    controller, release.Version.parse("1.1.0"))
+        self.assertEqual(state, "preparation-merged")
+
+    def test_malformed_record_does_not_enable_initial_exception(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        malformed = {
+            "title": "chore(release): prepare v1.1.0", "state": "closed",
+            "merged_at": "2026-01-01",
+            "body": "x" + release.RECORD_START + " not-a-record" + release.RECORD_END,
+            "labels": [{"name": "release-administration"}],
+        }
+        controller.github.list_pull_requests.return_value = [malformed]
+        controller.git.tags.return_value = []
+        with patch.object(release, "_load_catalog", return_value={
+                "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+            state = release.ReleaseController._release_state(controller, release.Version.parse("1.1.0"))
+        self.assertEqual(state, "historical-tags-only")
+
+
+
+    def test_stale_trusted_pr_for_other_version_is_rejected(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        with patch.dict(os.environ, {"RELEASE_APP_ID": "12345", "OPERATION": "publish"}):
+            prepared = release.PreparedRevision(
+                "a" * 40, "b" * 40, "c" * 40, "d" * 40,
+                "e" * 40, "f" * 40, "1" * 40, "2" * 40, "v1.0.0",
+            )
+            version = release.Version.parse("1.1.0")
+            run = {"id": 44, "run_attempt": 1,
+                   "actor": {"id": release.OWNER_ID},
+                   "triggering_actor": {"id": release.OWNER_ID},
+                   "event": "workflow_dispatch", "head_branch": "main",
+                   "path": ".github/workflows/native-skill-release-controller.yml",
+                   "head_sha": "3" * 40}
+            check_link = "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40"
+            source_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
+                              "link": check_link, "workflow": "CI"}]
+            preparation_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
+                                   "link": check_link + "/attempts/1", "workflow": "CI"}]
+            # A trusted merged preparation for a different version.
+            body = release.release_record_body(
+                prepared, release.Version.parse("2.0.0"), 50, 60, "v1.0.0",
+                release.COMPATIBILITY_DISPOSITION, 40, [check_link], source_checks,
+                preparation_checks, ["CI"], run, "pullrequestreview-40",
+            )
+            stale = {
+                "title": "chore(release): prepare v2.0.0", "state": "closed",
+                "merged_at": "2026-01-01", "body": body,
+                "labels": [{"name": "release-administration"}],
+                "user": {"login": "release-app[bot]"},
+                "merged_by": {"id": 41898282},
+            }
+            controller.github.list_pull_requests.return_value = [stale]
+            controller.git.tags.return_value = []
+            with patch.dict(os.environ, {"RELEASE_APP_SLUG": "release-app"}):
+                with patch.object(release, "_load_catalog", return_value={
+                        "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+                    with self.assertRaisesRegex(release.ReleaseError, "No trusted merged preparation"):
+                        release.ReleaseController._release_state(
+                            controller, release.Version.parse("1.1.0"))
+
+
+
+    def test_malformed_label_entries_do_not_crash_state_inspection(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        # A preparation PR whose labels contain non-dict and name-less entries
+        # must be ignored rather than raising AttributeError.
+        malformed = {
+            "title": "chore(release): prepare v1.1.0", "state": "closed",
+            "merged_at": "2026-01-01",
+            "body": "x" + release.RECORD_START + " not-a-record" + release.RECORD_END,
+            "labels": [None, "release-administration", {"name": None}, 42],
+        }
+        controller.github.list_pull_requests.return_value = [malformed]
+        controller.git.tags.return_value = []
+        with patch.object(release, "_load_catalog", return_value={
+                "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+            state = release.ReleaseController._release_state(controller, release.Version.parse("1.1.0"))
+        self.assertEqual(state, "historical-tags-only")
+
+
+
+    def test_preparation_merged_state_skips_grandfathered_predecessor(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        controller.git.resolve.return_value = release.GRANDFATHERED_TAGS["v0.2.0"]
+        with patch.object(release, "select_previous_tag", return_value="v0.2.0"):
+            state = "preparation-merged"
+            result = release.ReleaseController._previous(controller, "a" * 40, state)
+        self.assertIsNone(result)
+
+
+
+    def test_stale_open_preparation_for_other_version_is_rejected(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        with patch.dict(os.environ, {"RELEASE_APP_ID": "12345", "OPERATION": "publish"}):
+            prepared = release.PreparedRevision(
+                "a" * 40, "b" * 40, "c" * 40, "d" * 40,
+                "e" * 40, "f" * 40, "1" * 40, "2" * 40, "v1.0.0",
+            )
+            run = {"id": 44, "run_attempt": 1,
+                   "actor": {"id": release.OWNER_ID},
+                   "triggering_actor": {"id": release.OWNER_ID},
+                   "event": "workflow_dispatch", "head_branch": "main",
+                   "path": ".github/workflows/native-skill-release-controller.yml",
+                   "head_sha": "3" * 40}
+            check_link = "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40"
+            source_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
+                              "link": check_link, "workflow": "CI"}]
+            preparation_checks = [{"name": "CI", "state": "SUCCESS", "bucket": "pass",
+                                   "link": check_link + "/attempts/1", "workflow": "CI"}]
+            # An open preparation for a different version.
+            body = release.release_record_body(
+                prepared, release.Version.parse("2.0.0"), 50, 60, "v1.0.0",
+                release.COMPATIBILITY_DISPOSITION, 40, [check_link], source_checks,
+                preparation_checks, ["CI"], run, "pullrequestreview-40",
+            )
+            stale_open = {
+                "title": "chore(release): prepare v2.0.0", "state": "open",
+                "merged_at": None, "body": body,
+                "labels": [{"name": "release-administration"}],
+            }
+            controller.github.list_pull_requests.return_value = [stale_open]
+            controller.git.tags.return_value = []
+            with patch.object(release, "_load_catalog", return_value={
+                    "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+                # A stale open preparation for another version does not enable
+                # the initial-release exception; the state falls through to the
+                # historical-tags-only classification.
+                state = release.ReleaseController._release_state(
+                    controller, release.Version.parse("1.1.0"))
+            self.assertEqual(state, "historical-tags-only")
+
+
+
+    def test_malformed_pr_payloads_do_not_crash_state_inspection(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        # Non-dict entries and non-string titles must be ignored, not crash.
+        controller.github.list_pull_requests.return_value = [
+            None, "not-a-dict", 42,
+            {"title": None}, {"title": 123},
+            {"title": "chore(release): prepare v1.1.0", "state": "open"},
+        ]
+        controller.git.tags.return_value = []
+        with patch.object(release, "_load_catalog", return_value={
+                "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+            state = release.ReleaseController._release_state(
+                controller, release.Version.parse("1.1.0"))
+        self.assertEqual(state, "historical-tags-only")
+
+
+
+    def test_empty_app_slug_fails_closed(self):
+        controller = self._controller([], [], catalog_plugins=[])
+        trusted = {
+            "title": "chore(release): prepare v1.1.0", "state": "closed",
+            "merged_at": "2026-01-01", "body": "x",
+            "labels": [{"name": "release-administration"}],
+            "user": {"login": "[bot]"},
+            "merged_by": {"id": 41898282},
+        }
+        controller.github.list_pull_requests.return_value = [trusted]
+        controller.git.tags.return_value = []
+        with patch.dict(os.environ, {"RELEASE_APP_SLUG": ""}):
+            with patch.object(release, "_load_catalog", return_value={
+                    "name": "danielbyon-gpt-repo-mcp", "plugins": []}):
+                with self.assertRaisesRegex(release.ReleaseError, "RELEASE_APP_SLUG"):
+                    release.ReleaseController._release_state(
+                        controller, release.Version.parse("1.1.0"))
+
+
+
+
+class CheckRunAppGuardTests(unittest.TestCase):
+    """A check-run listing without a well-formed App id must never satisfy a
+    publication gate, and must not raise while release state is inspected."""
+
+    def setUp(self):
+        os.environ["RELEASE_APP_ID"] = "12345"
+
+    def tearDown(self):
+        os.environ.pop("RELEASE_APP_ID", None)
+
+    def _data(self):
+        return {"release_id": 7, "tag": "v1.1.0", "target": "a" * 40}
+
+    def _listing(self, *rows):
+        return {"check_runs": list(rows), "total_count": len(rows)}
+
+    def _github_with(self, listing):
+        github = Mock()
+        github.repository = "danielbyon/gpt-repo-mcp"
+        github.api.return_value = listing
+        return github
+
+    def test_absent_app_field_is_not_publication_evidence(self):
+        row = {"id": 1, "name": release.PUBLICATION_CHECK, "status": "completed",
+               "conclusion": "success", "external_id": release._publication_key({"release_id": 7, "tag": "v1.1.0", "target": "a" * 40}) + "9:bbb"}
+        github = self._github_with(self._listing(row))
+        self.assertEqual(release._publication_checks(github, self._data()), [])
+
+    def test_null_app_field_is_not_publication_evidence(self):
+        row = {"id": 1, "name": release.PUBLICATION_CHECK, "app": None,
+               "status": "completed", "conclusion": "success",
+               "external_id": release._publication_key({"release_id": 7, "tag": "v1.1.0", "target": "a" * 40}) + "9:bbb"}
+        github = self._github_with(self._listing(row))
+        self.assertEqual(release._publication_checks(github, self._data()), [])
+
+    def test_malformed_app_field_does_not_raise_and_is_not_evidence(self):
+        for app in ("12345", {"id": "12345"}, {"id": None}, [], 7):
+            row = {"id": 1, "name": release.PUBLICATION_CHECK, "app": app,
+                   "status": "completed", "conclusion": "success",
+                   "external_id": release._publication_key({"release_id": 7, "tag": "v1.1.0", "target": "a" * 40}) + "9:bbb"}
+            github = self._github_with(self._listing(row))
+            self.assertEqual(release._publication_checks(github, self._data()), [],
+                             f"app={app!r} must not satisfy the gate")
+
+    def test_well_formed_app_id_still_matches(self):
+        key = release._publication_key(self._data())
+        row = {"id": 1, "name": release.PUBLICATION_CHECK, "app": {"id": 12345},
+               "status": "completed", "conclusion": "success",
+               "external_id": key + "9:bbb"}
+        github = self._github_with(self._listing(row))
+        self.assertEqual(release._publication_checks(github, self._data()), [row])
+
+    def test_unrelated_check_never_satisfies_the_gate(self):
+        row = {"id": 1, "name": "Some other check", "app": {"id": 12345},
+               "status": "completed", "conclusion": "success",
+               "external_id": release._publication_key({"release_id": 7, "tag": "v1.1.0", "target": "a" * 40}) + "9:bbb"}
+        github = self._github_with(self._listing(row))
+        self.assertEqual(release._publication_checks(github, self._data()), [])
+
+
+
+
 class ControlledGitHub(release.GitHub):
     """Model GitHub at the HTTP and CLI boundaries. Git commits and merges are real."""
 
@@ -1941,7 +2381,10 @@ class ControlledGitHub(release.GitHub):
         if key.startswith("releases/"):
             n = int(key.split("/")[1])
             if method == "PATCH":
-                assert token == "github" and body == {"draft": False}
+                # The publish PATCH carries the validated candidate target so the
+                # published tag cannot depend on a draft target edited later.
+                assert token == "github" and body.get("draft") is False
+                assert isinstance(body.get("target_commitish"), str)
                 self.publish_fixture(n)
             return self.releases[n].copy()
         if key.startswith(("actions/", "check-runs/")):

@@ -57,7 +57,24 @@ QUALIFICATION_ISSUE = 100
 # b56152e6 baseline as lightweight commit tags and ancestors of main, with no
 # native GitHub release. The controller re-verifies these identities at
 # dispatch time and fails closed if observed history contradicts them.
-GRANDFATHERED_TAGS = {"v0.1.0", "v0.2.0"}
+# Historical server tags that predate the plugin package. Grandfathering is
+# bound to the exact verified target identities at the b56152e6 baseline. A
+# remote SemVer tag outside this verified name-and-target set fails closed.
+GRANDFATHERED_TAGS = {
+    "v0.1.0": "bbeca43b6b9b01a4ae631e7da888373811ed409f",
+    "v0.2.0": "9c2c5cd55f55d7064ddba63ae45208523940b710",
+}
+
+
+def _grandfathered_match(git: "GitRepository", tag: str) -> bool:
+    """True only when a historical tag matches its verified name and target."""
+    expected = GRANDFATHERED_TAGS.get(tag)
+    if expected is None:
+        return False
+    try:
+        return git.resolve(f"refs/tags/{tag}") == expected
+    except (ReleaseError, OSError, subprocess.SubprocessError):
+        return False
 
 
 class ReleaseError(RuntimeError):
@@ -260,8 +277,14 @@ def _active_links(text, repository, old_version, replacement=None):
         raise ReleaseError("Missing or ambiguous active canonical documentation reference")
     if replacement:
         # Replace whatever revision segment the active link carries with the tag.
-        lines[active[0]] = re.sub(
-            prefix + r"[^/\s)]+/docs/", prefix + "v" + str(replacement) + "/docs/", lines[active[0]])
+        # Fail when the substitution does not match so a released candidate can
+        # never ship an unpinned or slashed-revision documentation link.
+        replaced, count = re.subn(
+            prefix + r"[^/\s)]+/docs/", prefix + "v" + str(replacement) + "/docs/",
+            lines[active[0]])
+        if count != 1:
+            raise ReleaseError("Active canonical documentation link did not rewrite")
+        lines[active[0]] = replaced
     return "".join(lines)
 
 
@@ -323,13 +346,35 @@ def update_package_metadata(
         root_entry = lock.get("packages", {}).get("", {}).get("version")
         if top != old_version or root_entry != old_version:
             raise ReleaseError("Lockfile version fields do not match the development version")
+        # Rewrite only the top-level version and packages[""] version. A
+        # line-based substitution would also match dependency entries that
+        # happen to carry the same version, producing an inconsistent record.
+        dependency_before = {
+            name: entry.get("version")
+            for name, entry in lock.get("packages", {}).items() if name
+        }
+        # Rewrite only the two root version fields in the original text so the
+        # rest of the lockfile keeps its exact formatting and serialization.
         lock_text = files[lock_path].decode("utf-8")
-        lock_field = re.compile(
-            r'(?m)^(\s*"version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?)$')
-        lock_text, replacements = lock_field.subn(
-            r'\g<1>"' + str(version) + r'"\2', lock_text)
-        if replacements < 2:
-            raise ReleaseError("Lockfile version fields are missing or duplicated")
+        top_field = re.compile(
+            r'(?m)^(  "version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?)$')
+        lock_text, top_count = top_field.subn(
+            r'\g<1>"' + str(version) + r'"\g<2>', lock_text, count=1)
+        if top_count != 1:
+            raise ReleaseError("Lockfile top-level version field is missing or duplicated")
+        root_field = re.compile(
+            r'(?m)^(\s{6}"version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?)$')
+        lock_text, root_count = root_field.subn(
+            r'\g<1>"' + str(version) + r'"\g<2>', lock_text, count=1)
+        if root_count != 1:
+            raise ReleaseError("Lockfile root package version field is missing or duplicated")
+        rewritten = _decode_json(lock_text.encode("utf-8"), "Rewritten lockfile")
+        dependency_after = {
+            name: entry.get("version")
+            for name, entry in rewritten.get("packages", {}).items() if name
+        }
+        if dependency_before != dependency_after:
+            raise ReleaseError("Lockfile dependency versions changed during rewrite")
         result[lock_path] = lock_text.encode("utf-8")
 
     # The changelog gains one deterministic version heading. The heading text is
@@ -361,7 +406,12 @@ def validate_package_metadata(files: dict[str, bytes], version: Version,
         text = files[path].decode("utf-8")
         if re.findall(r"(?m)^Release SemVer: (.*)$", text) != [str(version)]:
             raise ReleaseError(f"Skill version does not match the manifest: {skill}")
-        _active_links(text, repository, version)
+        expected_link = f"https://github.com/{repository}/blob/v{version}/docs/"
+        active = [line for line in text.splitlines()
+                  if line.startswith("Canonical documentation: ")]
+        if len(active) != 1 or expected_link not in active[0]:
+            raise ReleaseError(
+                f"Skill canonical documentation link is not pinned to v{version}: {skill}")
 
 
 def select_previous_tag(git: GitRepository, source_sha: str) -> str | None:
@@ -817,6 +867,51 @@ def promotion_is_forward(git: GitRepository, source_sha: str,
     return current_tag_sha is None or git.is_ancestor(current_tag_sha, source_sha)
 
 
+def catalog_file_exists(git: GitRepository, rev: str) -> bool:
+    """Report whether the production catalog path is present at a revision.
+
+    A missing catalog file is distinct from a malformed or empty one, and a
+    read failure is distinct from both. The tree-entry query distinguishes a
+    genuinely absent path (empty listing, exit 0) from a command failure
+    (nonzero exit), so a promotion is never mistaken for a first introduction
+    and the result does not depend on Git diagnostic wording.
+    """
+    result = git.runner.run(
+        ["git", "ls-tree", rev, "--", CATALOG], cwd=git.root, check=False)
+    if result.returncode != 0:
+        raise ReleaseError(
+            f"Unable to query the production catalog tree at {rev}: "
+            f"{result.stderr.strip()}")
+    return bool(result.stdout.strip())
+
+
+def validate_catalog_introduction(git: GitRepository, base_sha: str,
+                                  integration_sha: str) -> None:
+    """Validate the first catalog introduction without a promotion bypass.
+
+    The initial catalog this repository introduces is an empty, valid catalog.
+    This check passes only when the base has no catalog file at all and the
+    integration adds a well-formed catalog whose plugin list is empty. It never
+    accepts a malformed catalog, a missing plugin list, or a base that already
+    carries a catalog (that is a promotion). It does not publish a selected
+    release; that remains the forward-only promotion validator's job.
+    """
+    base_sha = git.resolve(base_sha)
+    integration_sha = git.resolve(integration_sha)
+    if catalog_file_exists(git, base_sha):
+        raise ReleaseError(
+            "Catalog introduction requires an absent base catalog; use catalog promotion")
+    catalog = _load_catalog(git, integration_sha)
+    if catalog.get("name") != "danielbyon-gpt-repo-mcp":
+        raise ReleaseError("Introduced catalog identity is invalid")
+    plugins = catalog.get("plugins")
+    if not isinstance(plugins, list):
+        raise ReleaseError("Introduced catalog is missing a plugin list")
+    if plugins:
+        raise ReleaseError(
+            "Catalog introduction must add an empty catalog; a selected release is a promotion")
+
+
 def validate_catalog_promotion(git: GitRepository, base_sha: str,
                                integration_sha: str,
                                verify_release: Callable[[str, str], None],
@@ -1133,9 +1228,11 @@ class GitHub:
             raise ReleaseError("Native draft did not preserve generated notes and evidence")
         return draft
 
-    def publish(self, release_id: int) -> dict[str, Any]:
+    def publish(self, release_id: int, target_sha: str) -> dict[str, Any]:
+        # Send the validated candidate SHA so the published tag cannot depend on
+        # a draft target edited after the pre-publication check.
         return self.api(f"/repos/{self.repository}/releases/{release_id}", method="PATCH",
-                        token="github", body={"draft": False})
+                        token="github", body={"draft": False, "target_commitish": target_sha})
 
     def release(self, release_id: int) -> dict[str, Any]:
         result = self.api(f"/repos/{self.repository}/releases/{release_id}", token="github")
@@ -1633,6 +1730,20 @@ def _verify_source_eligibility(git, github, source_sha, main_sha, required):
 PUBLICATION_CHECK = "Native Skill publication authorization"
 
 
+def _check_app_id(check):
+    """Return the creating App id, or None when the listing does not carry one.
+
+    The Checks API documents the check-run app field as an object, but real
+    responses can omit it or return it null, and a malformed listing must not
+    raise while state is inspected. A check without a well-formed App id is
+    never treated as release App evidence; the fail-closed gates reject it.
+    """
+    app = check.get("app") if isinstance(check, dict) else None
+    if not isinstance(app, dict):
+        return None
+    app_id = app.get("id")
+    return app_id if type(app_id) is int else None
+
 def _publication_key(data):
     return f"publish:{data['release_id']}:{data['tag']}:{data['target']}:"
 
@@ -1644,7 +1755,8 @@ def _verify_publication_check(github, data, actor, retained, *, created=False):
         return
     run_id = actor["run_id"]
     if (check["id"] != check_id or check["head_sha"] != data["target"]
-            or check["name"] != PUBLICATION_CHECK or check["app"]["id"] != int(os.environ["RELEASE_APP_ID"])
+            or check["name"] != PUBLICATION_CHECK
+            or _check_app_id(check) != int(os.environ["RELEASE_APP_ID"])
             or check["status"] != "completed" or check["conclusion"] != "success"
             or check["external_id"] != _publication_key(data) + run_id + ":" + actor["controller_sha"]
             or check["details_url"] != _run_url(github.repository, run_id)):
@@ -1653,7 +1765,8 @@ def _verify_publication_check(github, data, actor, retained, *, created=False):
 
 def _publication_checks(github, data):
     return [c for c in _commit_checks(github, data["target"])
-            if c["name"] == PUBLICATION_CHECK and c["app"]["id"] == int(os.environ["RELEASE_APP_ID"])
+            if c.get("name") == PUBLICATION_CHECK
+            and _check_app_id(c) == int(os.environ["RELEASE_APP_ID"])
             and (c.get("external_id") or "").startswith(_publication_key(data))]
 
 
@@ -1948,7 +2061,7 @@ class ReleaseController:
             raise ReleaseError(
                 f"Requested version v{version} is no longer newer than current v{floor}"
             )
-        return main_sha, self._previous(source_sha, self._release_state())
+        return main_sha, self._previous(source_sha, self._release_state(version))
 
     def resolve_source(self, source_ref: str | None, main_sha: str) -> str:
         """Resolve a full SHA or branch name once, without checking out selected source."""
@@ -2027,14 +2140,15 @@ class ReleaseController:
         source_pr, source_checks = _verify_source_eligibility(
             self.git, self.github, source_sha, main_sha, required,
         )
-        compatibility = self._compatibility(source_pr, source_sha, self._release_state())
+        compatibility = self._compatibility(source_pr, source_sha,
+                                            self._release_state(version))
         catalog = _load_catalog(self.git, main_sha)
         floor = _version_floor(self.git, self.github, source_sha, main_sha, catalog)
         if version <= floor:
             raise ReleaseError(f"Requested version v{version} must be newer than v{floor}")
 
         prepared = prepare_revisions(self.git, source_sha, main_sha, str(version), self.repository)
-        if self._previous(source_sha, self._release_state()) != prepared.previous_tag:
+        if self._previous(source_sha, self._release_state(version)) != prepared.previous_tag:
             raise ReleaseError("Release predecessor changed before preparation")
         # Recheck the API-owned source and main identities immediately before creating a branch.
         current = self.github.api(f"/repos/{self.repository}/branches/main", token="github")
@@ -2181,7 +2295,7 @@ class ReleaseController:
         version = Version.parse(tag[1:])
         floor = _version_floor(self.git, self.github, record["source_sha"], main,
                                _load_catalog(self.git, main))
-        if version != floor or self._previous(record["source_sha"], self._release_state()) != _prepared(record).previous_tag:
+        if version != floor or self._previous(record["source_sha"], self._release_state(version)) != _prepared(record).previous_tag:
             raise ReleaseError("Stale version or release-note predecessor")
         self.github.app_permissions()
         if (validate_protection(self.github.rulesets(), "main", "main") != required
@@ -2216,7 +2330,10 @@ class ReleaseController:
         # Do not record authorization for an ineligible or already published draft.
         self._before_release(record, required, draft)
         if _publication_checks(self.github, data):
-            raise ReleaseError("Draft already has a publication authorization. Reconcile before retrying")
+            raise ReleaseError(
+                "Draft already has a publication authorization but is not published. "
+                "Automated recovery for this state is unsupported; the Owner must "
+                "resolve the draft through an authorized publication path before retrying")
         # Bind a later publish dispatch independently of the sealed draft preparation.
         proof = self.github.api(f"/repos/{self.repository}/check-runs", method="POST", body={
             "name": PUBLICATION_CHECK, "head_sha": data["target"], "status": "completed",
@@ -2229,7 +2346,7 @@ class ReleaseController:
                  "run_attempt": run["run_attempt"]}
         _publication_evidence(self.github, {**data, "publication": actor}, retained=False, created=True)
         self._before_release(record, required, draft)
-        published = self.github.publish(release_id)
+        published = self.github.publish(release_id, record["candidate_sha"])
         if published.get("id") != release_id or published.get("draft") is not False:
             raise ReleaseError("Publication outcome uncertain. Reconcile the exact release ID")
         verified = self.verify_published(
@@ -2475,8 +2592,8 @@ class ReleaseController:
         if create and (type(created_id) is not int or created_id <= 0):
             raise ReleaseError("Invalid catalog Check Run ID")
         rows = _commit_checks(self.github, head, created_id=created_id)
-        matches = [row for row in rows if row["name"] == name
-                   and row["app"]["id"] == app_id]
+        matches = [row for row in rows if row.get("name") == name
+                   and _check_app_id(row) == app_id]
         if len(matches) != 1 or (create and matches[0]["id"] != created_id):
             raise ReleaseError("Missing or ambiguous App publication evidence for catalog head")
         proof, = matches
@@ -2743,7 +2860,7 @@ class ReleaseController:
         prepared = _prepared(record)
         version = Version.parse(record["version"][1:])
         validate_prepared_lineage(self.git, prepared, version, self.repository)
-        if self._previous(prepared.source_sha, self._release_state()) != prepared.previous_tag:
+        if self._previous(prepared.source_sha, self._release_state(version)) != prepared.previous_tag:
             return False
         main_sha = self.github.api(f"/repos/{self.repository}/branches/main",
                                    token="github")["commit"]["sha"]
@@ -2754,7 +2871,7 @@ class ReleaseController:
         if (source["number"] != int(record["source_pr"])
                 or source["acceptance"] != record["source_acceptance"]
                 or normalize_check_evidence(checks) != evidence["source"]
-                or self._compatibility(source, prepared.source_sha, self._release_state()) != record["compatibility"]):
+                or self._compatibility(source, prepared.source_sha, self._release_state(version)) != record["compatibility"]):
             return False
         pr = self.github.api(f"/repos/{self.repository}/pulls/{preparation_pr}", token="github")
         branch = f"skill-release/prepare-v{version}-{record['operation_run_id']}"
@@ -2798,7 +2915,11 @@ class ReleaseController:
         tag = select_previous_tag(self.git, source)
         if not tag:
             return None
-        if state == "historical-tags-only" and tag in GRANDFATHERED_TAGS:
+        # Both initial-release states require no qualified predecessor: the
+        # historical-tags-only state has none yet, and a merged first-release
+        # preparation is still establishing the first qualified release.
+        if state in ("historical-tags-only", "preparation-merged") \
+                and _grandfathered_match(self.git, tag):
             return None
         previous = self.github.release_by_tag(tag)
         if (previous.get("draft") is not False or previous.get("prerelease") is not False
@@ -2870,7 +2991,7 @@ class ReleaseController:
             raise ReleaseError("Focused compatibility result does not cover the affected paths")
         return disposition
 
-    def _release_state(self):
+    def _release_state(self, requested_version):
         """Classify the repository from existing GitHub records.
 
         Preparation, publication, compatibility, and promotion are independent
@@ -2892,16 +3013,92 @@ class ReleaseController:
         if not plugin_releases:
             preparation_prs = [
                 pr for pr in self.github.list_pull_requests()
-                if pr.get("title", "").startswith("chore(release): prepare v")
+                if isinstance(pr, dict) and isinstance(pr.get("title"), str)
+                and pr["title"].startswith("chore(release): prepare v")
             ]
-            if preparation_prs:
-                # An interrupted preparation exists. prepare() chooses the exact
-                # recovery path from the durable record.
+            # Only a preparation PR carrying a parseable durable record and the
+            # release-administration label is evidence of a real in-flight first
+            # release. A stale or unrelated merged PR with a similar title must
+            # not enable the initial-release exception.
+            trusted_preparations = []
+            for pr in preparation_prs:
+                if not isinstance(pr, dict) or not isinstance(pr.get("title"), str):
+                    continue
+                labels = pr.get("labels") or []
+                if not isinstance(labels, list) or "release-administration" not in {
+                        item.get("name") for item in labels
+                        if isinstance(item, dict) and isinstance(item.get("name"), str)}:
+                    continue
+                body = pr.get("body") or ""
+                if not isinstance(body, str) or RECORD_START not in body:
+                    continue
+                try:
+                    parse_release_record(body)
+                except ReleaseError:
+                    # A labeled PR with a malformed record is not trustworthy
+                    # evidence of an in-flight first release.
+                    continue
+                trusted_preparations.append(pr)
+            # A merged preparation is durable evidence only when the App merged
+            # it through protected main. Title and body metadata alone are not
+            # proof of an authentic release preparation. Fail closed when the
+            # configured App slug is absent or invalid so an empty slug cannot
+            # authenticate a malformed preparation PR.
+            app_slug = os.environ.get("RELEASE_APP_SLUG", "")
+            if not re.fullmatch(r"[A-Za-z0-9-](?:[A-Za-z0-9-]{0,36}[A-Za-z0-9])?", app_slug):
+                raise ReleaseError(
+                    "RELEASE_APP_SLUG is absent or invalid; cannot verify preparation App")
+            app_login = (app_slug + "[bot]").lower()
+            merged_preparations = []
+            for pr in trusted_preparations:
+                if pr.get("state") != "closed" or not pr.get("merged_at"):
+                    continue
+                merged_by = pr.get("merged_by")
+                user = pr.get("user")
+                if (not isinstance(merged_by, dict)
+                        or merged_by.get("id") != 41898282
+                        or not isinstance(user, dict)
+                        or not isinstance(user.get("login"), str)
+                        or user["login"].lower() != app_login):
+                    continue
+                merged_preparations.append(pr)
+            open_preparations = []
+            for pr in trusted_preparations:
+                if pr.get("state") != "open" or pr.get("merged_at"):
+                    continue
+                try:
+                    record = parse_release_record(pr.get("body") or "")
+                except ReleaseError:
+                    continue
+                if record["version"] == f"v{requested_version}":
+                    open_preparations.append(pr)
+            if open_preparations:
+                # An interrupted preparation for the requested version exists.
+                # prepare() chooses the exact recovery path from the durable
+                # record. A stale open preparation for another version does not
+                # enable the initial-release exception.
                 return "preparation-interrupted"
+            if merged_preparations:
+                # A merged preparation with no release yet is the in-flight first
+                # release. Preserve its bound initial qualification only when its
+                # durable record names the version being prepared. A stale trusted
+                # PR for a different version must not keep the exception enabled.
+                matching = []
+                for pr in merged_preparations:
+                    try:
+                        record = parse_release_record(pr.get("body") or "")
+                    except ReleaseError:
+                        continue
+                    if record["version"] == f"v{requested_version}":
+                        matching.append(pr)
+                if not matching:
+                    raise ReleaseError(
+                        f"No trusted merged preparation exists for v{requested_version}")
+                return "preparation-merged"
             historical = dict(self.git.tags())
             unexpected = [
                 tag for tag in historical
-                if Version.from_tag(tag) is not None and tag not in GRANDFATHERED_TAGS
+                if Version.from_tag(tag) is not None and not _grandfathered_match(self.git, tag)
             ]
             if unexpected:
                 raise ReleaseError("Unverified SemVer tags exist without native releases")
@@ -2915,8 +3112,13 @@ class ReleaseController:
         return "published-not-promoted"
 
     def _initial_release(self, state):
-        """True only for the verified historical-tags-only state."""
-        return state == "historical-tags-only"
+        """True while the first plugin release has no qualified predecessor.
+
+        Both the historical-tags-only state and an in-flight merged preparation
+        belong to the initial transition. Once a plugin release exists, the
+        ordinary baseline comparison governs.
+        """
+        return state in ("historical-tags-only", "preparation-merged")
 
     def _initial_compatibility(self, source, disposition):
         """Qualify the first plugin release without fabricating a baseline.
@@ -3279,6 +3481,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     catalog.add_argument("--base-sha", required=True)
     catalog.add_argument("--integration-sha", required=True)
+    introduction = sub.add_parser(
+        "validate-catalog-introduction",
+        help="validate the first catalog introduction without a promotion bypass",
+    )
+    introduction.add_argument("--base-sha", required=True)
+    introduction.add_argument("--integration-sha", required=True)
     return parser
 
 
@@ -3291,6 +3499,14 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         try:
             validate_candidate(GitRepository(Path.cwd()), args.base_sha, args.bridge, repository)
+        except (ReleaseError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+            print(f"::error::{error}", file=sys.stderr)
+            return 1
+        return 0
+    if args.command == "validate-catalog-introduction":
+        try:
+            validate_catalog_introduction(GitRepository(Path.cwd()), args.base_sha,
+                                           args.integration_sha)
         except (ReleaseError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
             print(f"::error::{error}", file=sys.stderr)
             return 1
