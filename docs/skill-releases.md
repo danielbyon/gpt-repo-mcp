@@ -68,38 +68,58 @@ Select an integration from main's first-parent history. The reviewed head must
 contain the base and have the same tree as the merge commit. The Owner must have
 merged that exact head.
 
-For new records, the controller reads the effective active rulesets for `main`.
-They must require strict current checks, at least one approval, dismissal of
-stale approvals after pushes, and approval of the latest push by someone other
-than its pusher. The native reviews API must show approval for the exact
-reviewed head before the merge, from someone other than the PR author. Ruleset
-creation and last update must be no later than the source merge. Missing or
-hidden policy fields, unavailable protection, or a later ruleset change blocks
-the release.
+For new schema 4 records, the controller reads the effective active rulesets
+for `main`. They must require strict current-head checks and a pull request.
+The five required contexts are:
+
+- `Node 26.x`
+- `Node 26.x / Release candidate validation`
+- `Node 26.x / Skill release controller`
+- `Windows local IPC and cancellation / Node 26.x`
+- `macOS configuration IPC / Node 26.x`
+
+Each context must be bound to GitHub Actions integration ID `15368`. Every
+applicable pull-request rule must allow the Owner's merge method. The controller
+intersects allowed methods across those rules, so response order does not
+change the result. The rulesets must require zero native GitHub approvals and
+have no bypass actors.
+Last-push approval, stale-review dismissal, code-owner review, and required-
+reviewer settings must be off or empty. Ruleset creation and last update must be
+no later than the source merge. Missing or hidden policy fields, unavailable
+protection, or a later ruleset change blocks the release.
+
+Zero native approvals does not remove the normal independent Spec and Standards
+review or Owner merge authorization required by the development process. Those
+reviews are process evidence; GitHub's protected-main rule does not require an
+approval review object.
 
 The controller also reads the rule suite for the exact first-parent to merge
 transition on `refs/heads/main`. It must identify the same base repository,
 before SHA, and merge SHA, and its result must be `pass`. A `bypass` result,
 failed active evaluation, missing active pull-request or required-check
 evaluation, or incomplete metadata blocks release. Required-check metadata
-must match active ruleset contexts and the GitHub Actions App; pull-request
-metadata must match the merged PR and accepted review. An advisory evaluation
-may fail while the suite result remains `pass`, but it cannot satisfy an active
-rule. The controller rejects responses that reach GitHub's 50-entry metadata
-limit because required evidence may be truncated.
+must match every active context and its configured GitHub Actions integration
+ID. Pull-request
+metadata must identify the exact merged PR, number, and author. Schema 4 does
+not require or store review metadata for that PR evaluation. An advisory
+evaluation may fail while the suite result remains `pass`, but it cannot satisfy
+an active rule. The controller rejects responses that reach GitHub's 50-entry
+metadata limit because required evidence may be truncated.
 
 The list and detail calls use the App's existing read-only `administration`
 permission. GitHub's repository suite listing covers at most the past month.
 New preparation stops when it cannot retrieve one unique exact suite in that
-window. Schema 3
-records preserve the normalized suite with the PR, merge, base, head, tree,
-Owner merger, exact approval, and native check evidence. Retries validate that
-sealed receipt against the source and current rulesets; they do not depend on
-the suite remaining in the recent listing. Schema 2 records keep their prior
-checks and explicit empty-bypass-list requirement. Schema 1 records keep their
-original `Accepted integration:` evidence and replay rules. Historical records
-do not gain a rule-suite pass retroactively. Mechanical merges inherit the last
-verified substantive source.
+window. Schema 4 records preserve the normalized suite with the PR, merge,
+base, head, tree, Owner merger, and native check evidence. They contain no
+native review snapshot. Retries validate that sealed receipt against the source
+and current rulesets; they do not depend on the suite remaining in the recent
+listing. Schema 3 records retain their exact approval and rule-suite evidence.
+Schema 2 records keep their prior checks and explicit empty-bypass-list
+requirement. Schema 1 records keep their original `Accepted integration:`
+evidence and replay rules. The schema in the sealed preparation record remains
+authoritative. A schema 1–3 record with missing approval evidence cannot use
+schema 4's policy, and historical records do not gain a rule-suite pass
+retroactively. Mechanical merges inherit the last verified substantive source.
 
 Compatibility remains a separate check. The initial release needs Owner evidence
 for both supported hosts, bound to the substantive source tree. Later releases
@@ -121,7 +141,8 @@ verified baseline when host contracts are unchanged and retain its exact
 identity. An affected or newly supported host still requires the existing
 Owner-authored focused compatibility result. Compatibility evidence remains
 separate from the protected-main source decision and is preserved in the new
-release record; ordinary source approval does not waive an affected-host check.
+release record. The zero-approval source policy does not waive an affected-host
+check.
 
 #### Publication and promotion
 

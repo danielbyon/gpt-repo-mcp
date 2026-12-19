@@ -644,6 +644,151 @@ class AuthorizationAndProtectionTests(unittest.TestCase):
                 [self.ruleset], "main", "main", merged_at="2026-01-02",
             )
 
+    def test_zero_approval_protection_matches_the_current_ruleset_shape(self):
+        ruleset = json.loads(json.dumps(self.ruleset))
+        ruleset["conditions"]["ref_name"] = {
+            "include": ["refs/heads/main"], "exclude": [],
+        }
+        ruleset["bypass_actors"] = []
+        ruleset["rules"][0]["parameters"].update(
+            required_status_checks=[
+                {"context": name, "integration_id": 15368}
+                for name in (
+                    "Node 26.x",
+                    "Windows local IPC and cancellation / Node 26.x",
+                    "macOS configuration IPC / Node 26.x",
+                    "Node 26.x / Release candidate validation",
+                    "Node 26.x / Skill release controller",
+                )
+            ],
+        )
+        ruleset["rules"][1]["parameters"].update(
+            allowed_merge_methods=["merge", "squash", "rebase"],
+            required_approving_review_count=0,
+            dismiss_stale_reviews_on_push=False,
+            require_last_push_approval=False,
+            require_code_owner_review=False,
+            required_reviewers=[],
+            require_extra_approval_for_unattributed_changes=True,
+        )
+        expected = sorted(
+            item["context"] for item in ruleset["rules"][0]["parameters"]["required_status_checks"]
+        )
+        self.assertEqual(
+            release.validate_protection(
+                [ruleset], "main", "main", require_no_bypass_actors=True,
+                require_native_approval=False,
+            ),
+            expected,
+        )
+        for integration_id in ("missing", None, 15369):
+            invalid = json.loads(json.dumps(ruleset))
+            configured = invalid["rules"][0]["parameters"]["required_status_checks"][0]
+            if integration_id == "missing":
+                configured.pop("integration_id")
+            else:
+                configured["integration_id"] = integration_id
+            with self.subTest(integration_id=integration_id), self.assertRaisesRegex(
+                    release.ReleaseError, "integration ID"):
+                release.validate_protection(
+                    [invalid], "main", "main", require_no_bypass_actors=True,
+                    require_native_approval=False,
+                )
+        for context_change in ("missing", "extra"):
+            invalid = json.loads(json.dumps(ruleset))
+            configured_checks = invalid["rules"][0]["parameters"]["required_status_checks"]
+            if context_change == "missing":
+                configured_checks.pop()
+            else:
+                configured_checks.append({"context": "Unapproved extra check", "integration_id": 15368})
+            with self.subTest(context_change=context_change), self.assertRaisesRegex(
+                    release.ReleaseError, "exact approved main CI contexts"):
+                release.validate_protection(
+                    [invalid], "main", "main", require_no_bypass_actors=True,
+                    require_native_approval=False,
+                )
+        for changes in (
+            {"required_approving_review_count": 1},
+            {"require_last_push_approval": True},
+            {"dismiss_stale_reviews_on_push": True},
+            {"require_code_owner_review": True},
+            {"required_reviewers": [{"id": 21}]},
+            {"allowed_merge_methods": ["squash", "rebase"]},
+        ):
+            invalid = json.loads(json.dumps(ruleset))
+            invalid["rules"][1]["parameters"].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(release.ReleaseError):
+                release.validate_protection(
+                    [invalid], "main", "main", require_no_bypass_actors=True,
+                    require_native_approval=False,
+                )
+        bypassed = json.loads(json.dumps(ruleset))
+        bypassed["bypass_actors"] = [{"actor_id": release.OWNER_ID}]
+        with self.assertRaisesRegex(release.ReleaseError, "bypass authority"):
+            release.validate_protection(
+                [bypassed], "main", "main", require_no_bypass_actors=True,
+                require_native_approval=False,
+            )
+
+    def test_zero_approval_merge_methods_are_intersected_independent_of_order(self):
+        contexts = sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS)
+
+        def ruleset(ruleset_id, merge_methods):
+            item = json.loads(json.dumps(self.ruleset))
+            item["id"] = ruleset_id
+            item["conditions"]["ref_name"] = {
+                "include": ["refs/heads/main"], "exclude": [],
+            }
+            item["bypass_actors"] = []
+            item["rules"][0]["parameters"]["required_status_checks"] = [
+                {"context": context, "integration_id": 15368} for context in contexts
+            ]
+            item["rules"][1]["parameters"].update(
+                allowed_merge_methods=merge_methods,
+                required_approving_review_count=0,
+                dismiss_stale_reviews_on_push=False,
+                require_last_push_approval=False,
+                require_code_owner_review=False,
+                required_reviewers=[],
+            )
+            return item
+
+        allows_merge = ruleset(1, ["merge", "squash"])
+        also_allows_merge = ruleset(2, ["merge", "rebase"])
+        expected = sorted(contexts)
+        for ordered in ([allows_merge, also_allows_merge], [also_allows_merge, allows_merge]):
+            with self.subTest(ordered=[item["id"] for item in ordered]):
+                self.assertEqual(
+                    release.validate_protection(
+                        ordered, "main", "main", require_no_bypass_actors=True,
+                        require_native_approval=False,
+                    ),
+                    expected,
+                )
+
+        disallows_merge = ruleset(3, ["squash", "rebase"])
+        for ordered in ([allows_merge, disallows_merge], [disallows_merge, allows_merge]):
+            with self.subTest(ordered=[item["id"] for item in ordered]):
+                with self.assertRaisesRegex(release.ReleaseError, "merge commits"):
+                    release.validate_protection(
+                        ordered, "main", "main", require_no_bypass_actors=True,
+                        require_native_approval=False,
+                    )
+
+    def test_reviewed_legacy_rules_keep_their_existing_merge_method_behavior(self):
+        allows_merge = json.loads(json.dumps(self.ruleset))
+        disallows_merge = json.loads(json.dumps(self.ruleset))
+        disallows_merge["id"] = 2
+        allows_merge["rules"][1]["parameters"]["allowed_merge_methods"] = ["merge"]
+        disallows_merge["rules"][1]["parameters"]["allowed_merge_methods"] = ["squash"]
+
+        with self.assertRaisesRegex(release.ReleaseError, "merge commits"):
+            release.validate_protection([allows_merge, disallows_merge], "main", "main")
+        self.assertEqual(
+            release.validate_protection([disallows_merge, allows_merge], "main", "main"),
+            ["Node 26.x / Release candidate validation"],
+        )
+
     def test_rule_suite_listing_uses_recent_main_filter_and_all_pages(self):
         github = release.GitHub("danielbyon/gpt-repo-mcp")
         pages = []
@@ -1485,6 +1630,35 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertEqual(evidence["source"][0]["bucket"], "pass")
         self.assertEqual(evidence["prepared"][0]["bucket"], "pass")
 
+    def test_native_record_schema_is_explicit_and_never_inferred_from_missing_review(self):
+        prepared, version, record = self._record()
+        evidence = json.loads(record["qualification_evidence"])
+        run = {
+            "id": 44, "run_attempt": 1,
+            "actor": {"id": release.OWNER_ID},
+            "triggering_actor": {"id": release.OWNER_ID},
+            "event": "workflow_dispatch", "head_branch": "main",
+            "path": ".github/workflows/native-skill-release-controller.yml",
+            "head_sha": "3" * 40,
+        }
+        common = (
+            prepared, version, 50, 60, "v1.0.0", "predecessor",
+            release.COMPATIBILITY_DISPOSITION, 40,
+            record["source_check_links"].split("|"), evidence["source"],
+            evidence["prepared"], evidence["required"], run, None,
+        )
+        for source_schema, provenance, message in (
+            (None, {"rule_suite": {}}, "require native source"),
+            ("3", {"rule_suite": {}}, "Schema 3 requires its historical approval"),
+            ("4", {"rule_suite": {}, "review": {}}, "Schema 4 cannot carry"),
+        ):
+            with self.subTest(source_schema=source_schema), \
+                    self.assertRaisesRegex(release.ReleaseError, message):
+                release.release_record_body(
+                    *common, source_provenance=provenance,
+                    compatibility_evidence={}, source_schema=source_schema,
+                )
+
     def test_version_three_record_keeps_merge_suite_and_initial_host_evidence(self):
         prepared, version, _ = self._record(previous_tag=None, qualification_mode="initial")
         source_checks = [{
@@ -1552,6 +1726,7 @@ class NativeEvidenceTests(unittest.TestCase):
                  "head_sha": "3" * 40}, None,
                 source_provenance=source_provenance,
                 compatibility_evidence=compatibility,
+                source_schema="3",
             )
             record = release.parse_release_record(body)
         self.assertEqual(record["record_schema"], "3")
@@ -1609,6 +1784,44 @@ class NativeEvidenceTests(unittest.TestCase):
                     **record,
                     "qualification_evidence": json.dumps(failed_preparation),
                 })
+
+        # Schema 4 records the same source and rule-suite binding without any
+        # review snapshot or review metadata.
+        ci_only_provenance = json.loads(json.dumps(source_provenance))
+        ci_only_provenance.pop("review")
+        ci_only_provenance["rule_suite"]["rule_evaluations"][0]["metadata"][
+            "pull_request"
+        ].pop("reviews")
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "danielbyon/gpt-repo-mcp"}):
+            ci_only_body = release.release_record_body(
+                prepared, version, 50, 60, None, "initial",
+                compatibility["disposition"], 41, [source_checks[0]["link"]],
+                source_checks, source_checks, ["CI"],
+                {"id": 44, "run_attempt": 1,
+                 "actor": {"id": release.OWNER_ID},
+                 "triggering_actor": {"id": release.OWNER_ID},
+                 "event": "workflow_dispatch", "head_branch": "main",
+                 "path": ".github/workflows/native-skill-release-controller.yml",
+                 "head_sha": "3" * 40}, None,
+                source_provenance=ci_only_provenance,
+                compatibility_evidence=compatibility,
+                source_schema="4",
+            )
+            ci_only_record = release.parse_release_record(ci_only_body)
+            self.assertEqual(ci_only_record["record_schema"], "4")
+            ci_only_evidence = json.loads(ci_only_record["qualification_evidence"])
+            self.assertNotIn("review", ci_only_evidence["source_provenance"])
+            ci_only_pull = ci_only_evidence["source_provenance"]["rule_suite"][
+                "rule_evaluations"
+            ][0]["metadata"]["pull_request"]
+            self.assertEqual(set(ci_only_pull), {"id", "number", "user"})
+
+            relabeled_historical = dict(record, record_schema="4")
+            with self.assertRaisesRegex(release.ReleaseError, "invalid native source provenance"):
+                release.validate_durable_qualification_evidence(relabeled_historical)
+            downgraded_current = dict(ci_only_record, record_schema="3")
+            with self.assertRaisesRegex(release.ReleaseError, "invalid native source provenance"):
+                release.validate_durable_qualification_evidence(downgraded_current)
 
     def test_catalog_release_verification_uses_immutable_and_durable_checks(self):
         _, _, record = self._record()
@@ -3300,6 +3513,7 @@ class ControlledGitHub(release.GitHub):
         self.root = root
         self.git = release.GitRepository(root)
         self.prs, self.releases, self.native, self.checks = {}, {}, {}, {}
+        self.protected_checks = {}
         self.issued_check_run_ids = set()
         self.rule_suite_summaries = []
         self.rule_suite_details = {}
@@ -3315,6 +3529,18 @@ class ControlledGitHub(release.GitHub):
         self.read_only = False
         self.rules = AuthorizationAndProtectionTests()
         self.rules.setUp()
+        self.rules.ruleset["rules"][0]["parameters"]["required_status_checks"] = [
+            {"context": context, "integration_id": release.GITHUB_ACTIONS_INTEGRATION_ID}
+            for context in sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS)
+        ]
+        self.rules.ruleset["rules"][1]["parameters"].update(
+            required_approving_review_count=0,
+            dismiss_stale_reviews_on_push=False,
+            require_last_push_approval=False,
+            require_code_owner_review=False,
+            required_reviewers=[],
+            require_extra_approval_for_unattributed_changes=True,
+        )
         git(root, "init", "-q", "-b", "main")
         git(root, "config", "user.name", "Fixture")
         git(root, "config", "user.email", "fixture@example.invalid")
@@ -3390,16 +3616,18 @@ class ControlledGitHub(release.GitHub):
                  "enforcement": "active", "result": "pass", "rule_type": "pull_request",
                  "metadata": {"pull_request": {
                      "id": 9001, "number": 1, "user": {"id": 17},
-                     "reviews": [{"id": 70, "user": {"id": 18}, "state": "APPROVED"}],
                  }}},
                 {"rule_source": {"type": "ruleset", "id": 1, "name": "CI policy"},
                  "enforcement": "active", "result": "pass",
                  "rule_type": "required_status_checks",
-                 "metadata": {"checks": [{
-                     "id": 203, "context": release.CI_CONTEXT, "state": "success",
-                     "type": "check_run",
-                     "app": {"id": 41898282, "slug": "github-actions"},
-                 }]}},
+                 "metadata": {"checks": [
+                     {"id": 203 + index, "context": context, "state": "success",
+                      "type": "check_run",
+                      "app": {"id": release.GITHUB_ACTIONS_INTEGRATION_ID,
+                              "slug": "github-actions"}}
+                     for index, context in enumerate(
+                         sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS))
+                 ]}},
                 {"rule_source": {"type": "ruleset", "id": 2, "name": "Advisory"},
                  "enforcement": "evaluate", "result": "fail",
                  "rule_type": "commit_message_pattern"},
@@ -3436,18 +3664,40 @@ class ControlledGitHub(release.GitHub):
                 f"{item['target_commitish']} 2 302")
 
     def add_ci(self, number, head):
-        run, job = 100 + number, 200 + number
+        run = 100 + number
         common = {"head_sha": head, "status": "completed", "conclusion": "success", "run_attempt": 1}
         self.native[f"actions/runs/{run}"] = dict(common, id=run, event="pull_request",
                                                   path=".github/workflows/ci.yml")
-        self.native[f"actions/jobs/{job}"] = dict(common, id=job, run_id=run, name=release.CI_CONTEXT,
-            steps=[{"name": n, "conclusion": "success"} for n in (
-                "Verify revision and check committed diff", "Validate exact release candidate")])
-        self.native[f"check-runs/{job}"] = dict(common, id=job, name=release.CI_CONTEXT,
-                                               app={"slug": "github-actions"})
-        self.checks[number] = [{"name": release.CI_CONTEXT, "state": "SUCCESS",
-                                "bucket": "pass", "workflow": "CI",
-                                "link": release._run_url(self.repository, f"{run}/job/{job}")}]
+        contexts = [release.CI_CONTEXT] + [
+            context for context in sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS)
+            if context != release.CI_CONTEXT
+        ]
+        self.protected_checks[number] = []
+        for index, context in enumerate(contexts):
+            job = 200 + number if index == 0 else 200 + number * 10 + index
+            steps = ([{"name": n, "conclusion": "success"} for n in (
+                "Verify revision and check committed diff", "Validate exact release candidate")]
+                if context == release.CI_CONTEXT else [])
+            self.native[f"actions/jobs/{job}"] = dict(
+                common, id=job, run_id=run, name=context, steps=steps,
+            )
+            self.native[f"check-runs/{job}"] = dict(
+                common, id=job, name=context, app={"slug": "github-actions"},
+            )
+            self.protected_checks[number].append({
+                "name": context, "state": "SUCCESS", "bucket": "pass", "workflow": "CI",
+                "link": release._run_url(self.repository, f"{run}/job/{job}"),
+            })
+        self.checks[number] = [
+            check for check in self.protected_checks[number]
+            if check["name"] == release.CI_CONTEXT
+        ]
+
+    def required_pr_checks(self, number, required, *, timeout=None):
+        checks = [check for check in self.protected_checks[number]
+                  if check["name"] in required]
+        release.validate_required_checks(checks, required)
+        return checks
 
     def command(self, *args, token="app", **kwargs):
         assert token == "github"
@@ -3662,7 +3912,7 @@ class LifecycleTests(unittest.TestCase):
         try:
             return release._verify_source_eligibility(
                 self.hub.git, self.hub, self.hub.source, self.hub.source,
-                [release.CI_CONTEXT],
+                sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS),
             )
         finally:
             self.hub.read_only = previously_read_only
@@ -3675,27 +3925,109 @@ class LifecycleTests(unittest.TestCase):
                 raise AssertionError("New source eligibility must not read the old acceptance comment")
             return original_api(path, **kwargs)
 
-        with patch.object(self.hub, "api", side_effect=no_acceptance_comment):
+        with patch.object(self.hub, "api", side_effect=no_acceptance_comment), \
+                patch.object(self.hub, "pull_request_reviews", side_effect=AssertionError(
+                    "Schema 4 source eligibility must not require native reviews")):
             source, checks = self._protected_source()
         self.assertEqual(source["source_mode"], "protected-main")
         self.assertEqual(source["merged_by_id"], release.OWNER_ID)
         self.assertEqual(source["source_identity"],
                          f"pr:1:{self.hub.source}:{self.hub.git.tree(self.hub.source)}")
         self.assertEqual(source["substantive_checks"], checks)
-        self.assertEqual(source["source_review"], {
-            "id": 70, "user_id": 18, "state": "APPROVED",
-            "commit_id": self.hub.prs[1]["head"]["sha"],
-            "submitted_at": "2026-01-01T12:00:00Z",
-        })
+        self.assertNotIn("source_review", source)
         self.assertEqual(source["substantive_rule_suite"]["id"], 301)
         self.assertEqual(source["substantive_rule_suite"]["result"], "pass")
         self.assertEqual(source["substantive_rule_suite"]["evaluation_result"], "fail")
+        pr_metadata = source["substantive_rule_suite"]["rule_evaluations"][0]["metadata"]["pull_request"]
+        self.assertEqual(set(pr_metadata), {"id", "number", "user"})
         self.assertNotIn("acceptance", source)
 
+    def test_ci_only_rule_suite_matches_current_five_check_policy(self):
+        source, _ = self._protected_source()
+        contexts = [
+            "Node 26.x",
+            "Windows local IPC and cancellation / Node 26.x",
+            "macOS configuration IPC / Node 26.x",
+            "Node 26.x / Release candidate validation",
+            "Node 26.x / Skill release controller",
+        ]
+        self.assertEqual(set(contexts), release.PROTECTED_MAIN_REQUIRED_CHECKS)
+        ruleset = json.loads(json.dumps(self.hub.rules.ruleset))
+        ruleset["conditions"]["ref_name"] = {
+            "include": ["refs/heads/main"], "exclude": [],
+        }
+        ruleset["rules"][0]["parameters"].update(
+            strict_required_status_checks_policy=True,
+            required_status_checks=[
+                {"context": context, "integration_id": 15368} for context in contexts
+            ],
+        )
+        receipt = json.loads(json.dumps(source["substantive_rule_suite"]))
+        check_evaluation = next(
+            item for item in receipt["rule_evaluations"]
+            if item["rule_type"] == "required_status_checks"
+        )
+        check_evaluation["metadata"]["checks"] = [
+            {"id": index, "context": context, "state": "success", "type": "check_run",
+             "app": {"id": 15368, "slug": "github-actions"}}
+            for index, context in enumerate(contexts, start=100)
+        ]
+        self.assertEqual(
+            release.validate_protection(
+                [ruleset], "main", "main", require_no_bypass_actors=True,
+                require_native_approval=False,
+            ),
+            sorted(contexts),
+        )
+        release._validate_rule_suite_receipt(
+            receipt, repository=self.hub.repository, repository_id=7300,
+            before_sha=source["substantive_base_sha"],
+            after_sha=source["substantive_merge_sha"], pr_number=1, author_id=17,
+            review=None, rulesets=[ruleset], required=sorted(contexts),
+            expected_integration_id=15368,
+        )
+
+        for required_contexts in (
+            sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS - {contexts[0]}),
+            sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS | {"Unapproved extra check"}),
+        ):
+            with self.subTest(required_contexts=required_contexts), self.assertRaisesRegex(
+                    release.ReleaseError, "exact approved main CI contexts"):
+                release._validate_rule_suite_receipt(
+                    receipt, repository=self.hub.repository, repository_id=7300,
+                    before_sha=source["substantive_base_sha"],
+                    after_sha=source["substantive_merge_sha"], pr_number=1, author_id=17,
+                    review=None, rulesets=[ruleset], required=required_contexts,
+                    expected_integration_id=15368,
+                )
+
+        for evidence_id in ("missing", None, 15369):
+            invalid_receipt = json.loads(json.dumps(receipt))
+            observed_check_rule = next(
+                item for item in invalid_receipt["rule_evaluations"]
+                if item["rule_type"] == "required_status_checks"
+            )
+            observed_app = observed_check_rule["metadata"]["checks"][0]["app"]
+            if evidence_id == "missing":
+                observed_app.pop("id")
+            else:
+                observed_app["id"] = evidence_id
+            with self.subTest(evidence_id=evidence_id), self.assertRaisesRegex(
+                    release.ReleaseError, "GitHub Actions identity|exact source checks"):
+                release._validate_rule_suite_receipt(
+                    invalid_receipt, repository=self.hub.repository, repository_id=7300,
+                    before_sha=source["substantive_base_sha"],
+                    after_sha=source["substantive_merge_sha"], pr_number=1, author_id=17,
+                    review=None, rulesets=[ruleset], required=sorted(contexts),
+                    expected_integration_id=15368,
+                )
+
     def test_rule_suite_requires_the_exact_non_bypassed_merge_event(self):
-        # A configured bypass actor does not qualify an event; the event result must prove no bypass.
+        # CI-only source eligibility requires both an empty bypass list and a non-bypass event.
         self.hub.rules.ruleset["bypass_actors"] = [{"actor_id": release.OWNER_ID}]
-        self.assertEqual(self._protected_source()[0]["substantive_rule_suite"]["result"], "pass")
+        with self.assertRaisesRegex(release.ReleaseError, "bypass authority"):
+            self._protected_source()
+        self.hub.rules.ruleset["bypass_actors"] = []
 
         original_summary = self.hub.rule_suite_summaries[0]
         original_detail = self.hub.rule_suite_details[301]
@@ -3721,12 +4053,8 @@ class LifecycleTests(unittest.TestCase):
              detail["rule_evaluations"][0].pop("metadata")),
             ("wrong PR identity", lambda summary, detail:
              detail["rule_evaluations"][0]["metadata"]["pull_request"].update(number=2)),
-            ("wrong review metadata", lambda summary, detail:
-             detail["rule_evaluations"][0]["metadata"]["pull_request"]["reviews"][0]
-             .update(id=71)),
-            ("truncated review metadata", lambda summary, detail:
-             detail["rule_evaluations"][0]["metadata"]["pull_request"].update(
-                 reviews=detail["rule_evaluations"][0]["metadata"]["pull_request"]["reviews"] * 50)),
+            ("missing PR number", lambda summary, detail:
+             detail["rule_evaluations"][0]["metadata"]["pull_request"].pop("number")),
             ("wrong required context", lambda summary, detail:
              detail["rule_evaluations"][1]["metadata"]["checks"][0]
              .update(context="unrelated-check")),
@@ -3766,7 +4094,6 @@ class LifecycleTests(unittest.TestCase):
             "tree": source["substantive_tree"],
             "author_id": source["author_id"],
             "merged_by_id": source["merged_by_id"],
-            "review": source["source_review"],
             "identity": source["source_identity"],
             "checks": source["substantive_checks"],
             "rule_suite": source["substantive_rule_suite"],
@@ -3775,34 +4102,74 @@ class LifecycleTests(unittest.TestCase):
                 "record replay must not depend on the recent suite window")):
             replayed, replayed_checks = release._verify_source_eligibility(
                 self.hub.git, self.hub, self.hub.source, self.hub.source,
-                [release.CI_CONTEXT], source_provenance=provenance,
+                sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS),
+                source_provenance=provenance, source_schema="4",
             )
         self.assertEqual(replayed_checks, checks)
         self.assertEqual(replayed["substantive_rule_suite"], provenance["rule_suite"])
+        with self.assertRaisesRegex(release.ReleaseError, "record schema"):
+            release._verify_source_eligibility(
+                self.hub.git, self.hub, self.hub.source, self.hub.source,
+                sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS),
+                source_provenance={**provenance, "review": {}},
+                source_schema="4",
+            )
 
-        legacy = {key: value for key, value in provenance.items() if key != "rule_suite"}
+        # Historical schemas keep their exact review requirement and receipt shape.
+        self.hub.rules.setUp()
+        detail = json.loads(json.dumps(self.hub.rule_suite_details[301]))
+        detail["rule_evaluations"][0]["metadata"]["pull_request"]["reviews"] = [{
+            "id": 70, "user": {"id": 18}, "state": "APPROVED",
+        }]
+        check_evaluation = next(
+            item for item in detail["rule_evaluations"]
+            if item["rule_type"] == "required_status_checks"
+        )
+        check_evaluation["metadata"]["checks"] = [{
+            "id": 203, "context": release.CI_CONTEXT, "state": "success",
+            "type": "check_run", "app": {"id": 41898282, "slug": "github-actions"},
+        }]
+        self.hub.rule_suite_details = {301: detail}
+        historical_source, _ = release._verify_source_eligibility(
+            self.hub.git, self.hub, self.hub.source, self.hub.source,
+            [release.CI_CONTEXT], source_schema="3",
+        )
+        historical = {
+            **{key: value for key, value in provenance.items()
+               if key not in ("checks", "rule_suite")},
+            "checks": historical_source["substantive_checks"],
+            "review": historical_source["source_review"],
+            "rule_suite": historical_source["substantive_rule_suite"],
+        }
+        with patch.object(self.hub, "rule_suites", side_effect=AssertionError(
+                "schema 3 replay must not depend on the recent suite window")):
+            old_replay, _ = release._verify_source_eligibility(
+                self.hub.git, self.hub, self.hub.source, self.hub.source,
+                [release.CI_CONTEXT], source_provenance=historical, source_schema="3",
+            )
+        self.assertEqual(old_replay["source_review"], historical["review"])
+        self.assertEqual(old_replay["substantive_rule_suite"], historical["rule_suite"])
+
+        legacy = {key: value for key, value in historical.items() if key != "rule_suite"}
+        with self.assertRaises(release.ReleaseError):
+            release._verify_source_eligibility(
+                self.hub.git, self.hub, self.hub.source, self.hub.source,
+                [release.CI_CONTEXT], source_provenance=legacy, source_schema="3",
+            )
         with patch.object(self.hub, "rule_suites", side_effect=AssertionError(
                 "schema 2 replay must not invent a merge-suite receipt")):
             old_replay, _ = release._verify_source_eligibility(
                 self.hub.git, self.hub, self.hub.source, self.hub.source,
-                [release.CI_CONTEXT], source_provenance=legacy,
+                [release.CI_CONTEXT], source_provenance=legacy, source_schema="2",
             )
         self.assertIsNone(old_replay["substantive_rule_suite"])
 
-        self.hub.rules.ruleset["bypass_actors"] = [{"actor_id": release.OWNER_ID}]
-        with self.assertRaises(release.ReleaseError):
-            release._verify_source_eligibility(
-                self.hub.git, self.hub, self.hub.source, self.hub.source,
-                [release.CI_CONTEXT], source_provenance=legacy,
-            )
-        self.hub.rules.ruleset["bypass_actors"] = []
-
-        altered = json.loads(json.dumps(provenance))
+        altered = json.loads(json.dumps(historical))
         altered["rule_suite"]["after_sha"] = "e" * 40
         with self.assertRaisesRegex(release.ReleaseError, "another source transition"):
             release._verify_source_eligibility(
                 self.hub.git, self.hub, self.hub.source, self.hub.source,
-                [release.CI_CONTEXT], source_provenance=altered,
+                [release.CI_CONTEXT], source_provenance=altered, source_schema="3",
             )
 
     def test_protected_main_source_fails_closed_without_policy_owner_or_exact_ci(self):
@@ -3818,7 +4185,7 @@ class LifecycleTests(unittest.TestCase):
             "name": release.CI_CONTEXT, "state": "SUCCESS", "bucket": "pass",
             "workflow": "CI", "link": release._run_url(self.hub.repository, "999/job/999"),
         }]
-        with patch.object(self.hub, "command", return_value=json.dumps(wrong_check)), \
+        with patch.object(self.hub, "required_pr_checks", return_value=wrong_check), \
                 self.assertRaises(release.ReleaseError):
             self._protected_source()
 
@@ -3833,9 +4200,9 @@ class LifecycleTests(unittest.TestCase):
              {"id": 74, "user": {"id": 18}, "state": "CHANGES_REQUESTED",
               "commit_id": head, "submitted_at": "2026-01-01T13:00:00Z"}],
         ):
-            with self.subTest(reviews=reviews), patch.object(self.hub, "reviews", {1: reviews}), \
-                    self.assertRaisesRegex(release.ReleaseError, "independent approval"):
-                self._protected_source()
+            with self.subTest(reviews=reviews), patch.object(self.hub, "reviews", {1: reviews}):
+                source, _ = self._protected_source()
+                self.assertNotIn("source_review", source)
 
     def test_initial_host_compatibility_remains_separate_from_source_trust(self):
         source, _ = self._protected_source()
@@ -5303,6 +5670,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_publication_rechecks_capability_collision_and_state_before_patch(self):
         hub = self.hub
+        required = sorted(release.PROTECTED_MAIN_REQUIRED_CHECKS)
         hub.start(44, "draft")
         draft = self.controller.prepare("1.1.0", None, "draft")
         record = release.parse_release_record(draft["body"])
@@ -5311,7 +5679,7 @@ class LifecycleTests(unittest.TestCase):
                         {"draft": False}, {"author": hub.owner}, {"body": "rewritten"}):
             with self.subTest(changes=changes), patch.dict(hub.releases[2], changes):
                 with self.assertRaises(release.ReleaseError):
-                    self.controller._publish_and_promote(draft, "v1.1.0", record, [release.CI_CONTEXT],
+                    self.controller._publish_and_promote(draft, "v1.1.0", record, required,
                                                          hub.native["actions/runs/45"])
         with patch.dict(hub.releases, {3: dict(draft, id=3)}):
             with self.assertRaisesRegex(release.ReleaseError, "Multiple releases"):
@@ -5323,7 +5691,7 @@ class LifecycleTests(unittest.TestCase):
             self.controller.prepare("1.1.0", hub.source, "publish")
         hub.immutable = False
         with self.assertRaisesRegex(release.ReleaseError, "capability"):
-            self.controller._publish_and_promote(draft, "v1.1.0", record, [release.CI_CONTEXT],
+            self.controller._publish_and_promote(draft, "v1.1.0", record, required,
                                                  hub.native["actions/runs/45"])
         self.assertTrue(hub.releases[2]["draft"])
 
