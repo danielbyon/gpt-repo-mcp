@@ -39,9 +39,9 @@ integrated branch or full commit SHA. Only the Owner's original dispatch is
 accepted. The controller rejects reruns and execution from another ref.
 
 Before writing, the controller verifies current `main`, the active strict
-ruleset and required checks, absence of bypass actors, read-only Actions token
-defaults, immutable-release availability, and the installed App's exact
-approved permissions. Its privileged job runs only from the trusted workflow
+ruleset and required checks, the exact source merge's non-bypassed rule-suite
+result, read-only Actions token defaults, immutable-release availability, and
+the installed App's exact approved permissions. Its privileged job runs only from the trusted workflow
 revision behind the main-restricted `release-administration` environment. The
 App can read administration settings, write checks, and write pull requests. It
 cannot write repository contents. A job-scoped `GITHUB_TOKEN` with
@@ -64,17 +64,64 @@ and `package-lock.json`. It stops instead of choosing a version by parser order.
 
 #### Source acceptance and compatibility
 
-Select an integration on the first-parent history of main. The reviewed head must
-contain the base and match the merged tree. For substantive work, verify the
-Owner merge and the Orchestrator's acceptance through the machine-readable
-`Accepted integration:` line in the READY comment. Mechanical merges inherit
-the last substantive acceptance.
+Select an integration from main's first-parent history. The reviewed head must
+contain the base and have the same tree as the merge commit. The Owner must have
+merged that exact head.
+
+For new records, the controller reads the effective active rulesets for `main`.
+They must require strict current checks, at least one approval, dismissal of
+stale approvals after pushes, and approval of the latest push by someone other
+than its pusher. The native reviews API must show approval for the exact
+reviewed head before the merge, from someone other than the PR author. Ruleset
+creation and last update must be no later than the source merge. Missing or
+hidden policy fields, unavailable protection, or a later ruleset change blocks
+the release.
+
+The controller also reads the rule suite for the exact first-parent to merge
+transition on `refs/heads/main`. It must identify the same base repository,
+before SHA, and merge SHA, and its result must be `pass`. A `bypass` result,
+failed active evaluation, missing active pull-request or required-check
+evaluation, or incomplete metadata blocks release. Required-check metadata
+must match active ruleset contexts and the GitHub Actions App; pull-request
+metadata must match the merged PR and accepted review. An advisory evaluation
+may fail while the suite result remains `pass`, but it cannot satisfy an active
+rule. The controller rejects responses that reach GitHub's 50-entry metadata
+limit because required evidence may be truncated.
+
+The list and detail calls use the App's existing read-only `administration`
+permission. GitHub's repository suite listing covers at most the past month.
+New preparation stops when it cannot retrieve one unique exact suite in that
+window. Schema 3
+records preserve the normalized suite with the PR, merge, base, head, tree,
+Owner merger, exact approval, and native check evidence. Retries validate that
+sealed receipt against the source and current rulesets; they do not depend on
+the suite remaining in the recent listing. Schema 2 records keep their prior
+checks and explicit empty-bypass-list requirement. Schema 1 records keep their
+original `Accepted integration:` evidence and replay rules. Historical records
+do not gain a rule-suite pass retroactively. Mechanical merges inherit the last
+verified substantive source.
+
+Compatibility remains a separate check. The initial release needs Owner evidence
+for both supported hosts, bound to the substantive source tree. Later releases
+reuse the first verified baseline while host contracts stay the same. A new or
+changed host contract still needs the existing focused compatibility result.
+New records preserve that result and its exact tree and scope; protected-main
+review does not replace it.
+
+Write the first line of a compatibility comment as
+`Compatibility PASS <source-tree> <host-scope>`. The initial scope is
+`ChatGPT Workspace and Codex`; later comments name each affected host. Add the
+observed result below that line.
 
 For compatibility, compare distribution contracts while ignoring version pins
 and ordinary Skill prose. The initial release transition establishes the
 compatibility baseline through Owner-authored evidence bound to the exact
-candidate or published tag. The controller never synthesizes a baseline for this
-repository.
+substantive source tree and both supported hosts. Later releases reuse the first
+verified baseline when host contracts are unchanged and retain its exact
+identity. An affected or newly supported host still requires the existing
+Owner-authored focused compatibility result. Compatibility evidence remains
+separate from the protected-main source decision and is preserved in the new
+release record; ordinary source approval does not waive an affected-host check.
 
 #### Publication and promotion
 
@@ -146,6 +193,25 @@ When a D17 `reconcile` run stops at the hold, resume with a fresh
 Owner-authorized `reconcile` dispatch from trusted `main`. Pass the same
 `release_id`, `tag`, `target_sha`, `preparation_pr`, and `check_run_id`. Keep the
 D17 route and its original identifiers through recovery.
+
+If required CI fails on an open catalog PR while the hold is active, the
+controller can reuse that PR only with its original-attempt check evidence
+(`run_attempt=1`). Rerunning the failed check cannot satisfy the requirement.
+After resolving and clearing the hold, verify the PR's release ID, tag, target,
+source, preparation PR, and qualification Check Run. Close that exact failed
+PR and keep its checks as history before dispatching recovery. `publish` recovery
+uses the same version and original full source SHA. D17 recovery uses the same
+`release_id`, `tag`, `target_sha`, `preparation_pr`, and `check_run_id`.
+
+Both routes verify the existing published release and continue the forward-only
+promotion checks. If the release remains latest, advances the current catalog
+selection, and the catalog still needs this version, the controller opens a
+replacement PR with fresh CI. That PR must pass the current required checks
+before merge. Recovery stops if the current required check names no longer
+match those sealed in the preparation record. If the release is already
+selected, the controller reports the existing promotion; if it is superseded
+or non-forward, the controller blocks it. Other failed integrity checks stop
+promotion. `publish` recovery does not publish the release again.
 
 ### 2b. Manual publication and recovery
 

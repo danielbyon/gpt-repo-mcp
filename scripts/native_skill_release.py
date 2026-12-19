@@ -6,7 +6,7 @@ import argparse
 import base64
 import binascii
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import fnmatch
 import hashlib
 import json
@@ -413,7 +413,7 @@ def update_package_metadata(
             raise ReleaseError(f"Skill source is too large to qualify safely: {path}")
         semver_line = re.compile(
             r"(?m)^Release SemVer: " + re.escape(old_version)
-            + r"(?: \(unreleased[^)]*\))?(\r?)$")
+            + r"(?: \(unreleased[^)\r\n]*\))?(\r?)$")
         content, count = semver_line.subn(
             lambda match: f"Release SemVer: {version}{match.group(1)}", content,
         )
@@ -678,19 +678,43 @@ def ruleset_targets_branch(ruleset: dict[str, Any], branch: str, default_branch:
 
 
 def validate_protection(rulesets: list[dict[str, Any]], branch: str,
-                        default_branch: str) -> list[str]:
-    """Require active strict checks and merge commits, with no bypass actors."""
+                        default_branch: str, *, merged_at: str | None = None,
+                        require_no_bypass_actors: bool = False) -> list[str]:
+    """Require reviewed PR merges and strict checks under active rulesets."""
     active = [rule for rule in rulesets
               if rule.get("enforcement") == "active"
               and ruleset_targets_branch(rule, branch, default_branch)]
     if not active:
         raise ReleaseError(f"No active ruleset protects {branch}")
-    if any(rule.get("bypass_actors") for rule in active):
+    if require_no_bypass_actors and any(
+            not isinstance(rule.get("bypass_actors"), list) or rule["bypass_actors"]
+            for rule in active):
         raise ReleaseError(f"A protecting ruleset grants bypass authority on {branch}")
+    merge_time = None
+    if merged_at is not None:
+        try:
+            merge_time = datetime.fromisoformat(merged_at.replace("Z", "+00:00"))
+            if merge_time.tzinfo is None:
+                raise ValueError("missing timezone")
+            merge_time = merge_time.astimezone(timezone.utc)
+        except (AttributeError, TypeError, ValueError) as error:
+            raise ReleaseError("Source merge has an invalid protection timestamp") from error
     required: set[str] = set()
     check_rules: list[dict[str, Any]] = []
     merge_allowed = False
+    reviewed_latest_push = False
     for ruleset in active:
+        if merge_time is not None:
+            try:
+                created = datetime.fromisoformat(ruleset["created_at"].replace("Z", "+00:00"))
+                updated = datetime.fromisoformat(ruleset["updated_at"].replace("Z", "+00:00"))
+                if created.tzinfo is None or updated.tzinfo is None:
+                    raise ValueError("missing timezone")
+            except (KeyError, AttributeError, TypeError, ValueError) as error:
+                raise ReleaseError("Main protection history is incomplete for the source merge") from error
+            if (created.astimezone(timezone.utc) > merge_time
+                    or updated.astimezone(timezone.utc) > merge_time):
+                raise ReleaseError("Source merge predates the effective main protection")
         for rule in ruleset.get("rules", []):
             parameters = rule.get("parameters") or {}
             if rule.get("type") == "required_status_checks":
@@ -702,6 +726,12 @@ def validate_protection(rulesets: list[dict[str, Any]], branch: str,
                 )
             if rule.get("type") == "pull_request":
                 merge_allowed = "merge" in parameters.get("allowed_merge_methods", [])
+                reviewed_latest_push = (
+                    type(parameters.get("required_approving_review_count")) is int
+                    and parameters["required_approving_review_count"] >= 1
+                    and parameters.get("dismiss_stale_reviews_on_push") is True
+                    and parameters.get("require_last_push_approval") is True
+                ) or reviewed_latest_push
     if (not check_rules
             or any(item.get("strict_required_status_checks_policy") is not True
                    for item in check_rules)
@@ -709,7 +739,405 @@ def validate_protection(rulesets: list[dict[str, Any]], branch: str,
         raise ReleaseError(f"{branch} does not require strict up-to-date status checks")
     if not merge_allowed:
         raise ReleaseError(f"{branch} does not allow protected merge commits")
+    if not reviewed_latest_push:
+        raise ReleaseError(f"{branch} does not require an independent approval of the latest push")
     return sorted(required)
+
+
+RULE_SUITE_REF = "refs/heads/main"
+
+
+def _suite_timestamp(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise ReleaseError("Rule-suite timestamp is missing or malformed")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ReleaseError("Rule-suite timestamp is missing or malformed") from error
+    if parsed.tzinfo is None:
+        raise ReleaseError("Rule-suite timestamp has no timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _normalize_rule_suite_metadata(metadata: Any, rule_type: str,
+                                   enforcement: str) -> dict[str, Any] | None:
+    if enforcement != "active" or rule_type not in ("pull_request", "required_status_checks"):
+        return None
+    if not isinstance(metadata, dict):
+        raise ReleaseError("Active source rule evaluation is missing its metadata")
+    if rule_type == "pull_request":
+        item = metadata.get("pull_request")
+        user = item.get("user") if isinstance(item, dict) else None
+        reviews = item.get("reviews") if isinstance(item, dict) else None
+        if (not isinstance(item, dict) or type(item.get("id")) is not int or item["id"] < 1
+                or type(item.get("number")) is not int or item["number"] < 1
+                or not isinstance(user, dict) or type(user.get("id")) is not int or user["id"] < 1
+                or not isinstance(reviews, list)):
+            raise ReleaseError("Active pull-request evaluation has incomplete metadata")
+        if len(reviews) >= 50:
+            raise ReleaseError("Pull-request rule metadata reached GitHub's 50-entry limit")
+        normalized_reviews = []
+        for review in reviews:
+            reviewer = review.get("user") if isinstance(review, dict) else None
+            if (not isinstance(review, dict) or type(review.get("id")) is not int
+                    or review["id"] < 1 or not isinstance(reviewer, dict)
+                    or type(reviewer.get("id")) is not int or reviewer["id"] < 1
+                    or not isinstance(review.get("state"), str) or not review["state"]):
+                raise ReleaseError("Pull-request evaluation contains malformed review metadata")
+            normalized_reviews.append({
+                "id": review["id"], "user": {"id": reviewer["id"]},
+                "state": review["state"],
+            })
+        return {"pull_request": {
+            "id": item["id"], "number": item["number"], "user": {"id": user["id"]},
+            "reviews": normalized_reviews,
+        }}
+
+    checks = metadata.get("checks")
+    if not isinstance(checks, list):
+        raise ReleaseError("Active required-check evaluation is missing its check metadata")
+    if len(checks) >= 50:
+        raise ReleaseError("Required-check metadata reached GitHub's 50-entry limit")
+    normalized_checks = []
+    for check in checks:
+        app = check.get("app") if isinstance(check, dict) else None
+        if (not isinstance(check, dict) or type(check.get("id")) is not int or check["id"] < 1
+                or not isinstance(check.get("context"), str) or not check["context"]
+                or not isinstance(check.get("state"), str) or not check["state"]
+                or not isinstance(check.get("type"), str) or not check["type"]):
+            raise ReleaseError("Required-check evaluation contains malformed check metadata")
+        normalized_app = None
+        if app is not None:
+            if not isinstance(app, dict):
+                raise ReleaseError("Required-check evaluation contains malformed App metadata")
+            app_id = app.get("id")
+            slug = app.get("slug")
+            if app_id is not None and (type(app_id) is not int or app_id < 1):
+                raise ReleaseError("Required-check evaluation contains an invalid App ID")
+            if slug is not None and not isinstance(slug, str):
+                raise ReleaseError("Required-check evaluation contains an invalid App slug")
+            normalized_app = {"id": app_id, "slug": slug}
+        normalized_checks.append({
+            "id": check["id"], "context": check["context"], "state": check["state"],
+            "type": check["type"], "app": normalized_app,
+        })
+    return {"checks": normalized_checks}
+
+
+def _normalize_rule_suite_summary(response: Any, repository: str,
+                                  repository_id: int) -> dict[str, Any]:
+    if not isinstance(response, dict):
+        raise ReleaseError("GitHub did not return a rule-suite summary")
+    repository_name = repository.rsplit("/", 1)[-1]
+    response_repository_name = response.get("repository_name")
+    if (type(response.get("id")) is not int or response["id"] < 1
+            or type(response.get("repository_id")) is not int
+            or response["repository_id"] != repository_id
+            or not isinstance(response_repository_name, str)
+            or response_repository_name.casefold() != repository_name.casefold()
+            or not isinstance(response.get("ref"), str)
+            or not isinstance(response.get("before_sha"), str)
+            or not SHA.fullmatch(response["before_sha"])
+            or not isinstance(response.get("after_sha"), str)
+            or not SHA.fullmatch(response["after_sha"])
+            or response.get("result") not in ("pass", "fail", "bypass")):
+        raise ReleaseError("GitHub returned an incomplete or misbound rule-suite summary")
+    pushed_at = response.get("pushed_at")
+    _suite_timestamp(pushed_at)
+    evaluation_result = response.get("evaluation_result")
+    if evaluation_result not in (None, "pass", "fail"):
+        raise ReleaseError("GitHub returned an invalid aggregate rule-evaluation result")
+    actor_id = response.get("actor_id")
+    actor_name = response.get("actor_name")
+    if actor_id is not None and (type(actor_id) is not int or actor_id < 1):
+        raise ReleaseError("GitHub returned an invalid rule-suite actor ID")
+    if actor_name is not None and not isinstance(actor_name, str):
+        raise ReleaseError("GitHub returned an invalid rule-suite actor name")
+    return {
+        "id": response["id"], "repository_id": repository_id,
+        "repository_name": response_repository_name, "actor_id": actor_id,
+        "actor_name": actor_name, "ref": response["ref"],
+        "before_sha": response["before_sha"], "after_sha": response["after_sha"],
+        "pushed_at": pushed_at, "result": response["result"],
+        "evaluation_result": evaluation_result,
+    }
+
+
+def _normalize_rule_suite_response(response: Any, repository: str,
+                                   repository_id: int) -> dict[str, Any]:
+    if not isinstance(response, dict):
+        raise ReleaseError("GitHub did not return a rule-suite object")
+    repository_name = repository.rsplit("/", 1)[-1]
+    response_repository_name = response.get("repository_name")
+    if (type(response.get("id")) is not int or response["id"] < 1
+            or type(response.get("repository_id")) is not int
+            or response["repository_id"] != repository_id
+            or not isinstance(response_repository_name, str)
+            or response_repository_name.casefold() != repository_name.casefold()
+            or not isinstance(response.get("ref"), str)
+            or not isinstance(response.get("before_sha"), str)
+            or not SHA.fullmatch(response["before_sha"])
+            or not isinstance(response.get("after_sha"), str)
+            or not SHA.fullmatch(response["after_sha"])
+            or response.get("result") not in ("pass", "fail", "bypass")):
+        raise ReleaseError("GitHub returned an incomplete or misbound rule-suite identity")
+    _suite_timestamp(response.get("pushed_at"))
+    evaluation_result = response.get("evaluation_result")
+    if evaluation_result not in (None, "pass", "fail"):
+        raise ReleaseError("GitHub returned an invalid aggregate rule-evaluation result")
+    evaluations = response.get("rule_evaluations")
+    if not isinstance(evaluations, list) or not evaluations or len(evaluations) >= 50:
+        raise ReleaseError("GitHub returned missing or potentially truncated rule evaluations")
+    normalized_evaluations = []
+    for item in evaluations:
+        source = item.get("rule_source") if isinstance(item, dict) else None
+        source_type = source.get("type") if isinstance(source, dict) else None
+        source_id = source.get("id") if isinstance(source, dict) else None
+        enforcement = item.get("enforcement") if isinstance(item, dict) else None
+        result = item.get("result") if isinstance(item, dict) else None
+        rule_type = item.get("rule_type") if isinstance(item, dict) else None
+        if (not isinstance(source_type, str) or not source_type
+                or (source_id is not None and (type(source_id) is not int or source_id < 1))
+                or enforcement not in ("active", "evaluate", "deleted ruleset")
+                or result not in ("pass", "fail")
+                or not isinstance(rule_type, str) or not rule_type):
+            raise ReleaseError("GitHub returned a malformed individual rule evaluation")
+        normalized_evaluations.append({
+            "rule_source": {"type": source_type, "id": source_id},
+            "enforcement": enforcement, "result": result, "rule_type": rule_type,
+            "metadata": _normalize_rule_suite_metadata(
+                item.get("metadata"), rule_type, enforcement,
+            ),
+        })
+    actor_id = response.get("actor_id")
+    actor_name = response.get("actor_name")
+    if actor_id is not None and (type(actor_id) is not int or actor_id < 1):
+        raise ReleaseError("GitHub returned an invalid rule-suite actor ID")
+    if actor_name is not None and not isinstance(actor_name, str):
+        raise ReleaseError("GitHub returned an invalid rule-suite actor name")
+    return {
+        "id": response["id"], "repository": repository, "repository_id": repository_id,
+        "actor_id": actor_id, "actor_name": actor_name, "ref": response["ref"],
+        "before_sha": response["before_sha"], "after_sha": response["after_sha"],
+        "pushed_at": response["pushed_at"], "result": response["result"],
+        "evaluation_result": evaluation_result, "rule_evaluations": normalized_evaluations,
+    }
+
+
+def _validate_rule_suite_receipt(receipt: Any, *, repository: str, repository_id: int,
+                                 before_sha: str, after_sha: str, pr_number: int,
+                                 author_id: int, review: dict[str, Any],
+                                 rulesets: list[dict[str, Any]], required: list[str]) -> None:
+    expected_fields = {
+        "id", "repository", "repository_id", "actor_id", "actor_name", "ref",
+        "before_sha", "after_sha", "pushed_at", "result", "evaluation_result",
+        "rule_evaluations",
+    }
+    if (not isinstance(receipt, dict) or set(receipt) != expected_fields
+            or type(receipt["id"]) is not int or receipt["id"] < 1
+            or receipt["repository"] != repository
+            or type(receipt["repository_id"]) is not int or receipt["repository_id"] != repository_id
+            or receipt["ref"] != RULE_SUITE_REF
+            or receipt["before_sha"] != before_sha or receipt["after_sha"] != after_sha
+            or receipt["result"] != "pass"
+            or receipt["evaluation_result"] not in (None, "pass", "fail")
+            or (receipt["actor_id"] is not None
+                and (type(receipt["actor_id"]) is not int or receipt["actor_id"] < 1))
+            or (receipt["actor_name"] is not None and not isinstance(receipt["actor_name"], str))
+            or not isinstance(required, list) or not required or len(set(required)) != len(required)):
+        raise ReleaseError("Rule-suite receipt is incomplete or bound to another source transition")
+    _suite_timestamp(receipt["pushed_at"])
+    evaluations = receipt["rule_evaluations"]
+    if not isinstance(evaluations, list) or not evaluations:
+        raise ReleaseError("Rule-suite receipt has no individual rule evaluations")
+
+    applicable = [ruleset for ruleset in rulesets
+                  if ruleset.get("enforcement") == "active"
+                  and ruleset_targets_branch(ruleset, "main", "main")]
+    expected: dict[tuple[int, str], dict[str, Any]] = {}
+    expected_contexts: set[str] = set()
+    for ruleset in applicable:
+        ruleset_id = ruleset.get("id")
+        rules = ruleset.get("rules")
+        if type(ruleset_id) is not int or ruleset_id < 1 or not isinstance(rules, list):
+            raise ReleaseError("Active ruleset has incomplete rule identities")
+        for rule in rules:
+            rule_type = rule.get("type") if isinstance(rule, dict) else None
+            if rule_type not in ("pull_request", "required_status_checks"):
+                continue
+            key = (ruleset_id, rule_type)
+            if key in expected:
+                raise ReleaseError("Active ruleset has ambiguous source rule definitions")
+            expected[key] = rule
+            if rule_type == "required_status_checks":
+                parameters = rule.get("parameters")
+                checks = parameters.get("required_status_checks") if isinstance(parameters, dict) else None
+                if not isinstance(checks, list) or not checks:
+                    raise ReleaseError("Active required-check rule has no exact check contexts")
+                for check in checks:
+                    context = check.get("context") if isinstance(check, dict) else None
+                    if not isinstance(context, str) or not context:
+                        raise ReleaseError("Active required-check rule has a malformed context")
+                    expected_contexts.add(context)
+    if (not any(rule_type == "pull_request" for _, rule_type in expected)
+            or not any(rule_type == "required_status_checks" for _, rule_type in expected)
+            or expected_contexts != set(required)):
+        raise ReleaseError("Active rulesets do not define the exact expected PR and check rules")
+
+    observed: dict[tuple[int, str], dict[str, Any]] = {}
+    seen: set[tuple[str, int | None, str, str]] = set()
+    active_pr_evaluations = []
+    active_check_evaluations = []
+    for item in evaluations:
+        if (not isinstance(item, dict)
+                or set(item) != {"rule_source", "enforcement", "result", "rule_type", "metadata"}):
+            raise ReleaseError("Rule-suite receipt contains a malformed evaluation")
+        source = item["rule_source"]
+        if (not isinstance(source, dict) or set(source) != {"type", "id"}
+                or not isinstance(source.get("type"), str)
+                or (source["id"] is not None
+                    and (type(source["id"]) is not int or source["id"] < 1))
+                or item["enforcement"] not in ("active", "evaluate", "deleted ruleset")
+                or item["result"] not in ("pass", "fail")
+                or not isinstance(item["rule_type"], str) or not item["rule_type"]):
+            raise ReleaseError("Rule-suite receipt contains invalid evaluation fields")
+        key = (source["type"], source["id"], item["rule_type"], item["enforcement"])
+        if key in seen:
+            raise ReleaseError("Rule-suite receipt contains duplicate evaluations")
+        seen.add(key)
+        if item["enforcement"] == "active" and item["result"] != "pass":
+            raise ReleaseError("An active source rule failed on the merge event")
+        relevant = item["rule_type"] in ("pull_request", "required_status_checks")
+        if item["enforcement"] == "deleted ruleset" and relevant:
+            raise ReleaseError("A required source rule was deleted or unavailable in the suite")
+        if item["enforcement"] != "active" or not relevant:
+            if item["metadata"] is not None:
+                raise ReleaseError("Non-active rule evaluation cannot supply source evidence")
+            continue
+        if source["type"] != "ruleset" or type(source["id"]) is not int:
+            raise ReleaseError("Active source rule evaluation has the wrong policy source")
+        expected_key = (source["id"], item["rule_type"])
+        if expected_key not in expected:
+            raise ReleaseError("Active source rule evaluation does not match current policy")
+        if expected_key in observed:
+            raise ReleaseError("Rule-suite contains ambiguous active source evaluations")
+        observed[expected_key] = item
+        if item["rule_type"] == "pull_request":
+            active_pr_evaluations.append(item)
+        else:
+            active_check_evaluations.append(item)
+    if set(observed) != set(expected):
+        raise ReleaseError("Rule-suite is missing an expected active PR or required-check evaluation")
+
+    matching_reviews = 0
+    for item in active_pr_evaluations:
+        metadata = item["metadata"]
+        pull = metadata.get("pull_request") if isinstance(metadata, dict) else None
+        user = pull.get("user") if isinstance(pull, dict) else None
+        reviews = pull.get("reviews") if isinstance(pull, dict) else None
+        if (not isinstance(metadata, dict) or set(metadata) != {"pull_request"}
+                or not isinstance(pull, dict)
+                or set(pull) != {"id", "number", "user", "reviews"}
+                or type(pull.get("id")) is not int or pull["id"] < 1
+                or pull.get("number") != pr_number
+                or not isinstance(user, dict) or set(user) != {"id"}
+                or user.get("id") != author_id or not isinstance(reviews, list)):
+            raise ReleaseError("Active PR rule evaluation does not identify the reviewed source PR")
+        matches = [row for row in reviews
+                   if isinstance(row, dict) and set(row) == {"id", "user", "state"}
+                   and row.get("id") == review.get("id")
+                   and isinstance(row.get("user"), dict)
+                   and set(row["user"]) == {"id"}
+                   and row["user"].get("id") == review.get("user_id")
+                   and isinstance(row.get("state"), str)
+                   and row["state"].upper() == review.get("state")]
+        if len(matches) != 1:
+            raise ReleaseError("Rule-suite PR evaluation lacks the exact accepted review")
+        matching_reviews += 1
+    if not matching_reviews:
+        raise ReleaseError("Rule-suite has no active passing PR evaluation")
+
+    for key, rule in expected.items():
+        if key[1] != "required_status_checks":
+            continue
+        parameters = rule["parameters"]
+        configured = parameters["required_status_checks"]
+        check_evaluation = observed[key]
+        metadata = check_evaluation["metadata"]
+        checks = metadata.get("checks") if isinstance(metadata, dict) else None
+        if not isinstance(metadata, dict) or set(metadata) != {"checks"} or not isinstance(checks, list):
+            raise ReleaseError("Required-check rule evaluation has no complete check metadata")
+        expected_checks = {item["context"]: item.get("integration_id") for item in configured}
+        if len(expected_checks) != len(configured):
+            raise ReleaseError("Required-check rule has duplicate contexts")
+        actual_checks = {}
+        for check in checks:
+            if (not isinstance(check, dict)
+                    or set(check) != {"id", "context", "state", "type", "app"}
+                    or type(check.get("id")) is not int or check["id"] < 1
+                    or not isinstance(check.get("context"), str)
+                    or check["context"] in actual_checks
+                    or check.get("state") != "success"
+                    or not isinstance(check.get("type"), str) or not check["type"]):
+                raise ReleaseError("Required-check rule evaluation has failed or ambiguous metadata")
+            app = check.get("app")
+            if (not isinstance(app, dict) or set(app) != {"id", "slug"}
+                    or type(app.get("id")) is not int or app["id"] < 1
+                    or app.get("slug") != "github-actions"):
+                raise ReleaseError("Required-check result has no authentic GitHub Actions identity")
+            expected_app = expected_checks.get(check["context"])
+            if (check["context"] not in expected_checks
+                    or (expected_app is not None and app["id"] != expected_app)):
+                raise ReleaseError("Rule-suite required-check metadata differs from exact source checks")
+            actual_checks[check["context"]] = check
+        if set(actual_checks) != set(expected_checks):
+            raise ReleaseError("Rule-suite required-check metadata is missing a protected context")
+
+
+def _capture_rule_suite(github, rulesets: list[dict[str, Any]], pr: dict[str, Any],
+                        before_sha: str, merge_sha: str, review: dict[str, Any],
+                        required: list[str]) -> dict[str, Any]:
+    repository_id = _source_repository_id(github, pr)
+    summaries = github.rule_suites()
+    if not isinstance(summaries, list):
+        raise ReleaseError("GitHub returned incomplete rule-suite pagination")
+    normalized = [(_normalize_rule_suite_summary(item, github.repository, repository_id), item)
+                  for item in summaries]
+    matches = [(identity, raw) for identity, raw in normalized
+               if identity["ref"] == RULE_SUITE_REF
+               and identity["before_sha"] == before_sha
+               and identity["after_sha"] == merge_sha]
+    if len(matches) != 1:
+        raise ReleaseError("GitHub has no unique rule suite for the exact main merge transition")
+    summary, raw_summary = matches[0]
+    detail = github.rule_suite(summary["id"])
+    detail_summary = _normalize_rule_suite_summary(detail, github.repository, repository_id)
+    if any(detail_summary[field] != value for field, value in summary.items()
+           if field in raw_summary or field in {"id", "repository_id", "repository_name",
+                                                "before_sha", "after_sha", "ref",
+                                                "pushed_at", "result"}):
+            raise ReleaseError("Rule-suite details differ from the matched main transition")
+    receipt = _normalize_rule_suite_response(detail, github.repository, repository_id)
+    _validate_rule_suite_receipt(
+        receipt, repository=github.repository, repository_id=repository_id,
+        before_sha=before_sha, after_sha=merge_sha, pr_number=pr["number"],
+        author_id=pr["user"]["id"], review=review, rulesets=rulesets,
+        required=required,
+    )
+    return receipt
+
+
+def _source_repository_id(github, pr: dict[str, Any]) -> int:
+    """Bind source evidence to the repository identified by the merged PR base."""
+    base = pr.get("base")
+    base_repo = base.get("repo") if isinstance(base, dict) else None
+    repository_id = base_repo.get("id") if isinstance(base_repo, dict) else None
+    repository_name = base_repo.get("full_name") if isinstance(base_repo, dict) else None
+    if (type(repository_id) is not int or repository_id < 1
+            or not isinstance(repository_name, str)
+            or repository_name.casefold() != github.repository.casefold()):
+        raise ReleaseError("Source pull request does not identify the exact base repository")
+    return repository_id
 
 
 def authorize_owner_run(run: dict[str, Any], expected_run_id: str,
@@ -787,7 +1215,9 @@ def release_record_body(prepared: PreparedRevision, version: Version,
                         source_checks: list[dict[str, Any]],
                         preparation_checks: list[dict[str, Any]],
                         required_checks: list[str],
-                        operation_run: dict[str, Any], source_acceptance: str) -> str:
+                        operation_run: dict[str, Any], source_acceptance: str | None,
+                        source_provenance: dict[str, Any] | None = None,
+                        compatibility_evidence: dict[str, Any] | None = None) -> str:
     """Render release provenance and its qualification path."""
     if (qualification_mode not in ("initial", "predecessor")
             or previous_tag != prepared.previous_tag
@@ -797,24 +1227,36 @@ def release_record_body(prepared: PreparedRevision, version: Version,
         raise ReleaseError("Durable release evidence requires unique protected check names")
     validate_required_checks(source_checks, required_checks)
     validate_required_checks(preparation_checks, required_checks)
-    qualification_evidence = json.dumps(
-        {
-            "required": sorted(required_checks),
-            "source": normalize_check_evidence(source_checks),
-            "prepared": normalize_check_evidence(preparation_checks),
-            "app_check": {
-                "id": str(check_run_id),
-                "sha": prepared.candidate_sha,
-                "tree": prepared.candidate_tree,
-                "app_id": os.environ["RELEASE_APP_ID"],
-                "status": "completed",
-                "conclusion": "success",
-            },
+    qualification = {
+        "required": sorted(required_checks),
+        "source": normalize_check_evidence(source_checks),
+        "prepared": normalize_check_evidence(preparation_checks),
+        "app_check": {
+            "id": str(check_run_id),
+            "sha": prepared.candidate_sha,
+            "tree": prepared.candidate_tree,
+            "app_id": os.environ["RELEASE_APP_ID"],
+            "status": "completed",
+            "conclusion": "success",
         },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return "\n\n".join((
+    }
+    if source_acceptance is None:
+        if (not isinstance(source_provenance, dict)
+                or not isinstance(source_provenance.get("rule_suite"), dict)
+                or not isinstance(compatibility_evidence, dict)):
+            raise ReleaseError("New release records require native source and compatibility evidence")
+        qualification["source_provenance"] = {
+            **{key: value for key, value in source_provenance.items() if key != "checks"},
+            "checks": normalize_check_evidence(source_provenance.get("checks", [])),
+        }
+        qualification["compatibility_evidence"] = compatibility_evidence
+        record_version = 3
+    else:
+        if source_provenance is not None or compatibility_evidence is not None:
+            raise ReleaseError("Legacy source acceptance cannot be mixed with version 2 evidence")
+        record_version = 1
+    qualification_evidence = json.dumps(qualification, sort_keys=True, separators=(",", ":"))
+    fields = [
         RECORD_START,
         f"version=v{version}",
         f"source_sha={prepared.source_sha}",
@@ -829,7 +1271,6 @@ def release_record_body(prepared: PreparedRevision, version: Version,
         f"preparation_check_run={check_run_id}",
         f"qualification_evidence={qualification_evidence}",
         f"source_pr={source_pr}",
-        f"source_acceptance={source_acceptance}",
         f"source_check_links={'|'.join(sorted(source_check_links))}",
         f"operation={os.environ['OPERATION']}",
         f"operation_run_id={operation_run['id']}",
@@ -843,8 +1284,16 @@ def release_record_body(prepared: PreparedRevision, version: Version,
         f"previous_tag={previous_tag or 'none'}",
         f"qualification_mode={qualification_mode}",
         f"compatibility={compatibility}",
+    ]
+    if record_version == 1:
+        fields.insert(fields.index(f"source_check_links={'|'.join(sorted(source_check_links))}"),
+                      f"source_acceptance={source_acceptance}")
+    else:
+        fields.insert(1, f"record_schema={record_version}")
+    fields.extend((
         RECORD_END,
     ))
+    return "\n\n".join(fields)
 
 
 def parse_release_record(body: str) -> dict[str, str]:
@@ -863,7 +1312,7 @@ def parse_release_record(body: str) -> dict[str, str]:
         if key in result or not value:
             raise ReleaseError("Preparation record contains a duplicate or empty field")
         result[key] = value
-    required = {
+    legacy_required = {
         "version", "source_sha", "source_tree", "candidate_sha", "candidate_tree",
         "bridge_sha", "bridge_tree", "base_sha", "base_tree", "preparation_pr",
         "preparation_check_run", "source_pr", "source_acceptance", "source_check_links", "operation", "operation_run_id",
@@ -872,6 +1321,13 @@ def parse_release_record(body: str) -> dict[str, str]:
         "operation_workflow_sha", "qualification_evidence", "previous_tag",
         "qualification_mode", "compatibility",
     }
+    version2_required = (legacy_required - {"source_acceptance"}) | {"record_schema"}
+    if result.get("record_schema") in ("2", "3"):
+        required = version2_required
+    elif "record_schema" not in result:
+        required = legacy_required
+    else:
+        raise ReleaseError("Preparation record has an unsupported schema version")
     if result.keys() != required:
         raise ReleaseError("Preparation record fields are incomplete or unexpected")
     for field in ("source_sha", "source_tree", "candidate_sha", "candidate_tree",
@@ -911,15 +1367,130 @@ def parse_release_record(body: str) -> dict[str, str]:
 
 
 
+def _validate_stored_rule_suite(receipt: Any, provenance: dict[str, Any],
+                                required: list[str], repository: str) -> None:
+    """Check the sealed merge-event receipt's shape and source binding."""
+    fields = {
+        "id", "repository", "repository_id", "actor_id", "actor_name", "ref",
+        "before_sha", "after_sha", "pushed_at", "result", "evaluation_result",
+        "rule_evaluations",
+    }
+    if (not isinstance(receipt, dict) or set(receipt) != fields
+            or type(receipt["id"]) is not int or receipt["id"] < 1
+            or not isinstance(repository, str) or not repository
+            or not isinstance(receipt["repository"], str)
+            or receipt["repository"].casefold() != repository.casefold()
+            or type(receipt["repository_id"]) is not int or receipt["repository_id"] < 1
+            or receipt["ref"] != RULE_SUITE_REF
+            or receipt["before_sha"] != provenance["base_sha"]
+            or receipt["after_sha"] != provenance["merge_sha"]
+            or receipt["result"] != "pass"
+            or receipt["evaluation_result"] not in (None, "pass", "fail")
+            or (receipt["actor_id"] is not None
+                and (type(receipt["actor_id"]) is not int or receipt["actor_id"] < 1))
+            or (receipt["actor_name"] is not None
+                and not isinstance(receipt["actor_name"], str))):
+        raise ReleaseError("Preparation record has invalid sealed rule-suite identity")
+    _suite_timestamp(receipt["pushed_at"])
+    evaluations = receipt["rule_evaluations"]
+    if not isinstance(evaluations, list) or not evaluations or len(evaluations) >= 50:
+        raise ReleaseError("Preparation record has missing or potentially truncated rule evaluations")
+    seen = set()
+    observed_contexts = set()
+    found_pull_request = False
+    found_required_checks = False
+    for item in evaluations:
+        if (not isinstance(item, dict)
+                or set(item) != {"rule_source", "enforcement", "result", "rule_type", "metadata"}):
+            raise ReleaseError("Preparation record has malformed rule-suite evaluation")
+        source = item["rule_source"]
+        if (not isinstance(source, dict) or set(source) != {"type", "id"}
+                or not isinstance(source["type"], str)
+                or (source["id"] is not None
+                    and (type(source["id"]) is not int or source["id"] < 1))
+                or item["enforcement"] not in ("active", "evaluate", "deleted ruleset")
+                or item["result"] not in ("pass", "fail")
+                or not isinstance(item["rule_type"], str) or not item["rule_type"]):
+            raise ReleaseError("Preparation record has invalid rule-suite evaluation fields")
+        key = (source["type"], source["id"], item["rule_type"], item["enforcement"])
+        if key in seen:
+            raise ReleaseError("Preparation record has duplicate rule-suite evaluations")
+        seen.add(key)
+        if item["enforcement"] == "active" and item["result"] != "pass":
+            raise ReleaseError("Preparation record contains a failed active merge rule")
+        relevant = item["rule_type"] in ("pull_request", "required_status_checks")
+        metadata = item["metadata"]
+        if item["enforcement"] == "deleted ruleset" and relevant:
+            raise ReleaseError("Preparation record references a deleted required rule")
+        if item["enforcement"] != "active" or not relevant:
+            if metadata is not None:
+                raise ReleaseError("Non-active rule metadata cannot supply merge evidence")
+            continue
+        if source["type"] != "ruleset" or type(source["id"]) is not int:
+            raise ReleaseError("Preparation record has an unbound active rule source")
+        if item["rule_type"] == "pull_request":
+            pull = metadata.get("pull_request") if isinstance(metadata, dict) else None
+            user = pull.get("user") if isinstance(pull, dict) else None
+            reviews = pull.get("reviews") if isinstance(pull, dict) else None
+            review = provenance["review"]
+            if (not isinstance(metadata, dict) or set(metadata) != {"pull_request"}
+                    or not isinstance(pull, dict)
+                    or set(pull) != {"id", "number", "user", "reviews"}
+                    or type(pull["id"]) is not int or pull["id"] < 1
+                    or pull["number"] != provenance["pr"]
+                    or not isinstance(user, dict) or set(user) != {"id"}
+                    or user["id"] != provenance["author_id"]
+                    or not isinstance(reviews, list) or len(reviews) >= 50):
+                raise ReleaseError("Preparation record has incomplete active PR metadata")
+            matches = [row for row in reviews
+                       if isinstance(row, dict) and set(row) == {"id", "user", "state"}
+                       and row.get("id") == review["id"]
+                       and isinstance(row.get("user"), dict)
+                       and set(row["user"]) == {"id"}
+                       and row["user"].get("id") == review["user_id"]
+                       and row.get("state") == review["state"]]
+            if len(matches) != 1:
+                raise ReleaseError("Preparation record does not bind the accepted PR review")
+            found_pull_request = True
+            continue
+        checks = metadata.get("checks") if isinstance(metadata, dict) else None
+        if (not isinstance(metadata, dict) or set(metadata) != {"checks"}
+                or not isinstance(checks, list) or len(checks) >= 50):
+            raise ReleaseError("Preparation record has incomplete active required-check metadata")
+        contexts = set()
+        for check in checks:
+            app = check.get("app") if isinstance(check, dict) else None
+            if (not isinstance(check, dict)
+                    or set(check) != {"id", "context", "state", "type", "app"}
+                    or type(check["id"]) is not int or check["id"] < 1
+                    or not isinstance(check["context"], str) or not check["context"]
+                    or check["state"] != "success"
+                    or not isinstance(check["type"], str) or not check["type"]
+                    or check["context"] in contexts
+                    or not isinstance(app, dict) or set(app) != {"id", "slug"}
+                    or type(app["id"]) is not int or app["id"] < 1
+                    or app["slug"] != "github-actions"):
+                raise ReleaseError("Preparation record has invalid required-check metadata")
+            contexts.add(check["context"])
+        observed_contexts.update(contexts)
+        found_required_checks = True
+    if (not found_pull_request or not found_required_checks
+            or observed_contexts != set(required)):
+        raise ReleaseError("Preparation record does not cover active PR and required-check rules")
+
+
 def validate_durable_qualification_evidence(record: dict[str, str]) -> None:
     """Require persisted passing check outcomes bound to the prepared revisions."""
     try:
         evidence = json.loads(record["qualification_evidence"])
     except (KeyError, json.JSONDecodeError) as error:
         raise ReleaseError("Preparation record has invalid durable qualification evidence") from error
-    if not isinstance(evidence, dict) or set(evidence) != {
-        "required", "source", "prepared", "app_check",
-    }:
+    version2 = record.get("record_schema") in ("2", "3")
+    version3 = record.get("record_schema") == "3"
+    expected_evidence_fields = {"required", "source", "prepared", "app_check"}
+    if version2:
+        expected_evidence_fields |= {"source_provenance", "compatibility_evidence"}
+    if not isinstance(evidence, dict) or set(evidence) != expected_evidence_fields:
         raise ReleaseError("Preparation record has incomplete durable qualification evidence")
     required = evidence["required"]
     source = evidence["source"]
@@ -953,6 +1524,85 @@ def validate_durable_qualification_evidence(record: dict[str, str]) -> None:
     source_links = [item["link"] for item in source]
     if sorted(source_links) != sorted(recorded_links):
         raise ReleaseError("Preparation record source checks do not match the accepted required set")
+    if version2:
+        provenance = evidence["source_provenance"]
+        provenance_fields = {
+            "pr", "merge_sha", "base_sha", "head_sha", "tree", "author_id",
+            "merged_by_id", "review", "identity", "checks",
+        }
+        if version3:
+            provenance_fields.add("rule_suite")
+        if (not isinstance(provenance, dict) or set(provenance) != provenance_fields
+                or type(provenance["pr"]) is not int or provenance["pr"] < 1
+                or type(provenance["author_id"]) is not int or provenance["author_id"] < 1
+                or provenance["merged_by_id"] != OWNER_ID
+                or any(not isinstance(provenance[field], str) or not SHA.fullmatch(provenance[field])
+                       for field in ("merge_sha", "base_sha", "head_sha", "tree"))
+                or provenance["identity"] != (
+                    f"pr:{provenance['pr']}:{provenance['merge_sha']}:{provenance['tree']}"
+                ) or not isinstance(provenance["checks"], list)):
+            raise ReleaseError("Preparation record has invalid native source provenance")
+        review_fields = {"id", "user_id", "state", "commit_id", "submitted_at"}
+        review = provenance["review"]
+        if (not isinstance(review, dict) or set(review) != review_fields
+                or type(review["id"]) is not int or review["id"] < 1
+                or type(review["user_id"]) is not int or review["user_id"] < 1
+                or review["user_id"] == provenance["author_id"]
+                or review["state"] != "APPROVED"
+                or review["commit_id"] != provenance["head_sha"]
+                or not isinstance(review["submitted_at"], str)):
+            raise ReleaseError("Preparation record has invalid exact-head approval evidence")
+        _review_timestamp(review["submitted_at"], "review")
+        validate_check_set(provenance["checks"], "substantive source PR")
+        if version3:
+            _validate_stored_rule_suite(
+                provenance["rule_suite"], provenance, required,
+                os.environ.get("GITHUB_REPOSITORY", ""),
+            )
+        compatibility = evidence["compatibility_evidence"]
+        compatibility_fields = {
+            "baseline_sha", "baseline_tag", "source_tree", "affected_hosts", "disposition", "comment",
+        }
+        if (not isinstance(compatibility, dict) or set(compatibility) != compatibility_fields
+                or compatibility["source_tree"] != provenance["tree"]
+                or compatibility["disposition"] != record["compatibility"]
+                or not isinstance(compatibility["affected_hosts"], list)
+                or any(not isinstance(host, str) for host in compatibility["affected_hosts"])
+                or compatibility["affected_hosts"] != sorted(set(compatibility["affected_hosts"]))
+                or not set(compatibility["affected_hosts"]) <= {"ChatGPT Workspace", "Codex"}):
+            raise ReleaseError("Preparation record has invalid compatibility evidence")
+        baseline_sha = compatibility["baseline_sha"]
+        baseline_tag = compatibility["baseline_tag"]
+        if record["qualification_mode"] == "initial":
+            if baseline_sha is not None or baseline_tag is not None:
+                raise ReleaseError("Initial compatibility evidence must not invent a baseline")
+            if compatibility["affected_hosts"] != ["ChatGPT Workspace", "Codex"]:
+                raise ReleaseError("Initial compatibility evidence must cover both supported hosts")
+        elif (not isinstance(baseline_sha, str) or not SHA.fullmatch(baseline_sha)
+              or not isinstance(baseline_tag, str) or Version.from_tag(baseline_tag) is None):
+            raise ReleaseError("Compatibility evidence lacks its exact verified baseline")
+        comment = compatibility["comment"]
+        affected = compatibility["affected_hosts"]
+        if not affected:
+            if compatibility["disposition"] != COMPATIBILITY_DISPOSITION or comment is not None:
+                raise ReleaseError("Unchanged host contracts cannot claim a focused compatibility pass")
+        else:
+            repository = os.environ.get("GITHUB_REPOSITORY", "")
+            if (not isinstance(comment, dict)
+                    or set(comment) != {"id", "user_id", "issue_url", "body"}
+                    or type(comment["id"]) is not int or comment["id"] < 1
+                    or comment["user_id"] != OWNER_ID
+                    or comment["issue_url"] != (
+                        f"https://api.github.com/repos/{repository}/issues/{QUALIFICATION_ISSUE}"
+                    )
+                    or not isinstance(comment["body"], str)):
+                raise ReleaseError("Focused host evidence is incomplete")
+            header, _, details = comment["body"].partition("\n")
+            scope = " and ".join(affected)
+            if (header != f"Compatibility PASS {compatibility['source_tree']} {scope}"
+                    or not details.strip()
+                    or compatibility["disposition"] != f"focused-pass:issuecomment-{comment['id']}"):
+                raise ReleaseError("Focused host evidence does not bind its exact tree and scope")
     if app_check != {
         "id": record["preparation_check_run"],
         "sha": record["candidate_sha"],
@@ -1187,10 +1837,64 @@ class GitHub:
         return self.api(f"/repos/{self.repository}/actions/runs/{run_id}", token="github")
 
     def rulesets(self) -> list[dict[str, Any]]:
-        result = self.api(f"/repos/{self.repository}/rulesets?includes_parents=true&per_page=100")
-        if not isinstance(result, list):
-            raise ReleaseError("GitHub did not return repository rulesets")
-        return [self.api(f"/repos/{self.repository}/rulesets/{item['id']}") for item in result]
+        summaries = []
+        page = 1
+        while True:
+            result = self.api(
+                f"/repos/{self.repository}/rulesets?includes_parents=true&per_page=100&page={page}",
+                token="app",
+            )
+            if not isinstance(result, list) or any(
+                    not isinstance(item, dict) or type(item.get("id")) is not int
+                    for item in result):
+                raise ReleaseError("GitHub did not return a complete repository ruleset list")
+            summaries.extend(result)
+            if len(result) < 100:
+                break
+            page += 1
+        ids = [item["id"] for item in summaries]
+        if len(set(ids)) != len(ids):
+            raise ReleaseError("GitHub returned duplicate repository rulesets")
+        return [self.api(f"/repos/{self.repository}/rulesets/{item['id']}", token="app")
+                for item in summaries]
+
+    def rule_suites(self) -> list[dict[str, Any]]:
+        """Read all recent main-ref rule-suite summaries through GitHub pagination."""
+        summaries = []
+        page = 1
+        while True:
+            result = self.api(
+                f"/repos/{self.repository}/rulesets/rule-suites?ref={RULE_SUITE_REF}"
+                f"&time_period=month&rule_suite_result=all&evaluate_status=all"
+                f"&per_page=100&page={page}",
+                token="app",
+            )
+            if (not isinstance(result, list) or len(result) > 100
+                    or any(not isinstance(item, dict)
+                           or type(item.get("id")) is not int or item["id"] < 1
+                           for item in result)):
+                raise ReleaseError("GitHub returned an incomplete rule-suite page")
+            summaries.extend(result)
+            if len(result) < 100:
+                ids = [item["id"] for item in summaries]
+                if len(ids) != len(set(ids)):
+                    raise ReleaseError("GitHub returned duplicate rule-suite IDs")
+                return summaries
+            if page >= 100:
+                raise ReleaseError("GitHub rule-suite pagination exceeded its safety bound")
+            page += 1
+
+    def rule_suite(self, suite_id: int) -> dict[str, Any]:
+        """Read one suite with the PR and required-check metadata enabled."""
+        if type(suite_id) is not int or suite_id < 1:
+            raise ReleaseError("Invalid rule-suite ID")
+        result = self.api(
+            f"/repos/{self.repository}/rulesets/rule-suites/{suite_id}?include_metadata=true",
+            token="app",
+        )
+        if not isinstance(result, dict):
+            raise ReleaseError("GitHub did not return rule-suite detail")
+        return result
 
     def immutable_releases_enabled(self) -> bool:
         result = self.api(f"/repos/{self.repository}/immutable-releases")
@@ -1323,6 +2027,22 @@ class GitHub:
             )
             if not isinstance(batch, list):
                 raise ReleaseError("GitHub did not return the repository pull requests")
+            result.extend(batch)
+            if len(batch) < 100:
+                return result
+            page += 1
+
+    def pull_request_reviews(self, pr: int) -> list[dict[str, Any]]:
+        """Read the complete native review history for one source PR."""
+        result: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            batch = self.api(
+                f"/repos/{self.repository}/pulls/{pr}/reviews?per_page=100&page={page}",
+                token="github",
+            )
+            if not isinstance(batch, list) or any(not isinstance(item, dict) for item in batch):
+                raise ReleaseError("GitHub returned incomplete source review evidence")
             result.extend(batch)
             if len(batch) < 100:
                 return result
@@ -1856,19 +2576,168 @@ def _source_pr(git, github, sha):
     return (pr, *parents)
 
 
-def _verify_source_eligibility(git, github, source_sha, main_sha, required):
-    """Walk mechanical merges back to the accepted substantive implementation."""
+def _review_timestamp(value: Any, label: str) -> datetime:
+    if not isinstance(value, str):
+        raise ReleaseError(f"Source {label} timestamp is unavailable")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ReleaseError(f"Source {label} timestamp is invalid") from error
+    if parsed.tzinfo is None:
+        raise ReleaseError(f"Source {label} timestamp has no timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _validate_source_review_snapshot(pr, head: str, review: Any) -> dict[str, Any]:
+    """Bind one submitted approval to the merged head, author, and merge time."""
+    fields = {"id", "user_id", "state", "commit_id", "submitted_at"}
+    author = pr.get("user")
+    merged_by = pr.get("merged_by")
+    if (not isinstance(author, dict) or type(author.get("id")) is not int
+            or author["id"] <= 0 or not isinstance(merged_by, dict)
+            or merged_by.get("id") != OWNER_ID
+            or not isinstance(review, dict) or set(review) != fields
+            or type(review["id"]) is not int or review["id"] <= 0
+            or type(review["user_id"]) is not int or review["user_id"] <= 0
+            or review["user_id"] == author["id"]
+            or review["state"] != "APPROVED"
+            or review["commit_id"] != head or not SHA.fullmatch(review["commit_id"])):
+        raise ReleaseError("Source approval does not identify an independent review of the merged head")
+    submitted = _review_timestamp(review["submitted_at"], "review")
+    merged = _review_timestamp(pr.get("merged_at"), "merge")
+    if submitted > merged:
+        raise ReleaseError("Source approval was submitted after the merge")
+    return dict(review)
+
+
+def _approved_source_review(pr, head: str, reviews: list[dict[str, Any]]) -> dict[str, Any]:
+    """Select the latest valid native approval for the exact merged head."""
+    author = pr.get("user")
+    if not isinstance(author, dict) or type(author.get("id")) is not int or author["id"] <= 0:
+        raise ReleaseError("Source pull request does not identify its author")
+    merged = _review_timestamp(pr.get("merged_at"), "merge")
+    latest: dict[int, tuple[datetime, dict[str, Any]]] = {}
+    states = {"APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"}
+    for item in reviews:
+        state = item.get("state")
+        if state == "PENDING":
+            continue
+        user = item.get("user")
+        if (state not in states or not isinstance(user, dict)
+                or type(user.get("id")) is not int or user["id"] <= 0
+                or type(item.get("id")) is not int or item["id"] <= 0
+                or not isinstance(item.get("commit_id"), str)
+                or not SHA.fullmatch(item["commit_id"])):
+            raise ReleaseError("GitHub returned malformed submitted source review evidence")
+        submitted = _review_timestamp(item.get("submitted_at"), "review")
+        if submitted > merged:
+            continue
+        normalized = {
+            "id": item["id"],
+            "user_id": user["id"],
+            "state": state,
+            "commit_id": item["commit_id"],
+            "submitted_at": item["submitted_at"],
+        }
+        prior = latest.get(user["id"])
+        if prior is None or (submitted, item["id"]) > (prior[0], prior[1]["id"]):
+            latest[user["id"]] = (submitted, normalized)
+    eligible = [review for _, review in latest.values()
+                if review["user_id"] != author["id"]
+                and review["state"] == "APPROVED"
+                and review["commit_id"] == head]
+    if not eligible:
+        raise ReleaseError("No independent approval covers the exact merged source head")
+    selected = max(eligible, key=lambda review: (_review_timestamp(review["submitted_at"], "review"),
+                                                  review["id"]))
+    return _validate_source_review_snapshot(pr, head, selected)
+
+
+def _verify_source_eligibility(git, github, source_sha, main_sha, required, *,
+                               legacy_record: bool = False,
+                               source_provenance: dict[str, Any] | None = None):
+    """Verify protected source merges and their native check evidence."""
     if not git.first_parent_contains(source_sha, main_sha):
         raise ReleaseError("Selected source is not on authenticated main's first-parent history")
+    rulesets = None if legacy_record else github.rulesets()
     sha = source_sha
     selected = None
+    source_review = None
     while True:
         pr, base, head = _source_pr(git, github, sha)
         tree = git.tree(sha)
+        if not legacy_record:
+            if rulesets is None:
+                raise ReleaseError("Effective main protection is unavailable for source verification")
+            required_at_merge = validate_protection(
+                rulesets, "main", "main", merged_at=pr["merged_at"],
+                require_no_bypass_actors=(
+                    legacy_record or (source_provenance is not None
+                                      and "rule_suite" not in source_provenance)
+                ),
+            )
+            if required_at_merge != sorted(required):
+                raise ReleaseError("Source merge used a different required CI set")
         mechanical = pr["user"]["login"] == os.environ["RELEASE_APP_SLUG"] + "[bot]"
+        retained_checks = False
         if not mechanical:
-            acceptance = _accepted_review(git, github, pr, base, head, tree)
-            checks = acceptance["checks"]
+            if legacy_record:
+                acceptance = _accepted_review(git, github, pr, base, head, tree)
+                checks = acceptance["checks"]
+                retained_checks = True
+            else:
+                merged_by = pr.get("merged_by")
+                if not isinstance(merged_by, dict) or merged_by.get("id") != OWNER_ID:
+                    raise ReleaseError("Missing Owner merge authorization for substantive source")
+                if source_provenance is not None:
+                    expected_identity = f"pr:{pr['number']}:{sha}:{tree}"
+                    recorded_review = source_provenance.get("review")
+                    source_author = pr.get("user")
+                    if (source_provenance.get("pr") != pr["number"]
+                            or source_provenance.get("merge_sha") != sha
+                            or source_provenance.get("base_sha") != base
+                            or source_provenance.get("head_sha") != head
+                            or source_provenance.get("tree") != tree
+                            or not isinstance(source_author, dict)
+                            or source_provenance.get("author_id") != source_author.get("id")
+                            or source_provenance.get("merged_by_id") != OWNER_ID
+                            or source_provenance.get("identity") != expected_identity
+                            or not isinstance(source_provenance.get("checks"), list)):
+                        raise ReleaseError("Stored source provenance does not match the exact integration")
+                    _validate_source_review_snapshot(pr, head, recorded_review)
+                    rule_suite = None
+                    if "rule_suite" in source_provenance:
+                        rule_suite = source_provenance["rule_suite"]
+                        _validate_rule_suite_receipt(
+                            rule_suite, repository=github.repository,
+                            repository_id=_source_repository_id(github, pr),
+                            before_sha=base, after_sha=sha, pr_number=pr["number"],
+                            author_id=source_author["id"], review=recorded_review,
+                            rulesets=rulesets, required=required,
+                        )
+                    checks = source_provenance["checks"]
+                    retained_checks = True
+                else:
+                    checks = github.required_pr_checks(pr["number"], required)
+                    recorded_review = _approved_source_review(
+                        pr, head, github.pull_request_reviews(pr["number"]),
+                    )
+                    rule_suite = _capture_rule_suite(
+                        github, rulesets, pr, base, sha, recorded_review, required,
+                    )
+                source_review = {
+                    "pr": pr["number"],
+                    "merge_sha": sha,
+                    "base_sha": base,
+                    "head_sha": head,
+                    "tree": tree,
+                    "author_id": pr["user"]["id"],
+                    "merged_by_id": merged_by["id"],
+                    "review": recorded_review,
+                    "identity": f"pr:{pr['number']}:{sha}:{tree}",
+                    "checks": checks,
+                "rule_suite": rule_suite,
+                }
         else:
             body = pr["body"]
             if (pr.get("merged_by", {}).get("id") != 41898282
@@ -1898,16 +2767,31 @@ def _verify_source_eligibility(git, github, source_sha, main_sha, required):
                                         release_id=data["release_id"], tag=data["tag"], target_sha=data["target"])
                 _publication_evidence(github, data)
                 checks = data["checks"]
-        _ci_evidence(github, checks, required, head, retained=True,
+        _ci_evidence(github, checks, required, head, retained=retained_checks or mechanical,
                      candidate=mechanical and RECORD_START in pr["body"])
         if selected is None:
             selected = {**pr, "checked_tree": tree}, checks
         if not mechanical:
             selected[0]["substantive_tree"] = tree
-            selected[0]["acceptance"] = acceptance["acceptance"]
-            selected[0]["compatibility"] = acceptance["compatibility"]
-            selected[0]["compatibility_reference"] = acceptance.get("compatibility_reference")
-            selected[0]["affected_hosts"] = acceptance.get("affected_hosts", [])
+            if legacy_record:
+                selected[0]["acceptance"] = acceptance["acceptance"]
+                selected[0]["compatibility"] = acceptance["compatibility"]
+                selected[0]["compatibility_reference"] = acceptance.get("compatibility_reference")
+                selected[0]["affected_hosts"] = acceptance.get("affected_hosts", [])
+            else:
+                if source_review is None:
+                    raise ReleaseError("Native source review evidence was not retained")
+                selected[0]["source_mode"] = "protected-main"
+                selected[0]["substantive_pr"] = source_review["pr"]
+                selected[0]["substantive_merge_sha"] = source_review["merge_sha"]
+                selected[0]["substantive_base_sha"] = source_review["base_sha"]
+                selected[0]["substantive_head_sha"] = source_review["head_sha"]
+                selected[0]["author_id"] = source_review["author_id"]
+                selected[0]["merged_by_id"] = source_review["merged_by_id"]
+                selected[0]["source_review"] = source_review["review"]
+                selected[0]["source_identity"] = source_review["identity"]
+                selected[0]["substantive_checks"] = source_review["checks"]
+                selected[0]["substantive_rule_suite"] = source_review["rule_suite"]
             return selected
         sha = base
 
@@ -2352,10 +3236,29 @@ class ReleaseController:
             raise ReleaseError("Protected main advanced during preparation; retry from a new Owner dispatch")
         source_check_links = [item["link"] for item in source_checks
                               if isinstance(item.get("link"), str)]
+        source_provenance = None
+        compatibility_evidence = None
+        if source_pr.get("source_mode") == "protected-main":
+            source_provenance = {
+                "pr": source_pr["substantive_pr"],
+                "merge_sha": source_pr["substantive_merge_sha"],
+                "base_sha": source_pr["substantive_base_sha"],
+                "head_sha": source_pr["substantive_head_sha"],
+                "tree": source_pr["substantive_tree"],
+                "author_id": source_pr["author_id"],
+                "merged_by_id": source_pr["merged_by_id"],
+                "review": source_pr["source_review"],
+                "identity": source_pr["source_identity"],
+                "checks": source_pr["substantive_checks"],
+                "rule_suite": source_pr["substantive_rule_suite"],
+            }
+            compatibility_evidence = source_pr["compatibility_evidence"]
         prepared, pr, check_run_id, record_text = self._integrate_preparation(
             prepared, version, source_pr["number"], required, operation,
             prepared.previous_tag, qualification_mode, run,
-            source_check_links, source_checks, source_pr["acceptance"], compatibility,
+            source_check_links, source_checks, source_pr.get("acceptance"), compatibility,
+            source_provenance=source_provenance,
+            compatibility_evidence=compatibility_evidence,
         )
         self._verify_integrated_candidate(prepared, pr)
         record = parse_release_record(record_text)
@@ -2383,9 +3286,11 @@ class ReleaseController:
         app_slug = os.environ.get("RELEASE_APP_SLUG", "")
         expected_login = f"{app_slug}[bot]" if app_slug else ""
         for pr in candidates:
+            body = pr.get("body") or ""
+            if pr.get("state") == "closed" and RECORD_START not in body:
+                continue
             if not _is_release_app_authored_pr(pr, expected_login):
                 continue
-            body = pr.get("body") or ""
             if RECORD_START not in body:
                 if pr.get("state") == "open":
                     if f"Version: `v{version}`" not in body:
@@ -2576,7 +3481,9 @@ class ReleaseController:
                                qualification_mode: str,
                                run: dict[str, Any], source_check_links: list[str],
                                source_checks: list[dict[str, Any]],
-                               acceptance: str, compatibility: str,
+                               acceptance: str | None, compatibility: str, *,
+                               source_provenance: dict[str, Any] | None = None,
+                               compatibility_evidence: dict[str, Any] | None = None,
                                ) -> tuple[PreparedRevision, dict[str, Any], int, str]:
         run_id = str(run["id"])
         self.github.ensure_label(
@@ -2636,6 +3543,8 @@ class ReleaseController:
                 previous_tag, qualification_mode, compatibility,
                 source_pr_number, source_check_links, source_checks,
                 preparation_checks, required, run, acceptance,
+                source_provenance=source_provenance,
+                compatibility_evidence=compatibility_evidence,
             )
             _app_check(self.github, parse_release_record(record_text), False, created=created)
             body = pr.get("body", "")
@@ -3071,12 +3980,41 @@ class ReleaseController:
                                    token="github")["commit"]["sha"]
         if not self.git.first_parent_contains(record["operation_workflow_sha"], prepared.base_sha):
             return False
+        version2 = record.get("record_schema") in ("2", "3")
+        version3 = record.get("record_schema") == "3"
+        source_provenance = evidence.get("source_provenance") if version2 else None
         source, checks = _verify_source_eligibility(
-            self.git, self.github, prepared.source_sha, main_sha, required)
+            self.git, self.github, prepared.source_sha, main_sha, required,
+            legacy_record=not version2, source_provenance=source_provenance,
+        )
         if (source["number"] != int(record["source_pr"])
-                or source["acceptance"] != record["source_acceptance"]
-                or normalize_check_evidence(checks) != evidence["source"]
-                or self._compatibility(source, prepared.source_sha, state) != record["compatibility"]):
+                or normalize_check_evidence(checks) != evidence["source"]):
+            return False
+        if version2:
+            if (source.get("source_mode") != "protected-main"
+                    or source.get("substantive_pr") != source_provenance["pr"]
+                    or source.get("substantive_merge_sha") != source_provenance["merge_sha"]
+                    or source.get("substantive_base_sha") != source_provenance["base_sha"]
+                    or source.get("substantive_head_sha") != source_provenance["head_sha"]
+                    or source.get("substantive_tree") != source_provenance["tree"]
+                    or source.get("author_id") != source_provenance["author_id"]
+                    or source.get("merged_by_id") != source_provenance["merged_by_id"]
+                    or source.get("source_review") != source_provenance["review"]
+                    or source.get("source_identity") != source_provenance["identity"]
+                    or normalize_check_evidence(source.get("substantive_checks", []))
+                    != source_provenance["checks"]):
+                return False
+            if version3 and source.get("substantive_rule_suite") != source_provenance["rule_suite"]:
+                return False
+            compatibility = self._compatibility(
+                source, prepared.source_sha, state,
+                compatibility_evidence=evidence["compatibility_evidence"],
+            )
+        else:
+            if source["acceptance"] != record["source_acceptance"]:
+                return False
+            compatibility = self._compatibility(source, prepared.source_sha, state)
+        if compatibility != record["compatibility"]:
             return False
         pr = self.github.api(f"/repos/{self.repository}/pulls/{preparation_pr}", token="github")
         branch = f"skill-release/prepare-v{version}-{record['operation_run_id']}"
@@ -3217,66 +4155,180 @@ class ReleaseController:
                 allow_durable_evidence=True, return_source=True)
         if not isinstance(verified_source, dict):
             raise ReleaseError("The first published compatibility baseline evidence is incomplete")
+        source_identity = verified_source.get("source_identity", verified_source.get("acceptance"))
+        if not isinstance(source_identity, str) or not source_identity:
+            raise ReleaseError("The first published compatibility baseline lacks source identity")
         return (
             record["source_sha"], tag,
-            verified_source["acceptance"], verified_source["substantive_tree"],
+            source_identity, verified_source["substantive_tree"],
         )
 
-    def _compatibility(self, source, sha, state):
+    def _compatibility_contract(self, commit, *, first_promotion_tag: str | None = None):
+        """Return the existing per-host distribution contract at one Git revision."""
+        supported = {"ChatGPT Workspace", "Codex"}
+        manifest = _decode_json(self.git.show(commit, METADATA_PATHS[0]), "Plugin manifest")
+        manifest.pop("version")
+
+        def compared_text(path):
+            """Treat CRLF and LF as equivalent in text contract comparisons."""
+            return self.git.show(commit, path).replace(b"\r\n", b"\n")
+
+        discovery = []
+        for skill in SKILLS:
+            path = f"{PACKAGE}/skills/{skill}"
+            discovery.append(compared_text(path + "/SKILL.md").split(b"\n---\n", 1)[0])
+            discovery.append(compared_text(path + "/agents/openai.yaml"))
+        guide = self.git.show(commit, "docs/skill-releases.md")
+        instructions = guide.split(b"## 5. ", 1)[1].split(b"## 6. ", 1)[0]
+        instructions = instructions.replace(b"\r\n", b"\n")
+        catalog = _load_catalog(self.git, commit)
+        if self.repository == SANDBOX:
+            # The synthetic qualification repository starts empty.
+            if _catalog_tag(catalog) is None:
+                catalog = catalog_with_release(
+                    catalog, self.repository, Version.parse("0.0.0"), "v0.0.0",
+                )
+        elif first_promotion_tag is not None and _catalog_tag(catalog) is None:
+            # A verified production baseline can predate its first catalog
+            # promotion. Normalize only that baseline; candidates stay raw.
+            first_version = Version.from_tag(first_promotion_tag)
+            if first_version is None:
+                raise ReleaseError("Initial compatibility baseline has an invalid release tag")
+            catalog = catalog_with_release(
+                catalog, self.repository, first_version, first_promotion_tag,
+            )
+        for plugin in catalog["plugins"]:
+            if plugin["name"] == "gpt-repo-mcp":
+                plugin["source"].pop("ref")
+        common, chat = instructions.split(b"### ChatGPT Workspace", 1)
+        chat, codex = chat.split(b"### Codex CLI and Desktop", 1)
+        codex, other = codex.split(b"### Claude Code", 1)
+        migration = other.split(b"### Owner-controlled migration", 1)[1]
+        shared = (manifest, discovery, catalog, common, migration)
+        return {"ChatGPT Workspace": (shared, chat), "Codex": (shared, codex)}
+
+    def _find_compatibility_comment(self, tree: str, hosts: set[str]) -> dict[str, Any]:
+        """Capture the unique Owner compatibility result for one tree and host scope."""
+        scope = " and ".join(sorted(hosts))
+        expected_header = f"Compatibility PASS {tree} {scope}"
+        issue_url = f"https://api.github.com/repos/{self.repository}/issues/{QUALIFICATION_ISSUE}"
+        matches = []
+        page = 1
+        while True:
+            comments = self.github.api(
+                f"/repos/{self.repository}/issues/{QUALIFICATION_ISSUE}/comments?per_page=100&page={page}",
+                token="github",
+            )
+            if not isinstance(comments, list):
+                raise ReleaseError("Compatibility evidence comments are unavailable")
+            for comment in comments:
+                if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+                    continue
+                header = comment["body"].partition("\n")[0]
+                user = comment.get("user")
+                if (header == expected_header and isinstance(user, dict)
+                        and user.get("id") == OWNER_ID and comment.get("issue_url") == issue_url
+                        and type(comment.get("id")) is int and comment["id"] > 0
+                        and comment["body"].partition("\n")[2].strip()):
+                    matches.append(comment)
+            if len(comments) < 100:
+                break
+            page += 1
+        if len(matches) != 1:
+            raise ReleaseError("Compatibility evidence is missing or ambiguous for the exact host scope")
+        comment = matches[0]
+        return {
+            "id": comment["id"],
+            "user_id": OWNER_ID,
+            "issue_url": issue_url,
+            "body": comment["body"],
+        }
+
+    def _protected_main_compatibility(self, source, sha, state, stored=None) -> str:
+        """Keep initial and changed-host evidence separate from protected source trust."""
+        supported = {"ChatGPT Workspace", "Codex"}
+        tree = source.get("substantive_tree")
+        if not isinstance(tree, str) or not SHA.fullmatch(tree):
+            raise ReleaseError("Protected source lacks its exact substantive tree")
+        initial = isinstance(stored, dict) and stored.get("baseline_sha") is None
+        if stored is None and self._initial_release(state):
+            baseline_sha = None
+            baseline_tag = None
+            affected = set(supported)
+        elif initial:
+            baseline_sha = None
+            baseline_tag = None
+            affected = set(supported)
+        else:
+            baseline_sha, baseline_tag, _, _ = self._first_qualified_compatibility_baseline()
+            if stored is not None and (
+                    stored.get("baseline_sha") != baseline_sha
+                    or stored.get("baseline_tag") != baseline_tag):
+                raise ReleaseError("Stored compatibility baseline is no longer the first verified release")
+            accepted = self._compatibility_contract(baseline_sha, first_promotion_tag=baseline_tag)
+            proposed = self._compatibility_contract(sha)
+            affected = {host for host in supported if accepted[host] != proposed[host]}
+
+        if initial and (stored.get("baseline_tag") is not None):
+            raise ReleaseError("Initial compatibility evidence must not invent a baseline tag")
+        if stored is not None:
+            affected_value = stored.get("affected_hosts")
+            if (not isinstance(affected_value, list)
+                    or any(not isinstance(host, str) for host in affected_value)
+                    or affected_value != sorted(affected)
+                    or stored.get("source_tree") != tree):
+                raise ReleaseError("Stored compatibility evidence does not match the exact source contract")
+            disposition = stored.get("disposition")
+            comment = stored.get("comment")
+        else:
+            comment = self._find_compatibility_comment(tree, affected) if affected else None
+            disposition = (f"focused-pass:issuecomment-{comment['id']}"
+                           if comment else COMPATIBILITY_DISPOSITION)
+            stored = {
+                "baseline_sha": baseline_sha,
+                "baseline_tag": baseline_tag,
+                "source_tree": tree,
+                "affected_hosts": sorted(affected),
+                "disposition": disposition,
+                "comment": comment,
+            }
+
+        if not affected:
+            if disposition != COMPATIBILITY_DISPOSITION or comment is not None:
+                raise ReleaseError("Unchanged host contracts cannot claim focused qualification")
+        else:
+            if (not isinstance(comment, dict)
+                    or set(comment) != {"id", "user_id", "issue_url", "body"}
+                    or type(comment.get("id")) is not int or comment["id"] < 1
+                    or comment.get("user_id") != OWNER_ID
+                    or comment.get("issue_url") != (
+                        f"https://api.github.com/repos/{self.repository}/issues/{QUALIFICATION_ISSUE}"
+                    ) or not isinstance(comment.get("body"), str)):
+                raise ReleaseError("Focused host evidence is incomplete")
+            header, _, details = comment["body"].partition("\n")
+            scope = " and ".join(sorted(affected))
+            if (header != f"Compatibility PASS {tree} {scope}" or not details.strip()
+                    or disposition != f"focused-pass:issuecomment-{comment['id']}"):
+                raise ReleaseError("Focused host evidence does not cover the exact affected paths")
+        if stored.get("baseline_sha") != baseline_sha or stored.get("baseline_tag") != baseline_tag:
+            raise ReleaseError("Compatibility evidence has a mismatched baseline")
+        source["compatibility_evidence"] = stored
+        return disposition
+
+    def _compatibility(self, source, sha, state, *, compatibility_evidence=None):
         """Compare distribution contracts, ignoring version pins and ordinary Skill prose."""
+        if source.get("source_mode") == "protected-main":
+            return self._protected_main_compatibility(
+                source, sha, state, stored=compatibility_evidence,
+            )
         disposition = source["compatibility"]
         supported = {"ChatGPT Workspace", "Codex"}
         affected = set(source.get("affected_hosts", []))
         if not affected <= supported:
             raise ReleaseError("Unsupported host compatibility scope")
 
-        def contract(commit, *, first_promotion_tag: str | None = None):
-            manifest = _decode_json(self.git.show(commit, METADATA_PATHS[0]), "Plugin manifest")
-            manifest.pop("version")
-
-            def compared_text(path):
-                """Treat CRLF and LF as equivalent in text contract comparisons."""
-                return self.git.show(commit, path).replace(b"\r\n", b"\n")
-
-            discovery = []
-            for skill in SKILLS:
-                path = f"{PACKAGE}/skills/{skill}"
-                discovery.append(compared_text(path + "/SKILL.md").split(b"\n---\n", 1)[0])
-                discovery.append(compared_text(path + "/agents/openai.yaml"))
-            guide = self.git.show(commit, "docs/skill-releases.md")
-            instructions = guide.split(b"## 5. ", 1)[1].split(b"## 6. ", 1)[0]
-            instructions = instructions.replace(b"\r\n", b"\n")
-            catalog = _load_catalog(self.git, commit)
-            if self.repository == SANDBOX:
-                # The synthetic qualification repository starts empty.
-                if _catalog_tag(catalog) is None:
-                    catalog = catalog_with_release(
-                        catalog, self.repository, Version.parse("0.0.0"), "v0.0.0",
-                    )
-            elif first_promotion_tag is not None and _catalog_tag(catalog) is None:
-                # A verified production baseline can predate its first catalog
-                # promotion. Normalize only that baseline; candidates stay raw.
-                first_version = Version.from_tag(first_promotion_tag)
-                if first_version is None:
-                    raise ReleaseError("Initial compatibility baseline has an invalid release tag")
-                catalog = catalog_with_release(
-                    catalog, self.repository, first_version, first_promotion_tag,
-                )
-            for plugin in catalog["plugins"]:
-                if plugin["name"] == "gpt-repo-mcp":
-                    plugin["source"].pop("ref")
-            common, chat = instructions.split(b"### ChatGPT Workspace", 1)
-            chat, codex = chat.split(b"### Codex CLI and Desktop", 1)
-            codex, other = codex.split(b"### Claude Code", 1)
-            migration = other.split(b"### Owner-controlled migration", 1)[1]
-            shared = (manifest, discovery, catalog, common, migration)
-            return {"ChatGPT Workspace": (shared, chat), "Codex": (shared, codex)}
-
-        # Initial-release transition. This repository has no frozen
-        # compatibility baseline and no qualification sandbox. The first plugin
-        # release establishes the baseline through Owner-authored evidence bound
-        # to the exact candidate or published tag. An empty catalog alone never
-        # re-enables the initial exception; the state machine decides.
+        # Initial-release transition for legacy records. New records preserve
+        # this same host evidence in their versioned compatibility snapshot.
         if self._initial_release(state):
             return self._initial_compatibility(source, disposition)
 
@@ -3293,11 +4345,11 @@ class ReleaseController:
             using_initial_fallback = True
         if not isinstance(reference, str) or not SHA.fullmatch(reference):
             raise ReleaseError("Missing exact compatibility baseline")
-        accepted = contract(reference, first_promotion_tag=first_promotion_tag)
-        proposed = contract(sha)
+        accepted = self._compatibility_contract(reference, first_promotion_tag=first_promotion_tag)
+        proposed = self._compatibility_contract(sha)
         affected.update(host for host in supported if accepted[host] != proposed[host])
         if (using_initial_fallback and accepted == proposed
-                and source.get("acceptance") == initial_acceptance
+                and source.get("source_identity", source.get("acceptance")) == initial_acceptance
                 and source.get("substantive_tree") == initial_substantive_tree):
             affected.update(supported)
         if disposition == "reuse" and not affected:

@@ -79,12 +79,24 @@ def git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def configure_test_git(root: Path) -> None:
+    """Pin line-ending and whitespace behavior inside a disposable repository."""
+    empty_attributes = root / ".git" / "empty-global-attributes"
+    empty_attributes.write_bytes(b"")
+    git(root, "config", "core.autocrlf", "false")
+    git(root, "config", "core.safecrlf", "false")
+    git(root, "config", "core.attributesFile", str(empty_attributes.resolve()))
+    git(root, "config", "core.whitespace",
+        "blank-at-eol,blank-at-eof,space-before-tab")
+
+
 class GitFixture:
     """Build a small first-parent history with a native package and catalogs."""
 
     def __init__(self, directory: str):
         self.root = Path(directory)
         git(self.root, "init", "-q", "-b", "main")
+        configure_test_git(self.root)
         git(self.root, "config", "user.name", "Release contract test")
         git(self.root, "config", "user.email", "release-test@example.invalid")
         self.write_package("1.0.0")
@@ -179,6 +191,52 @@ class VersionAndMetadataTests(unittest.TestCase):
         # Unrelated files are never touched.
         self.assertNotIn("unrelated.txt", transformed)
 
+    def test_unreleased_semver_suffix_preserves_lf_and_crlf_lines(self):
+        for newline in (b"\n", b"\r\n"):
+            with self.subTest(newline=repr(newline)):
+                files = {
+                    f"{release.PACKAGE}/plugin.json": (
+                        b'{\n  "name": "gpt-repo-mcp",\n'
+                        b'  "version": "1.0.0"\n}\n'
+                    ),
+                }
+                for name in release.SKILLS:
+                    files[f"{release.PACKAGE}/skills/{name}/SKILL.md"] = (
+                        b"Release SemVer: 1.0.0 (unreleased)" + newline
+                        + b"Notes (keep this line)" + newline
+                        + b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/"
+                        + newline
+                    )
+                transformed = release.update_package_metadata(
+                    files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+                )
+                skill_path = f"{release.PACKAGE}/skills/{release.SKILLS[0]}/SKILL.md"
+                self.assertIn(b"Release SemVer: 1.1.0" + newline, transformed[skill_path])
+                self.assertIn(b"Notes (keep this line)" + newline, transformed[skill_path])
+
+    def test_unreleased_semver_suffix_cannot_consume_a_following_line(self):
+        files = {
+            f"{release.PACKAGE}/plugin.json": (
+                b'{\n  "name": "gpt-repo-mcp",\n'
+                b'  "version": "1.0.0"\n}\n'
+            ),
+        }
+        for name in release.SKILLS:
+            files[f"{release.PACKAGE}/skills/{name}/SKILL.md"] = (
+                b"Release SemVer: 1.0.0\n"
+                b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/\n"
+            )
+        skill_path = f"{release.PACKAGE}/skills/{release.SKILLS[0]}/SKILL.md"
+        files[skill_path] = (
+            b"Release SemVer: 1.0.0 (unreleased\r\n"
+            b"Notes (keep this)\r\n"
+            b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/\r\n"
+        )
+        with self.assertRaisesRegex(release.ReleaseError, "one active SemVer declaration"):
+            release.update_package_metadata(
+                files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+            )
+
     def test_metadata_transform_rejects_duplicate_fields_and_missing_skill_files(self):
         skill_path = f"{release.PACKAGE}/skills/{release.SKILLS[0]}/SKILL.md"
         good_skill = (
@@ -228,6 +286,7 @@ class VersionAndMetadataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             git(root, "init", "-q", "-b", "main")
+            configure_test_git(root)
             git(root, "config", "user.name", "Release contract test")
             git(root, "config", "user.email", "release-test@example.invalid")
             lockfile = root / "package-lock.json"
@@ -239,10 +298,18 @@ class VersionAndMetadataTests(unittest.TestCase):
             git(root, "add", "nested/package-lock.json")
             git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "CRLF lockfile baseline")
             base = git(root, "rev-parse", "HEAD")
+            self.assertEqual(
+                release.GitRepository(root).show(base, "package-lock.json"),
+                b'{\r\n  "version": "1.0.0"\r\n}\r\n',
+            )
 
             lockfile.write_bytes(b'{\r\n  "version": "1.0.1"\r\n}\r\n')
             git(root, "add", "package-lock.json")
             git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "Change lockfile version")
+            self.assertEqual(
+                release.GitRepository(root).show("HEAD", "package-lock.json"),
+                b'{\r\n  "version": "1.0.1"\r\n}\r\n',
+            )
             unscoped = subprocess.run(
                 ["git", "diff", "--check", base, "HEAD"], cwd=root,
                 capture_output=True, text=True, check=False,
@@ -250,9 +317,7 @@ class VersionAndMetadataTests(unittest.TestCase):
             self.assertNotEqual(unscoped.returncode, 0)
             self.assertIn("package-lock.json", unscoped.stdout)
 
-            (root / ".gitattributes").write_text(
-                "/package-lock.json whitespace=cr-at-eol\n", encoding="utf-8",
-            )
+            (root / ".gitattributes").write_bytes((ROOT / ".gitattributes").read_bytes())
             git(root, "add", ".gitattributes")
             git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "Scope CRLF whitespace rule")
             scoped = subprocess.run(
@@ -351,13 +416,20 @@ class GitLineageTests(unittest.TestCase):
     def test_prepare_revisions_preserves_crlf_metadata_and_changelog_style(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = GitFixture(directory)
+            (fixture.root / ".gitattributes").write_bytes((ROOT / ".gitattributes").read_bytes())
+            git(fixture.root, "add", ".gitattributes")
+            git(fixture.root, "-c", "commit.gpgsign=false", "commit", "-qm", "Install CRLF metadata attributes")
+            fixture.main = git(fixture.root, "rev-parse", "HEAD")
             paths = sorted(set(release.METADATA_PATHS) | set(release.SERVER_METADATA_PATHS))
             files = {
-                path: fixture.git.show(fixture.initial, path).replace(b"\n", b"\r\n")
+                path: fixture.git.show(fixture.main, path).replace(b"\n", b"\r\n")
                 for path in paths
             }
-            source_tree = fixture.git.write_tree(fixture.initial, files)
-            source = fixture.git.commit_tree(source_tree, [fixture.initial], "CRLF metadata source")
+            files["CHANGELOG.md"] = (
+                b"# Changelog\r\n\r\n## [1.0.0]\r\n\r\nExisting release notes.\r\n"
+            )
+            source_tree = fixture.git.write_tree(fixture.main, files)
+            source = fixture.git.commit_tree(source_tree, [fixture.main], "CRLF metadata source")
             base = fixture.git.commit_tree(source_tree, [source], "Advance protected base")
 
             prepared = release.prepare_revisions(
@@ -385,6 +457,50 @@ class GitLineageTests(unittest.TestCase):
             lockfile = candidate["package-lock.json"]
             self.assertIn(b'"version": "1.1.0"\r\n', lockfile)
             self.assertNotIn(b'"version": "1.1.0"\n', lockfile)
+
+            bridge = {
+                path: fixture.git.show(prepared.bridge_sha, path)
+                for path in paths
+            }
+            self.assertEqual(
+                set(fixture.git.run("diff", "--name-only", base, prepared.bridge_sha).splitlines()),
+                set(paths),
+            )
+            for path, content in bridge.items():
+                self.assertIn(b"\r\n", content, path)
+                self.assertNotIn(b"\n", content.replace(b"\r\n", b""), path)
+            bridge_check = fixture.git.runner.run(
+                ["git", "diff", "--check", base, prepared.bridge_sha],
+                cwd=fixture.root, check=False,
+            )
+            self.assertEqual(bridge_check.returncode, 0,
+                             bridge_check.stdout + bridge_check.stderr)
+
+            changed_changelog = bridge["CHANGELOG.md"].replace(
+                b"## [1.1.0]\r\n", b"## [1.1.0] \r\n", 1,
+            )
+            bad_tree = fixture.git.write_tree(base, {"CHANGELOG.md": changed_changelog})
+            bad_bridge = fixture.git.commit_tree(bad_tree, [base], "Whitespace regression")
+            metadata_whitespace = fixture.git.runner.run(
+                ["git", "diff", "--check", base, bad_bridge],
+                cwd=fixture.root, check=False,
+            )
+            self.assertNotEqual(metadata_whitespace.returncode, 0)
+            self.assertIn("CHANGELOG.md", metadata_whitespace.stdout)
+            self.assertIn("trailing whitespace", metadata_whitespace.stdout)
+
+            bad_tree = fixture.git.write_tree(prepared.bridge_sha, {"ordinary.txt": b"bad \n"})
+            bad_bridge = fixture.git.commit_tree(
+                bad_tree, [prepared.bridge_sha], "Unrelated whitespace regression",
+            )
+            unrelated_whitespace = fixture.git.runner.run(
+                ["git", "diff", "--check", base, bad_bridge],
+                cwd=fixture.root, check=False,
+            )
+            self.assertNotEqual(unrelated_whitespace.returncode, 0)
+            self.assertIn("ordinary.txt", unrelated_whitespace.stdout)
+            for path in paths:
+                self.assertNotIn(f"{path}:", unrelated_whitespace.stdout)
 
     def test_recorded_source_and_base_trees_must_match_their_commit_identities(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -459,7 +575,10 @@ class GitLineageTests(unittest.TestCase):
 class AuthorizationAndProtectionTests(unittest.TestCase):
     def setUp(self):
         self.ruleset = {
+            "id": 1,
             "enforcement": "active",
+            "created_at": "2025-12-01T00:00:00Z",
+            "updated_at": "2025-12-01T00:00:00Z",
             "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
             "bypass_actors": [],
             "rules": [
@@ -467,23 +586,94 @@ class AuthorizationAndProtectionTests(unittest.TestCase):
                     "strict_required_status_checks_policy": True,
                     "required_status_checks": [{"context": "Node 26.x / Release candidate validation"}],
                 }},
-                {"type": "pull_request", "parameters": {"allowed_merge_methods": ["merge"]}},
+                {"type": "pull_request", "parameters": {
+                    "allowed_merge_methods": ["merge"],
+                    "required_approving_review_count": 1,
+                    "dismiss_stale_reviews_on_push": True,
+                    "require_last_push_approval": True,
+                }},
             ],
         }
 
-    def test_protection_requires_strict_checks_no_bypass_and_merge_method(self):
+    def test_protection_requires_active_checks_and_reviewed_merge_method(self):
         required = release.validate_protection([self.ruleset], "main", "main")
         self.assertEqual(required, ["Node 26.x / Release candidate validation"])
         for mutate in (
             lambda item: item["rules"][0]["parameters"].update(strict_required_status_checks_policy=False),
-            lambda item: item.update(bypass_actors=[{"actor_id": 1}]),
             lambda item: item["rules"][1]["parameters"].update(allowed_merge_methods=["squash"]),
+            lambda item: item["rules"][1]["parameters"].update(required_approving_review_count=0),
+            lambda item: item["rules"][1]["parameters"].update(dismiss_stale_reviews_on_push=False),
+            lambda item: item["rules"][1]["parameters"].update(require_last_push_approval=False),
         ):
             invalid = json.loads(json.dumps(self.ruleset))
             mutate(invalid)
             with self.subTest(invalid=invalid), self.assertRaises(release.ReleaseError):
                 release.validate_protection([invalid], "main", "main")
         self.assertFalse(release.ruleset_targets_branch(self.ruleset, "release", "main"))
+
+    def test_historical_protection_requires_an_explicit_empty_bypass_list(self):
+        for mutate in (
+            lambda item: item.update(bypass_actors=None),
+            lambda item: item.update(bypass_actors=[{"actor_id": 1}]),
+            lambda item: item.pop("bypass_actors"),
+        ):
+            invalid = json.loads(json.dumps(self.ruleset))
+            mutate(invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(release.ReleaseError):
+                release.validate_protection(
+                    [invalid], "main", "main", require_no_bypass_actors=True,
+                )
+
+    def test_source_protection_requires_verifiable_unchanged_ruleset(self):
+        for changes in (
+            {"bypass_actors": None},
+            {"created_at": "2026-01-03T00:00:00Z"},
+            {"updated_at": "2026-01-03T00:00:00Z"},
+            {"created_at": None},
+        ):
+            invalid = json.loads(json.dumps(self.ruleset))
+            invalid.update(changes)
+            with self.subTest(changes=changes), self.assertRaises(release.ReleaseError):
+                release.validate_protection(
+                    [invalid], "main", "main", merged_at="2026-01-02T00:00:00Z",
+                    require_no_bypass_actors=True,
+                )
+
+        with self.assertRaisesRegex(release.ReleaseError, "protection timestamp"):
+            release.validate_protection(
+                [self.ruleset], "main", "main", merged_at="2026-01-02",
+            )
+
+    def test_rule_suite_listing_uses_recent_main_filter_and_all_pages(self):
+        github = release.GitHub("danielbyon/gpt-repo-mcp")
+        pages = []
+
+        def api(path, *, token):
+            self.assertEqual(token, "app")
+            self.assertIn("ref=refs/heads/main", path)
+            self.assertIn("time_period=month", path)
+            self.assertIn("rule_suite_result=all", path)
+            self.assertIn("evaluate_status=all", path)
+            self.assertIn("per_page=100", path)
+            page = int(path.rsplit("page=", 1)[1])
+            pages.append(page)
+            return ([{"id": identifier} for identifier in range(1, 101)]
+                    if page == 1 else [{"id": 101}])
+
+        with patch.object(github, "api", side_effect=api):
+            summaries = github.rule_suites()
+        self.assertEqual(pages, [1, 2])
+        self.assertEqual(len(summaries), 101)
+
+    def test_rule_suite_listing_rejects_incomplete_or_repeated_pages(self):
+        github = release.GitHub("danielbyon/gpt-repo-mcp")
+        with patch.object(github, "api", return_value=None), \
+                self.assertRaisesRegex(release.ReleaseError, "incomplete rule-suite page"):
+            github.rule_suites()
+        with patch.object(github, "api", side_effect=[
+            [{"id": identifier} for identifier in range(1, 101)], [{"id": 100}],
+        ]), self.assertRaisesRegex(release.ReleaseError, "duplicate rule-suite IDs"):
+            github.rule_suites()
 
     def test_sandbox_ruleset_explicit_refs_and_exclusions(self):
         refs = self.ruleset["conditions"]["ref_name"]
@@ -1288,37 +1478,137 @@ class NativeEvidenceTests(unittest.TestCase):
 
     def test_release_record_preserves_passing_check_dispositions_for_t4(self):
         _, _, record = self._record()
+        self.assertNotIn("record_schema", record)
+        self.assertIn("source_acceptance", record)
         evidence = json.loads(record["qualification_evidence"])
         self.assertEqual(evidence["required"], ["CI"])
         self.assertEqual(evidence["source"][0]["bucket"], "pass")
         self.assertEqual(evidence["prepared"][0]["bucket"], "pass")
-        self.assertEqual(evidence["app_check"]["sha"], record["candidate_sha"])
-        self.assertEqual(evidence["app_check"]["tree"], record["candidate_tree"])
-        self.assertEqual(evidence["app_check"]["conclusion"], "success")
 
-        failed_source = json.loads(record["qualification_evidence"])
-        failed_source["source"][0]["bucket"] = "fail"
-        with self.assertRaisesRegex(release.ReleaseError, "failed source check"):
-            release.validate_durable_qualification_evidence({
-                **record,
-                "qualification_evidence": json.dumps(failed_source),
-            })
+    def test_version_three_record_keeps_merge_suite_and_initial_host_evidence(self):
+        prepared, version, _ = self._record(previous_tag=None, qualification_mode="initial")
+        source_checks = [{
+            "name": "CI", "state": "SUCCESS", "bucket": "pass",
+            "link": "https://github.com/danielbyon/gpt-repo-mcp/actions/runs/40",
+            "workflow": "CI",
+        }]
+        source_provenance = {
+            "pr": 41, "merge_sha": prepared.source_sha,
+            "base_sha": prepared.source_tree, "head_sha": prepared.candidate_sha,
+            "tree": prepared.bridge_sha, "author_id": 17,
+            "merged_by_id": release.OWNER_ID,
+            "review": {
+                "id": 43, "user_id": 18, "state": "APPROVED",
+                "commit_id": prepared.candidate_sha, "submitted_at": "2026-01-01T12:00:00Z",
+            },
+            "identity": f"pr:41:{prepared.source_sha}:{prepared.bridge_sha}",
+            "checks": source_checks,
+            "rule_suite": {
+                "id": 301, "repository": "danielbyon/gpt-repo-mcp",
+                "repository_id": 7300, "actor_id": release.OWNER_ID,
+                "actor_name": "danielbyon", "ref": "refs/heads/main",
+                "before_sha": prepared.source_tree, "after_sha": prepared.source_sha,
+                "pushed_at": "2026-01-02T00:00:00Z", "result": "pass",
+                "evaluation_result": "fail",
+                "rule_evaluations": [
+                    {"rule_source": {"type": "ruleset", "id": 1},
+                     "enforcement": "active", "result": "pass", "rule_type": "pull_request",
+                     "metadata": {"pull_request": {
+                         "id": 9001, "number": 41, "user": {"id": 17},
+                         "reviews": [{"id": 43, "user": {"id": 18}, "state": "APPROVED"}],
+                     }}},
+                    {"rule_source": {"type": "ruleset", "id": 1},
+                     "enforcement": "active", "result": "pass",
+                     "rule_type": "required_status_checks",
+                     "metadata": {"checks": [{
+                         "id": 203, "context": "CI", "state": "success",
+                         "type": "check_run",
+                         "app": {"id": 41898282, "slug": "github-actions"},
+                     }]}},
+                ],
+            },
+        }
+        issue_url = "https://api.github.com/repos/danielbyon/gpt-repo-mcp/issues/100"
+        compatibility = {
+            "baseline_sha": None, "baseline_tag": None,
+            "source_tree": prepared.bridge_sha,
+            "affected_hosts": ["ChatGPT Workspace", "Codex"],
+            "disposition": "focused-pass:issuecomment-42",
+            "comment": {
+                "id": 42, "user_id": release.OWNER_ID, "issue_url": issue_url,
+                "body": f"Compatibility PASS {prepared.bridge_sha} ChatGPT Workspace and Codex\nChecked both hosts.",
+            },
+        }
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "danielbyon/gpt-repo-mcp"}):
+            body = release.release_record_body(
+                prepared, version, 50, 60, None, "initial",
+                compatibility["disposition"], 41, [source_checks[0]["link"]],
+                source_checks, source_checks, ["CI"],
+                {"id": 44, "run_attempt": 1,
+                 "actor": {"id": release.OWNER_ID},
+                 "triggering_actor": {"id": release.OWNER_ID},
+                 "event": "workflow_dispatch", "head_branch": "main",
+                 "path": ".github/workflows/native-skill-release-controller.yml",
+                 "head_sha": "3" * 40}, None,
+                source_provenance=source_provenance,
+                compatibility_evidence=compatibility,
+            )
+            record = release.parse_release_record(body)
+        self.assertEqual(record["record_schema"], "3")
+        self.assertNotIn("source_acceptance", record)
+        evidence = json.loads(record["qualification_evidence"])
+        self.assertEqual(evidence["source_provenance"]["merged_by_id"], release.OWNER_ID)
+        self.assertEqual(evidence["source_provenance"]["review"]["commit_id"],
+                         source_provenance["head_sha"])
+        self.assertEqual(evidence["compatibility_evidence"], compatibility)
+        self.assertEqual(evidence["source_provenance"]["rule_suite"]["after_sha"],
+                         prepared.source_sha)
 
-        failed_prepared = json.loads(record["qualification_evidence"])
-        failed_prepared["prepared"][0]["bucket"] = "fail"
-        with self.assertRaisesRegex(release.ReleaseError, "failed preparation PR check"):
-            release.validate_durable_qualification_evidence({
-                **record,
-                "qualification_evidence": json.dumps(failed_prepared),
-            })
+        legacy_evidence = json.loads(record["qualification_evidence"])
+        legacy_evidence["source_provenance"].pop("rule_suite")
+        legacy_serialized = json.dumps(legacy_evidence, sort_keys=True, separators=(",", ":"))
+        legacy_body = body.replace(record["qualification_evidence"], legacy_serialized)
+        legacy_body = legacy_body.replace("record_schema=3", "record_schema=2")
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "danielbyon/gpt-repo-mcp"}):
+            legacy = release.parse_release_record(legacy_body)
+        self.assertEqual(legacy["record_schema"], "2")
+        self.assertNotIn("rule_suite", json.loads(legacy["qualification_evidence"])
+                         ["source_provenance"])
 
-        failed_preparation = json.loads(record["qualification_evidence"])
-        failed_preparation["app_check"]["conclusion"] = "failure"
-        with self.assertRaisesRegex(release.ReleaseError, "passing App Check Run"):
-            release.validate_durable_qualification_evidence({
-                **record,
-                "qualification_evidence": json.dumps(failed_preparation),
-            })
+        altered = json.loads(record["qualification_evidence"])
+        altered["compatibility_evidence"]["affected_hosts"] = ["Codex"]
+        invalid = dict(record, qualification_evidence=json.dumps(altered))
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "danielbyon/gpt-repo-mcp"}), \
+                self.assertRaisesRegex(release.ReleaseError, "both supported hosts"):
+            release.validate_durable_qualification_evidence(invalid)
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "danielbyon/gpt-repo-mcp"}):
+            self.assertEqual(evidence["app_check"]["sha"], record["candidate_sha"])
+            self.assertEqual(evidence["app_check"]["tree"], record["candidate_tree"])
+            self.assertEqual(evidence["app_check"]["conclusion"], "success")
+
+            failed_source = json.loads(record["qualification_evidence"])
+            failed_source["source"][0]["bucket"] = "fail"
+            with self.assertRaisesRegex(release.ReleaseError, "failed source check"):
+                release.validate_durable_qualification_evidence({
+                    **record,
+                    "qualification_evidence": json.dumps(failed_source),
+                })
+
+            failed_prepared = json.loads(record["qualification_evidence"])
+            failed_prepared["prepared"][0]["bucket"] = "fail"
+            with self.assertRaisesRegex(release.ReleaseError, "failed preparation PR check"):
+                release.validate_durable_qualification_evidence({
+                    **record,
+                    "qualification_evidence": json.dumps(failed_prepared),
+                })
+
+            failed_preparation = json.loads(record["qualification_evidence"])
+            failed_preparation["app_check"]["conclusion"] = "failure"
+            with self.assertRaisesRegex(release.ReleaseError, "passing App Check Run"):
+                release.validate_durable_qualification_evidence({
+                    **record,
+                    "qualification_evidence": json.dumps(failed_preparation),
+                })
 
     def test_catalog_release_verification_uses_immutable_and_durable_checks(self):
         _, _, record = self._record()
@@ -1737,6 +2027,31 @@ class RecoveryAndPromotionTests(unittest.TestCase):
             controller.github.list_pull_requests = Mock(return_value=[app_catalog_pr])
             with self.assertRaisesRegex(release.ReleaseError, "claims this catalog promotion"):
                 controller._find_catalog_pr(version, {"id": 41}, record, fixture.main, {})
+
+    def test_closed_preparation_without_record_skips_missing_author(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"RELEASE_APP_SLUG": "release-app"},
+        ):
+            fixture = GitFixture(directory)
+            controller = release.ReleaseController(fixture.root, "danielbyon/gpt-repo-mcp")
+            version = release.Version.parse("1.1.0")
+            closed_without_record = {
+                "number": 14, "title": "chore(release): prepare v1.1.0",
+                "state": "closed", "body": None, "user": None,
+            }
+            controller.github.list_pull_requests = Mock(return_value=[closed_without_record])
+            with patch.object(release, "_is_release_app_authored_pr") as author_check:
+                self.assertIsNone(controller._recover_preparation(
+                    version, fixture.main, [], "prepare",
+                ))
+                author_check.assert_not_called()
+
+            closed_with_record = {
+                **closed_without_record, "body": release.RECORD_START,
+            }
+            controller.github.list_pull_requests = Mock(return_value=[closed_with_record])
+            with self.assertRaisesRegex(release.ReleaseError, "without an author identity"):
+                controller._recover_preparation(version, fixture.main, [], "prepare")
 
     def test_promotion_blocks_source_older_than_the_current_catalog(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2731,6 +3046,10 @@ class ReleaseStatePreparationTests(unittest.TestCase):
         controller._first_qualified_compatibility_baseline.return_value = (
             baseline_sha, "v1.0.0", "baseline-acceptance", "baseline-tree",
         )
+        controller._compatibility_contract.return_value = {
+            "ChatGPT Workspace": ("unchanged",),
+            "Codex": ("unchanged",),
+        }
         empty_catalog = {"name": "danielbyon-gpt-repo-mcp", "plugins": []}
         promoted_catalog = release.catalog_with_release(
             empty_catalog, controller.repository, release.Version.parse("1.0.0"), "v1.0.0",
@@ -2975,6 +3294,9 @@ class ControlledGitHub(release.GitHub):
         self.root = root
         self.git = release.GitRepository(root)
         self.prs, self.releases, self.native, self.checks = {}, {}, {}, {}
+        self.rule_suite_summaries = []
+        self.rule_suite_details = {}
+        self.compatibility_comments = []
         self.attestation_retry_modes = []
         self.attestation_recovery_modes = []
         self._attestation_release_id = None
@@ -3034,11 +3356,48 @@ class ControlledGitHub(release.GitHub):
         tree = self.git.write_tree(base, {"feature.txt": b"reviewed\n"})
         head = self.git.commit_tree(tree, [base], "Substantive implementation")
         self.source = self.git.commit_tree(tree, [base, head], "Owner-approved integration")
-        self.prs[1] = {"number": 1, "title": "Implementation", "base": {"ref": "main", "sha": base},
+        self.prs[1] = {"number": 1, "title": "Implementation",
+                       "base": {"ref": "main", "sha": base,
+                                "repo": {"id": 7300, "full_name": self.repository,
+                                         "name": "fixture"}},
                        "head": {"sha": head}, "merge_commit_sha": self.source,
-                       "state": "closed", "merged_at": "2026-01-02", "merged_by": self.owner,
-                       "user": {"login": "maintainer"}, "body": "Substantive PR"}
+                       "state": "closed", "merged_at": "2026-01-02T00:00:00Z", "merged_by": self.owner,
+                       "user": {"id": 17, "login": "maintainer"}, "body": "Substantive PR"}
+        self.reviews = {1: [{
+            "id": 70, "user": {"id": 18}, "state": "APPROVED",
+            "commit_id": head, "submitted_at": "2026-01-01T12:00:00Z",
+        }]}
         self.add_ci(1, head)
+        suite_summary = {
+            "id": 301, "actor_id": release.OWNER_ID, "actor_name": "danielbyon",
+            "before_sha": base, "after_sha": self.source, "ref": "refs/heads/main",
+            "repository_id": 7300, "repository_name": "fixture",
+            "pushed_at": "2026-01-02T00:00:00Z", "result": "pass",
+            "evaluation_result": "fail",
+        }
+        self.rule_suite_summaries = [suite_summary]
+        self.rule_suite_details = {301: {
+            **suite_summary,
+            "rule_evaluations": [
+                {"rule_source": {"type": "ruleset", "id": 1, "name": "PR policy"},
+                 "enforcement": "active", "result": "pass", "rule_type": "pull_request",
+                 "metadata": {"pull_request": {
+                     "id": 9001, "number": 1, "user": {"id": 17},
+                     "reviews": [{"id": 70, "user": {"id": 18}, "state": "APPROVED"}],
+                 }}},
+                {"rule_source": {"type": "ruleset", "id": 1, "name": "CI policy"},
+                 "enforcement": "active", "result": "pass",
+                 "rule_type": "required_status_checks",
+                 "metadata": {"checks": [{
+                     "id": 203, "context": release.CI_CONTEXT, "state": "success",
+                     "type": "check_run",
+                     "app": {"id": 41898282, "slug": "github-actions"},
+                 }]}},
+                {"rule_source": {"type": "ruleset", "id": 2, "name": "Advisory"},
+                 "enforcement": "evaluate", "result": "fail",
+                 "rule_type": "commit_message_pattern"},
+            ],
+        }}
         self.acceptance = {"verdict": "READY", "base": base, "head": head, "tree": tree,
                            "independent_review": "accepted", "orchestrator_inspection": "accepted",
                            "required_ci": "passed", "checks": self.checks[1], "compatibility": "reuse",
@@ -3118,8 +3477,12 @@ class ControlledGitHub(release.GitHub):
 
     def api(self, path, *, method="GET", body=None, token="app", check=True):
         if self.read_only:
-            assert token == "github" and method == "GET", (method, path, token)
+            assert token in ("github", "app") and method == "GET", (method, path, token)
         key = path.removeprefix(f"/repos/{self.repository}/").split("?")[0]
+        if self.read_only and (key == "rulesets" or key.startswith("rulesets/")):
+            assert token == "app", ("ruleset reads must use the App token", key, token)
+        if self.read_only and key.startswith("pulls/") and key.endswith("/reviews"):
+            assert token == "github", ("review reads must use the workflow token", key, token)
         if key in self.native:
             return self.native[key].copy()
         if key == "actions/runs":
@@ -3127,6 +3490,11 @@ class ControlledGitHub(release.GitHub):
             return {"workflow_runs": rows, "total_count": len(rows)}
         if key == "branches/main":
             return {"commit": {"sha": self.git.resolve("main")}}
+        if key == "rulesets/rule-suites":
+            return list(self.rule_suite_summaries)
+        if key.startswith("rulesets/rule-suites/"):
+            suite_id = int(key.rsplit("/", 1)[1])
+            return self.rule_suite_details.get(suite_id)
         if key == "rulesets":
             return [{"id": 1}]
         if key == "rulesets/1":
@@ -3144,6 +3512,10 @@ class ControlledGitHub(release.GitHub):
             return []
         if key.endswith("/pulls") and key.startswith("commits/"):
             return [pr for pr in self.prs.values() if pr.get("merge_commit_sha") == key.split("/")[1]]
+        if key.startswith("pulls/") and key.endswith("/reviews"):
+            return list(self.reviews.get(int(key.split("/")[1]), []))
+        if key == f"issues/{release.QUALIFICATION_ISSUE}/comments":
+            return list(self.compatibility_comments)
         if key == "issues/1/comments":
             return [{"id": 7, "user": self.owner,
                      "issue_url": f"https://api.github.com/repos/{self.repository}/issues/1",
@@ -3174,7 +3546,8 @@ class ControlledGitHub(release.GitHub):
                 assert token == "github" and body["sha"] == head and base == pr["base"]["sha"]
                 sha = self.git.commit_tree(self.git.tree(head), [base, head], body["commit_message"])
                 git(self.root, "update-ref", "refs/heads/main", sha)
-                pr.update(state="closed", merged_by=self.actions, merged_at="2026-01-03", merge_commit_sha=sha)
+                pr.update(state="closed", merged_by=self.actions,
+                          merged_at="2026-01-03T00:00:00Z", merge_commit_sha=sha)
                 return {"merged": True, "sha": sha}
             if method == "PATCH":
                 pr.update(body)
@@ -3233,6 +3606,11 @@ class ControlledGitHub(release.GitHub):
     def catalog_ci(self, base, integration):
         controller = release.ReleaseController(self.root, self.repository)
         controller.github = self
+        controller._first_qualified_compatibility_baseline = lambda: (
+            self.source, "v1.0.0",
+            f"pr:1:{self.source}:{self.git.tree(self.source)}",
+            self.git.tree(self.source),
+        )
         self.read_only = True
         try:
             release.validate_catalog_promotion(self.git, base, integration,
@@ -3253,7 +3631,353 @@ class LifecycleTests(unittest.TestCase):
         self.hub = ControlledGitHub(self.root)
         self.controller = release.ReleaseController(self.root, self.hub.repository)
         self.controller.github = self.hub
+        # Lifecycle tests model an already verified first release. The exact
+        # baseline-record verifier is covered separately, so these tests do not
+        # rebuild that full historical workflow for every recovery scenario.
+        baseline = (
+            self.hub.source, "v1.0.0",
+            f"pr:1:{self.hub.source}:{self.hub.git.tree(self.hub.source)}",
+            self.hub.git.tree(self.hub.source),
+        )
+        baseline_lookup = patch.object(
+            self.controller, "_first_qualified_compatibility_baseline",
+            return_value=baseline,
+        )
+        baseline_lookup.start()
+        self.addCleanup(baseline_lookup.stop)
 
+    def _protected_source(self):
+        previously_read_only = self.hub.read_only
+        self.hub.read_only = True
+        try:
+            return release._verify_source_eligibility(
+                self.hub.git, self.hub, self.hub.source, self.hub.source,
+                [release.CI_CONTEXT],
+            )
+        finally:
+            self.hub.read_only = previously_read_only
+
+    def test_protected_main_source_uses_exact_owner_merge_and_native_checks(self):
+        original_api = self.hub.api
+
+        def no_acceptance_comment(path, **kwargs):
+            if f"/issues/1/comments" in path:
+                raise AssertionError("New source eligibility must not read the old acceptance comment")
+            return original_api(path, **kwargs)
+
+        with patch.object(self.hub, "api", side_effect=no_acceptance_comment):
+            source, checks = self._protected_source()
+        self.assertEqual(source["source_mode"], "protected-main")
+        self.assertEqual(source["merged_by_id"], release.OWNER_ID)
+        self.assertEqual(source["source_identity"],
+                         f"pr:1:{self.hub.source}:{self.hub.git.tree(self.hub.source)}")
+        self.assertEqual(source["substantive_checks"], checks)
+        self.assertEqual(source["source_review"], {
+            "id": 70, "user_id": 18, "state": "APPROVED",
+            "commit_id": self.hub.prs[1]["head"]["sha"],
+            "submitted_at": "2026-01-01T12:00:00Z",
+        })
+        self.assertEqual(source["substantive_rule_suite"]["id"], 301)
+        self.assertEqual(source["substantive_rule_suite"]["result"], "pass")
+        self.assertEqual(source["substantive_rule_suite"]["evaluation_result"], "fail")
+        self.assertNotIn("acceptance", source)
+
+    def test_rule_suite_requires_the_exact_non_bypassed_merge_event(self):
+        # A configured bypass actor does not qualify an event; the event result must prove no bypass.
+        self.hub.rules.ruleset["bypass_actors"] = [{"actor_id": release.OWNER_ID}]
+        self.assertEqual(self._protected_source()[0]["substantive_rule_suite"]["result"], "pass")
+
+        original_summary = self.hub.rule_suite_summaries[0]
+        original_detail = self.hub.rule_suite_details[301]
+        mutations = (
+            ("wrong ref", lambda summary, detail: summary.update(ref="refs/heads/release")),
+            ("wrong before", lambda summary, detail: summary.update(before_sha="f" * 40)),
+            ("wrong after", lambda summary, detail: summary.update(after_sha="e" * 40)),
+            ("wrong repository", lambda summary, detail: summary.update(repository_id=7301)),
+            ("wrong repository name", lambda summary, detail:
+             summary.update(repository_name="other")),
+            ("bypass result", lambda summary, detail: (summary.update(result="bypass"),
+                                                        detail.update(result="bypass"))),
+            ("bypass advisory aggregate", lambda summary, detail:
+             (summary.update(evaluation_result="bypass"),
+              detail.update(evaluation_result="bypass"))),
+            ("failed active rule", lambda summary, detail: detail["rule_evaluations"][0]
+             .update(result="fail")),
+            ("advisory only", lambda summary, detail:
+             [item.update(enforcement="evaluate") for item in detail["rule_evaluations"][:2]]),
+            ("missing active check rule", lambda summary, detail:
+             detail["rule_evaluations"].pop(1)),
+            ("missing active metadata", lambda summary, detail:
+             detail["rule_evaluations"][0].pop("metadata")),
+            ("wrong PR identity", lambda summary, detail:
+             detail["rule_evaluations"][0]["metadata"]["pull_request"].update(number=2)),
+            ("wrong review metadata", lambda summary, detail:
+             detail["rule_evaluations"][0]["metadata"]["pull_request"]["reviews"][0]
+             .update(id=71)),
+            ("truncated review metadata", lambda summary, detail:
+             detail["rule_evaluations"][0]["metadata"]["pull_request"].update(
+                 reviews=detail["rule_evaluations"][0]["metadata"]["pull_request"]["reviews"] * 50)),
+            ("wrong required context", lambda summary, detail:
+             detail["rule_evaluations"][1]["metadata"]["checks"][0]
+             .update(context="unrelated-check")),
+            ("wrong check App", lambda summary, detail:
+             detail["rule_evaluations"][1]["metadata"]["checks"][0]["app"]
+             .update(slug="untrusted-app")),
+            ("truncated rule evaluations", lambda summary, detail:
+             detail.update(rule_evaluations=detail["rule_evaluations"] * 17)),
+            ("truncated check metadata", lambda summary, detail:
+             detail["rule_evaluations"][1]["metadata"].update(
+                 checks=detail["rule_evaluations"][1]["metadata"]["checks"] * 50)),
+        )
+        for label, mutate in mutations:
+            summary = json.loads(json.dumps(original_summary))
+            detail = json.loads(json.dumps(original_detail))
+            mutate(summary, detail)
+            self.hub.rule_suite_summaries = [summary]
+            self.hub.rule_suite_details = {301: detail}
+            with self.subTest(label=label), self.assertRaises(release.ReleaseError):
+                self._protected_source()
+
+        self.hub.rule_suite_summaries = []
+        with self.assertRaisesRegex(release.ReleaseError, "unique rule suite"):
+            self._protected_source()
+        self.hub.rule_suite_summaries = [original_summary, {**original_summary, "id": 302}]
+        self.hub.rule_suite_details = {301: original_detail, 302: original_detail}
+        with self.assertRaisesRegex(release.ReleaseError, "unique rule suite"):
+            self._protected_source()
+
+    def test_rule_suite_replay_uses_the_sealed_receipt_without_recent_history_lookup(self):
+        source, checks = self._protected_source()
+        provenance = {
+            "pr": source["substantive_pr"],
+            "merge_sha": source["substantive_merge_sha"],
+            "base_sha": source["substantive_base_sha"],
+            "head_sha": source["substantive_head_sha"],
+            "tree": source["substantive_tree"],
+            "author_id": source["author_id"],
+            "merged_by_id": source["merged_by_id"],
+            "review": source["source_review"],
+            "identity": source["source_identity"],
+            "checks": source["substantive_checks"],
+            "rule_suite": source["substantive_rule_suite"],
+        }
+        with patch.object(self.hub, "rule_suites", side_effect=AssertionError(
+                "record replay must not depend on the recent suite window")):
+            replayed, replayed_checks = release._verify_source_eligibility(
+                self.hub.git, self.hub, self.hub.source, self.hub.source,
+                [release.CI_CONTEXT], source_provenance=provenance,
+            )
+        self.assertEqual(replayed_checks, checks)
+        self.assertEqual(replayed["substantive_rule_suite"], provenance["rule_suite"])
+
+        legacy = {key: value for key, value in provenance.items() if key != "rule_suite"}
+        with patch.object(self.hub, "rule_suites", side_effect=AssertionError(
+                "schema 2 replay must not invent a merge-suite receipt")):
+            old_replay, _ = release._verify_source_eligibility(
+                self.hub.git, self.hub, self.hub.source, self.hub.source,
+                [release.CI_CONTEXT], source_provenance=legacy,
+            )
+        self.assertIsNone(old_replay["substantive_rule_suite"])
+
+        self.hub.rules.ruleset["bypass_actors"] = [{"actor_id": release.OWNER_ID}]
+        with self.assertRaises(release.ReleaseError):
+            release._verify_source_eligibility(
+                self.hub.git, self.hub, self.hub.source, self.hub.source,
+                [release.CI_CONTEXT], source_provenance=legacy,
+            )
+        self.hub.rules.ruleset["bypass_actors"] = []
+
+        altered = json.loads(json.dumps(provenance))
+        altered["rule_suite"]["after_sha"] = "e" * 40
+        with self.assertRaisesRegex(release.ReleaseError, "another source transition"):
+            release._verify_source_eligibility(
+                self.hub.git, self.hub, self.hub.source, self.hub.source,
+                [release.CI_CONTEXT], source_provenance=altered,
+            )
+
+    def test_protected_main_source_fails_closed_without_policy_owner_or_exact_ci(self):
+        with patch.object(self.hub, "rulesets", return_value=[]), \
+                self.assertRaisesRegex(release.ReleaseError, "No active ruleset"):
+            self._protected_source()
+
+        with patch.dict(self.hub.prs[1], {"merged_by": {"id": 17}}), \
+                self.assertRaisesRegex(release.ReleaseError, "Owner merge"):
+            self._protected_source()
+
+        wrong_check = [{
+            "name": release.CI_CONTEXT, "state": "SUCCESS", "bucket": "pass",
+            "workflow": "CI", "link": release._run_url(self.hub.repository, "999/job/999"),
+        }]
+        with patch.object(self.hub, "command", return_value=json.dumps(wrong_check)), \
+                self.assertRaises(release.ReleaseError):
+            self._protected_source()
+
+        head = self.hub.prs[1]["head"]["sha"]
+        for reviews in (
+            [{"id": 71, "user": {"id": 18}, "state": "APPROVED",
+              "commit_id": "f" * 40, "submitted_at": "2026-01-01T12:00:00Z"}],
+            [{"id": 72, "user": {"id": 18}, "state": "APPROVED",
+              "commit_id": head, "submitted_at": "2026-01-02T01:00:00Z"}],
+            [{"id": 73, "user": {"id": 18}, "state": "APPROVED",
+              "commit_id": head, "submitted_at": "2026-01-01T12:00:00Z"},
+             {"id": 74, "user": {"id": 18}, "state": "CHANGES_REQUESTED",
+              "commit_id": head, "submitted_at": "2026-01-01T13:00:00Z"}],
+        ):
+            with self.subTest(reviews=reviews), patch.object(self.hub, "reviews", {1: reviews}), \
+                    self.assertRaisesRegex(release.ReleaseError, "independent approval"):
+                self._protected_source()
+
+    def test_initial_host_compatibility_remains_separate_from_source_trust(self):
+        source, _ = self._protected_source()
+        tree = source["substantive_tree"]
+        issue_url = f"https://api.github.com/repos/{self.hub.repository}/issues/{release.QUALIFICATION_ISSUE}"
+        self.hub.compatibility_comments = [{
+            "id": 42, "user": self.hub.owner, "issue_url": issue_url,
+            "body": f"Compatibility PASS {tree} ChatGPT Workspace and Codex\nChecked both hosts.",
+        }]
+        disposition = self.controller._compatibility(source, self.hub.source, "historical-tags-only")
+        evidence = source["compatibility_evidence"]
+        self.assertEqual(disposition, "focused-pass:issuecomment-42")
+        self.assertEqual(evidence["affected_hosts"], ["ChatGPT Workspace", "Codex"])
+        self.assertIsNone(evidence["baseline_sha"])
+
+        self.hub.compatibility_comments[0]["body"] = f"Compatibility PASS {tree} Codex\nChecked one host."
+        source.pop("compatibility_evidence")
+        with self.assertRaisesRegex(release.ReleaseError, "missing or ambiguous"):
+            self.controller._compatibility(source, self.hub.source, "historical-tags-only")
+
+    def test_changed_and_unchanged_host_contracts_use_durable_exact_evidence(self):
+        source, _ = self._protected_source()
+        git = self.hub.git
+        baseline_sha = self.hub.source
+        baseline_tree = git.tree(baseline_sha)
+        path = f"{release.PACKAGE}/skills/{release.SKILLS[0]}/agents/openai.yaml"
+        changed_tree = git.write_tree(baseline_sha, {path: b"synthetic host discovery change\n"})
+        changed_sha = git.commit_tree(changed_tree, [baseline_sha], "Change host discovery contract")
+        source["substantive_tree"] = git.tree(changed_sha)
+        issue_url = f"https://api.github.com/repos/{self.hub.repository}/issues/{release.QUALIFICATION_ISSUE}"
+        self.hub.compatibility_comments = [{
+            "id": 43, "user": self.hub.owner, "issue_url": issue_url,
+            "body": f"Compatibility PASS {git.tree(changed_sha)} ChatGPT Workspace and Codex\nChecked both hosts.",
+        }]
+        baseline = (baseline_sha, "v1.0.0", "source-identity", baseline_tree)
+        with patch.object(self.controller, "_first_qualified_compatibility_baseline", return_value=baseline):
+            disposition = self.controller._compatibility(
+                source, changed_sha, "qualified-and-promoted",
+            )
+        evidence = source["compatibility_evidence"]
+        self.assertEqual(disposition, "focused-pass:issuecomment-43")
+        self.assertEqual(evidence["affected_hosts"], ["ChatGPT Workspace", "Codex"])
+
+        self.hub.compatibility_comments.clear()
+        original_api = self.hub.api
+
+        def no_comment_refetch(path, **kwargs):
+            if f"/issues/{release.QUALIFICATION_ISSUE}/comments" in path:
+                raise AssertionError("Replay must use the sealed compatibility snapshot")
+            return original_api(path, **kwargs)
+
+        with patch.object(self.controller, "_first_qualified_compatibility_baseline", return_value=baseline), \
+                patch.object(self.hub, "api", side_effect=no_comment_refetch):
+            self.assertEqual(
+                self.controller._compatibility(
+                    source, changed_sha, "qualified-and-promoted",
+                    compatibility_evidence=evidence,
+                ),
+                disposition,
+            )
+
+        unchanged = dict(source, substantive_tree=git.tree(baseline_sha))
+        with patch.object(self.controller, "_first_qualified_compatibility_baseline", return_value=baseline):
+            self.assertEqual(
+                self.controller._compatibility(unchanged, baseline_sha, "qualified-and-promoted"),
+                release.COMPATIBILITY_DISPOSITION,
+            )
+        self.assertEqual(unchanged["compatibility_evidence"]["affected_hosts"], [])
+
+    def _fail_first_catalog_check_for_hold(self, hub):
+        wait_for_checks = hub.wait_for_required_checks
+        failed_prs = []
+
+        def fail_catalog_check(pr, required):
+            if (hub.prs[pr].get("title") == "chore(catalog): promote v1.1.0"
+                    and not failed_prs):
+                self.assertIn(release.CI_CONTEXT, required)
+                base = hub.prs[pr]["base"]["sha"]
+                head = hub.prs[pr]["head"]["sha"]
+                integration = hub.git.commit_tree(
+                    hub.git.tree(head), [base, head], "Synthetic PR CI",
+                )
+                with patch.dict(
+                    os.environ, {"RELEASE_COMPATIBILITY_HOLD": "synthetic emergency hold"},
+                ):
+                    with self.assertRaisesRegex(
+                        release.ReleaseError,
+                        "Outstanding host compatibility evidence blocks promotion",
+                    ):
+                        hub.catalog_ci(base, integration)
+                failed_prs.append(pr)
+                run_id, job_id = 100 + pr, 200 + pr
+                hub.checks[pr][0].update(state="FAILURE", bucket="fail")
+                hub.native[f"actions/runs/{run_id}"]["conclusion"] = "failure"
+                hub.native[f"actions/jobs/{job_id}"]["conclusion"] = "failure"
+                hub.native[f"check-runs/{job_id}"]["conclusion"] = "failure"
+                raise release.ReleaseError(
+                    "required check failed while compatibility hold was active",
+                )
+            return wait_for_checks(pr, required)
+
+        return failed_prs, fail_catalog_check
+
+    def _assert_catalog_pr_matches_release(self, hub, pr_number, release_item, record):
+        pr = hub.prs[pr_number]
+        self.assertEqual(pr["title"], "chore(catalog): promote v1.1.0")
+        for expected in (
+            f"Release: `{record['version']}` (ID `{release_item['id']}`)",
+            f"Target candidate: `{record['candidate_sha']}` / tree `{record['candidate_tree']}`",
+            f"Selected source: `{record['source_sha']}` / tree `{record['source_tree']}`",
+            f"Preparation PR: #{record['preparation_pr']}; qualification Check Run `"
+            f"{record['preparation_check_run']}`",
+        ):
+            self.assertIn(expected, pr["body"])
+        return pr
+
+    def _assert_failed_catalog_pr_matches_release(self, hub, pr_number, release_item, record):
+        pr = self._assert_catalog_pr_matches_release(hub, pr_number, release_item, record)
+        self.assertEqual(pr["state"], "open")
+        run = hub.native[f"actions/runs/{100 + pr_number}"]
+        self.assertEqual(run["run_attempt"], 1)
+        self.assertEqual(run["conclusion"], "failure")
+
+    def _close_failed_catalog_pr(self, hub, pr_number):
+        hub.close_pull_request(pr_number)
+        self.assertEqual(hub.prs[pr_number]["state"], "closed")
+
+    def _assert_fresh_catalog_pr(self, hub, failed_pr_number, release_item, record):
+        self.assertEqual(hub.prs[failed_pr_number]["state"], "closed")
+        self.assertEqual(hub.checks[failed_pr_number][0]["state"], "FAILURE")
+        failed_check_run = hub.native[f"check-runs/{200 + failed_pr_number}"]
+        self.assertEqual(failed_check_run["conclusion"], "failure")
+        replacements = [
+            pr for pr in hub.prs.values()
+            if pr.get("title") == "chore(catalog): promote v1.1.0"
+            and pr["number"] != failed_pr_number
+        ]
+        self.assertEqual(len(replacements), 1)
+        replacement = replacements[0]
+        self.assertTrue(replacement.get("merged_at"))
+        self._assert_catalog_pr_matches_release(
+            hub, replacement["number"], release_item, record,
+        )
+        check = hub.checks[replacement["number"]][0]
+        self.assertEqual(check["state"], "SUCCESS")
+        failed_run_id = 100 + failed_pr_number
+        fresh_run_id = 100 + replacement["number"]
+        self.assertNotEqual(fresh_run_id, failed_run_id)
+        fresh_run = hub.native[f"actions/runs/{fresh_run_id}"]
+        self.assertEqual(fresh_run["run_attempt"], 1)
+        self.assertEqual(fresh_run["head_sha"], replacement["head"]["sha"])
+        return replacement
 
 
 
@@ -3480,6 +4204,46 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(hub.prs[4]["merged_at"])
         self.assertEqual(len(hub.prs), 4)
         self.assertNotIn("concurrent", git(self.root, "ls-tree", "-r", "v1.1.0"))
+
+    def test_publish_replaces_catalog_pr_after_hold_fails_original_ci(self):
+        hub = self.hub
+        failed_prs, fail_check = self._fail_first_catalog_check_for_hold(hub)
+        publisher = Mock(wraps=hub.publish)
+
+        with patch.object(hub, "publish", publisher):
+            with (patch.object(hub, "wait_for_required_checks", side_effect=fail_check),
+                  self.assertRaisesRegex(
+                      release.ReleaseError,
+                      "required check failed while compatibility hold was active",
+                  )):
+                self.controller.prepare("1.1.0", None, "publish")
+
+            self.assertEqual(len(failed_prs), 1)
+            failed_number = failed_prs[0]
+            published = next(
+                item for item in hub.releases.values()
+                if item.get("tag_name") == "v1.1.0"
+            )
+            record = release.parse_release_record(published["body"])
+            self._assert_failed_catalog_pr_matches_release(
+                hub, failed_number, published, record,
+            )
+            self.assertEqual(hub.checks[failed_number][0]["state"], "FAILURE")
+            self._close_failed_catalog_pr(hub, failed_number)
+
+            hub.start(45, "publish")
+            publisher.side_effect = AssertionError("Recovery must not republish")
+            self.controller.prepare("1.1.0", record["source_sha"], "publish")
+
+            self.assertEqual(hub.prs[failed_number]["state"], "closed")
+            self._assert_fresh_catalog_pr(hub, failed_number, published, record)
+            publisher.assert_called_once()
+
+        published_again = [
+            item for item in hub.releases.values()
+            if item.get("tag_name") == "v1.1.0"
+        ]
+        self.assertEqual([item["id"] for item in published_again], [published["id"]])
 
     def test_cli_requires_repository_and_reports_failed_authority(self):
         hub = self.hub
@@ -4285,6 +5049,50 @@ class LifecycleTests(unittest.TestCase):
             with patch.dict(run, change), self.assertRaises(release.ReleaseError):
                 hub.catalog_ci(hub.prs[3]["base"]["sha"], hub.git.resolve("HEAD"))
 
+    def test_d17_replaces_catalog_pr_after_hold_fails_original_ci(self):
+        hub = self.hub
+        later = hub.git.commit_tree(hub.git.tree(hub.source), [hub.source], "Later main")
+        git(self.root, "update-ref", "refs/heads/main", later)
+        hub.start(44, "draft")
+        draft = self.controller.prepare("1.1.0", hub.source, "draft")
+        hub.publish_fixture(2)
+        record = release.parse_release_record(draft["body"])
+        args = (
+            2, "v1.1.0", draft["target_commitish"],
+            int(record["preparation_pr"]), int(record["preparation_check_run"]),
+        )
+        hub.start(46, "reconcile")
+
+        failed_prs, fail_check = self._fail_first_catalog_check_for_hold(hub)
+        with (patch.object(hub, "wait_for_required_checks", side_effect=fail_check),
+              patch.object(hub, "publish", side_effect=AssertionError("D17 must not publish")),
+              self.assertRaisesRegex(
+                  release.ReleaseError,
+                  "required check failed while compatibility hold was active",
+              )):
+            self.controller.reconcile_published(*args)
+
+        self.assertEqual(len(failed_prs), 1)
+        failed_number = failed_prs[0]
+        published = hub.releases[2]
+        self._assert_failed_catalog_pr_matches_release(
+            hub, failed_number, published, record,
+        )
+        self.assertEqual(hub.checks[failed_number][0]["state"], "FAILURE")
+        self._close_failed_catalog_pr(hub, failed_number)
+
+        hub.start(47, "reconcile")
+        with patch.object(hub, "publish", side_effect=AssertionError("D17 must not republish")):
+            result = self.controller.reconcile_published(*args)
+
+        self.assertIn("PASS", result["promotion"])
+        self.assertEqual(hub.prs[failed_number]["state"], "closed")
+        self._assert_fresh_catalog_pr(hub, failed_number, published, record)
+        self.assertEqual(hub.releases[2]["id"], published["id"])
+        self.assertEqual(hub.releases[2]["tag_name"], "v1.1.0")
+        self.assertFalse(hub.releases[2]["draft"])
+        self.assertTrue(hub.releases[2]["immutable"])
+
     def test_owner_direct_ui_with_native_notes_and_no_controller_record_in_body(self):
         hub = self.hub
         hub.start(44, "draft")
@@ -4337,11 +5145,11 @@ class LifecycleTests(unittest.TestCase):
                 hub.catalog_ci(hub.prs[3]["base"]["sha"], hub.git.resolve("HEAD"))
         self.assertEqual(hub.releases[9]["body"], "Owner notes")
 
-    def test_missing_acceptance_or_changed_host_contract_blocks_preparation(self):
+    def test_retired_acceptance_fields_do_not_bypass_changed_host_compatibility(self):
         for field in ("independent_review", "orchestrator_inspection", "tree", "compatibility"):
             with self.subTest(field=field), patch.dict(self.hub.acceptance, {field: "unknown"}):
-                with self.assertRaises(release.ReleaseError):
-                    self.controller.prepare("1.1.0", None, "publish")
+                source, _ = self._protected_source()
+                self.assertEqual(source["source_mode"], "protected-main")
         git_repo = self.hub.git
         changed = git_repo.write_tree(self.hub.source, {
             f"{release.PACKAGE}/skills/gpt-repo-mcp/agents/openai.yaml": b"changed"})
