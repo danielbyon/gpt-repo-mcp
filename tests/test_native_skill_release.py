@@ -2081,11 +2081,15 @@ class RecoveryAndPromotionTests(unittest.TestCase):
             original_run = controller.git.run
             controller.git.run = lambda *args, **kwargs: "" if args[:1] == ("fetch",) else original_run(*args, **kwargs)
             prepared, _, record = self._record_body()
-            result = controller.promote({
-                "id": 81, "tag_name": "v1.1.0", "resolved_target_sha": prepared.candidate_sha,
-                "author": {"login": "github-actions[bot]"},
-                "preparation_record": record, "attestation_result": "verified",
-            }, record["source_sha"], [])
+            result = controller.promote(
+                {
+                    "id": 81, "tag_name": "v1.1.0",
+                    "resolved_target_sha": prepared.candidate_sha,
+                    "author": {"login": "github-actions[bot]"},
+                    "preparation_record": record, "attestation_result": "verified",
+                },
+                record["source_sha"], [], controller_run_id="test-run-81",
+            )
             self.assertIn("BLOCKED", result["promotion"])
             controller.github.list_pull_requests.assert_called_once_with()
 
@@ -2139,7 +2143,9 @@ class RecoveryAndPromotionTests(unittest.TestCase):
             original_run = controller.git.run
             controller.git.run = lambda *args, **kwargs: "" if args[:1] == ("fetch",) else original_run(*args, **kwargs)
 
-            result = controller.promote(release_record, record["source_sha"], [])
+            result = controller.promote(
+                release_record, record["source_sha"], [], controller_run_id="test-run-99",
+            )
 
             self.assertIn("source is behind or not descended", result["promotion"])
             controller.github.close_pull_request.assert_called_once_with(99)
@@ -3294,6 +3300,7 @@ class ControlledGitHub(release.GitHub):
         self.root = root
         self.git = release.GitRepository(root)
         self.prs, self.releases, self.native, self.checks = {}, {}, {}, {}
+        self.issued_check_run_ids = set()
         self.rule_suite_summaries = []
         self.rule_suite_details = {}
         self.compatibility_comments = []
@@ -3560,6 +3567,9 @@ class ControlledGitHub(release.GitHub):
             assert token == "app"
             number = {release.PUBLICATION_CHECK: 400, "Native Skill catalog publication evidence": 500}.get(
                 body["name"], 300) + len(self.prs)
+            while number in self.issued_check_run_ids or f"check-runs/{number}" in self.native:
+                number += 1
+            self.issued_check_run_ids.add(number)
             self.native[f"check-runs/{number}"] = dict(body, id=number, app={"id": 19})
             return self.native[f"check-runs/{number}"]
         if key.startswith("git/ref/tags/"):
@@ -3953,6 +3963,12 @@ class LifecycleTests(unittest.TestCase):
         hub.close_pull_request(pr_number)
         self.assertEqual(hub.prs[pr_number]["state"], "closed")
 
+    def _fixed_git_commit_timestamps(self):
+        return patch.dict(os.environ, {
+            "GIT_AUTHOR_DATE": "@1797645000 +0000",
+            "GIT_COMMITTER_DATE": "@1797645000 +0000",
+        })
+
     def _assert_fresh_catalog_pr(self, hub, failed_pr_number, release_item, record):
         self.assertEqual(hub.prs[failed_pr_number]["state"], "closed")
         self.assertEqual(hub.checks[failed_pr_number][0]["state"], "FAILURE")
@@ -3966,6 +3982,11 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(len(replacements), 1)
         replacement = replacements[0]
         self.assertTrue(replacement.get("merged_at"))
+        failed_head = hub.prs[failed_pr_number]["head"]["sha"]
+        replacement_head = replacement["head"]["sha"]
+        self.assertNotEqual(replacement_head, failed_head)
+        self.assertEqual(hub.git.tree(replacement_head), hub.git.tree(failed_head))
+        self.assertEqual(hub.git.parents(replacement_head), hub.git.parents(failed_head))
         self._assert_catalog_pr_matches_release(
             hub, replacement["number"], release_item, record,
         )
@@ -4211,12 +4232,13 @@ class LifecycleTests(unittest.TestCase):
         publisher = Mock(wraps=hub.publish)
 
         with patch.object(hub, "publish", publisher):
-            with (patch.object(hub, "wait_for_required_checks", side_effect=fail_check),
-                  self.assertRaisesRegex(
-                      release.ReleaseError,
-                      "required check failed while compatibility hold was active",
-                  )):
-                self.controller.prepare("1.1.0", None, "publish")
+            with self._fixed_git_commit_timestamps():
+                with (patch.object(hub, "wait_for_required_checks", side_effect=fail_check),
+                      self.assertRaisesRegex(
+                          release.ReleaseError,
+                          "required check failed while compatibility hold was active",
+                      )):
+                    self.controller.prepare("1.1.0", None, "publish")
 
             self.assertEqual(len(failed_prs), 1)
             failed_number = failed_prs[0]
@@ -4230,15 +4252,123 @@ class LifecycleTests(unittest.TestCase):
             )
             self.assertEqual(hub.checks[failed_number][0]["state"], "FAILURE")
             self._close_failed_catalog_pr(hub, failed_number)
+            failed_head = hub.prs[failed_number]["head"]["sha"]
 
             hub.start(45, "publish")
             publisher.side_effect = AssertionError("Recovery must not republish")
-            self.controller.prepare("1.1.0", record["source_sha"], "publish")
+            with self._fixed_git_commit_timestamps():
+                self.controller.prepare("1.1.0", record["source_sha"], "publish")
 
             self.assertEqual(hub.prs[failed_number]["state"], "closed")
-            self._assert_fresh_catalog_pr(hub, failed_number, published, record)
+            replacement = self._assert_fresh_catalog_pr(hub, failed_number, published, record)
+            self.assertEqual(
+                git(self.root, "show", "-s", "--format=%s", failed_head),
+                "chore(catalog): promote v1.1.0 run=44",
+            )
+            self.assertEqual(
+                git(self.root, "show", "-s", "--format=%s", replacement["head"]["sha"]),
+                "chore(catalog): promote v1.1.0 run=45",
+            )
             publisher.assert_called_once()
 
+        published_again = [
+            item for item in hub.releases.values()
+            if item.get("tag_name") == "v1.1.0"
+        ]
+        self.assertEqual([item["id"] for item in published_again], [published["id"]])
+
+    def test_publish_recovers_after_catalog_check_run_response_is_lost(self):
+        hub = self.hub
+        api = hub.api
+        app_posts = []
+
+        def lose_first_catalog_response(path, **kwargs):
+            result = api(path, **kwargs)
+            body = kwargs.get("body") or {}
+            if (path.endswith("/check-runs") and kwargs.get("method") == "POST"
+                    and body.get("name") == "Native Skill catalog publication evidence"):
+                app_posts.append({"id": result["id"], "head": body["head_sha"]})
+                if len(app_posts) == 1:
+                    raise release.GitHubAPIError("POST", path, "app", 502)
+            return result
+
+        publisher = Mock(wraps=hub.publish)
+        with (patch.object(hub, "publish", publisher),
+              self._fixed_git_commit_timestamps(),
+              patch.object(hub, "api", side_effect=lose_first_catalog_response)):
+            with self.assertRaisesRegex(release.GitHubAPIError, "HTTP 502"):
+                self.controller.prepare("1.1.0", None, "publish")
+
+            published = next(
+                item for item in hub.releases.values()
+                if item.get("tag_name") == "v1.1.0"
+            )
+            self.assertFalse(published["draft"])
+            self.assertTrue(published["immutable"])
+            record = release.parse_release_record(published["body"])
+            self.assertEqual(
+                git(self.root, "show", "-s", "--format=%s", app_posts[0]["head"]),
+                "chore(catalog): promote v1.1.0 run=44",
+            )
+            self.assertEqual(
+                hub.native[f"check-runs/{app_posts[0]['id']}"]["head_sha"],
+                app_posts[0]["head"],
+            )
+            self.assertFalse(any(
+                pr.get("title") == "chore(catalog): promote v1.1.0"
+                for pr in hub.prs.values()
+            ))
+
+            duplicate_id = 999_999
+            duplicate = dict(
+                hub.native[f"check-runs/{app_posts[0]['id']}"],
+                id=duplicate_id,
+                external_id="catalog:conflicting-receipt",
+            )
+            hub.native[f"check-runs/{duplicate_id}"] = duplicate
+            try:
+                with self.assertRaisesRegex(
+                    release.ReleaseError,
+                    "Missing or ambiguous App publication evidence",
+                ):
+                    self.controller._catalog_authority(
+                        {**published, "preparation_record": record}, app_posts[0]["head"],
+                    )
+            finally:
+                del hub.native[f"check-runs/{duplicate_id}"]
+
+            hub.start(45, "publish")
+            self.controller.prepare("1.1.0", record["source_sha"], "publish")
+            publisher.assert_called_once()
+
+        self.assertEqual(len(app_posts), 2)
+        self.assertNotEqual(app_posts[0]["id"], app_posts[1]["id"])
+        self.assertNotEqual(app_posts[0]["head"], app_posts[1]["head"])
+        self.assertEqual(
+            git(self.root, "show", "-s", "--format=%s", app_posts[1]["head"]),
+            "chore(catalog): promote v1.1.0 run=45",
+        )
+        for post in app_posts:
+            matching = [
+                row for row in hub.native.values()
+                if row.get("name") == "Native Skill catalog publication evidence"
+                and row.get("head_sha") == post["head"]
+                and release._check_app_id(row) == 19
+            ]
+            self.assertEqual([row["id"] for row in matching], [post["id"]])
+
+        catalog_prs = [
+            pr for pr in hub.prs.values()
+            if pr.get("title") == "chore(catalog): promote v1.1.0"
+        ]
+        self.assertEqual(len(catalog_prs), 1)
+        replacement = catalog_prs[0]
+        self.assertTrue(replacement.get("merged_at"))
+        self.assertEqual(replacement["head"]["sha"], app_posts[1]["head"])
+        fresh_run = hub.native[f"actions/runs/{100 + replacement['number']}"]
+        self.assertEqual(fresh_run["run_attempt"], 1)
+        self.assertEqual(fresh_run["head_sha"], replacement["head"]["sha"])
+        self.assertEqual(hub.checks[replacement["number"]][0]["state"], "SUCCESS")
         published_again = [
             item for item in hub.releases.values()
             if item.get("tag_name") == "v1.1.0"
@@ -5065,6 +5195,7 @@ class LifecycleTests(unittest.TestCase):
 
         failed_prs, fail_check = self._fail_first_catalog_check_for_hold(hub)
         with (patch.object(hub, "wait_for_required_checks", side_effect=fail_check),
+              self._fixed_git_commit_timestamps(),
               patch.object(hub, "publish", side_effect=AssertionError("D17 must not publish")),
               self.assertRaisesRegex(
                   release.ReleaseError,
@@ -5080,14 +5211,24 @@ class LifecycleTests(unittest.TestCase):
         )
         self.assertEqual(hub.checks[failed_number][0]["state"], "FAILURE")
         self._close_failed_catalog_pr(hub, failed_number)
+        failed_head = hub.prs[failed_number]["head"]["sha"]
 
         hub.start(47, "reconcile")
-        with patch.object(hub, "publish", side_effect=AssertionError("D17 must not republish")):
+        with (self._fixed_git_commit_timestamps(),
+              patch.object(hub, "publish", side_effect=AssertionError("D17 must not republish"))):
             result = self.controller.reconcile_published(*args)
 
         self.assertIn("PASS", result["promotion"])
         self.assertEqual(hub.prs[failed_number]["state"], "closed")
-        self._assert_fresh_catalog_pr(hub, failed_number, published, record)
+        replacement = self._assert_fresh_catalog_pr(hub, failed_number, published, record)
+        self.assertEqual(
+            git(self.root, "show", "-s", "--format=%s", failed_head),
+            "chore(catalog): promote v1.1.0 run=46",
+        )
+        self.assertEqual(
+            git(self.root, "show", "-s", "--format=%s", replacement["head"]["sha"]),
+            "chore(catalog): promote v1.1.0 run=47",
+        )
         self.assertEqual(hub.releases[2]["id"], published["id"])
         self.assertEqual(hub.releases[2]["tag_name"], "v1.1.0")
         self.assertFalse(hub.releases[2]["draft"])

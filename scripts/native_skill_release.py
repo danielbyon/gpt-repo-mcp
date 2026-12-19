@@ -3465,7 +3465,10 @@ class ReleaseController:
         if verified["preparation_record"] != record:
             raise ReleaseError("Publication differs from the authorized preparation")
         verified["publication_actor"] = actor
-        disposition = self.promote(verified, record["source_sha"], required)
+        disposition = self.promote(
+            verified, record["source_sha"], required,
+            controller_run_id=str(run["id"]),
+        )
         self._summary(disposition)
         return verified
 
@@ -3817,7 +3820,10 @@ class ReleaseController:
                 "release_id": existing["id"], "tag": tag, "target": target}),
 
         }
-        self._summary(self.promote(native, source_sha, required))
+        self._summary(self.promote(
+            native, source_sha, required,
+            controller_run_id=str(run["id"]),
+        ))
         return native
 
     def reconcile_published(self, release_id: int, tag: str, target_sha: str,
@@ -3857,7 +3863,10 @@ class ReleaseController:
             "run_attempt": run["run_attempt"],
             "original_ui_actor": "not observed",
         }
-        disposition = self.promote(release, record["source_sha"], required)
+        disposition = self.promote(
+            release, record["source_sha"], required,
+            controller_run_id=str(run["id"]),
+        )
         disposition.update({"d17_run_id": run["id"], "d17_run_attempt": run["run_attempt"],
                             "release_id": release_id, "tag": tag,
                             "target_sha": target_sha, "preparation_pr": preparation_pr,
@@ -3926,7 +3935,10 @@ class ReleaseController:
             "controller_sha": current["head_sha"],
             "run_attempt": source["run_attempt"],
         }
-        disposition = self.promote(verified, record["source_sha"], required)
+        disposition = self.promote(
+            verified, record["source_sha"], required,
+            controller_run_id=str(current["id"]),
+        )
         disposition.update({"relay_run_id": source_run_id,
                             "relay_run_attempt": source["run_attempt"],
                             "controller_run_id": current["id"]})
@@ -4684,14 +4696,14 @@ class ReleaseController:
             raise ReleaseError("Catalog release is no longer the latest published release")
 
     def promote(self, release: dict[str, Any], source_sha: str,
-                required: list[str]) -> dict[str, Any]:
+                required: list[str], *, controller_run_id: str) -> dict[str, Any]:
         self._check_hold()
         record = release["preparation_record"]
         version = Version.parse(record["version"].removeprefix("v"))
         body = _promotion_pr_body(
             record, release, release.get("attestation_result", "verified"),
         )
-        run_id = os.environ.get("GITHUB_RUN_ID", "run")
+        run_id = controller_run_id
         prior_pr: dict[str, Any] | None = None
         for refresh in range(2):
             self.git.run("fetch", "origin", "+refs/heads/main:refs/remotes/origin/main", "--tags")
@@ -4760,8 +4772,9 @@ class ReleaseController:
             if recovered_pr is not None:
                 pr, commit = recovered_pr
             else:
+                # A new controller run must have its own commit when tree and timestamp match.
                 commit = self.git.commit_tree(
-                    tree, [base_sha], f"chore(catalog): promote v{version}",
+                    tree, [base_sha], f"chore(catalog): promote v{version} run={run_id}",
                 )
                 suffix = "" if refresh == 0 else f"-refresh-{refresh}"
                 branch = f"skill-release/catalog-v{version}-{run_id}{suffix}"
