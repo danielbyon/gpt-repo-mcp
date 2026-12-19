@@ -1,0 +1,29 @@
+name: Native Skill release event relay
+run-name: release-id=${{ github.event.release.id }} tag=${{ github.event.release.tag_name }}
+
+on:
+  release:
+    types:
+      - published
+
+permissions: {}
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Record native publication provenance without credentials
+        env:
+          EVENT_PATH: ${{ github.event_path }}
+        run: |
+          set -euo pipefail
+          jq '{
+            release_id: .release.id,
+            tag_name: .release.tag_name,
+            target_commitish: .release.target_commitish,
+            draft: .release.draft,
+            release_author: {login: .release.author.login, id: .release.author.id},
+            sender: {login: .sender.login, id: .sender.id}
+          }' "$EVENT_PATH" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,211 @@
+"""Check the committed portable package and catalog references without installing it."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+import unittest
+
+from jsonschema.exceptions import ValidationError
+from jsonschema.validators import validator_for
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = Path('plugins/gpt-repo-mcp')
+ACTIVE_VERSION = json.loads((ROOT / PACKAGE / 'plugin.json').read_text())['version']
+SKILLS = ('gpt-repo-mcp',)
+SKILL_REFERENCES = (
+    'discovery-and-identity.md',
+    'registration.md',
+    'activation-and-recovery.md',
+    'repository-operations.md',
+    'troubleshooting.md',
+)
+CATALOGS = ('.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json')
+REPOSITORY = 'https://github.com/danielbyon/gpt-repo-mcp.git'
+PLUGIN_SCHEMA_PATH = Path('tests/fixtures/agent-plugin-schema-1.0.0.json')
+MARKETPLACE_NAME = 'danielbyon-gpt-repo-mcp'
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(['git', *args], cwd=root, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def validate_catalog_metadata(catalog: dict, surface: str) -> None:
+    """Check the native catalog fields required by each host's format."""
+    if catalog.get('name') != MARKETPLACE_NAME or not isinstance(catalog.get('plugins'), list):
+        raise ValueError('Expected the stable marketplace name and a plugin list')
+    if surface == 'codex':
+        if catalog.get('interface', {}).get('displayName') != 'GPT Repo MCP':
+            raise ValueError('Codex marketplace display name is missing or incorrect')
+    elif surface == 'claude':
+        if catalog.get('owner', {}).get('name') != 'danielbyon':
+            raise ValueError('Claude marketplace owner is missing or incorrect')
+    else:
+        raise ValueError(f'Unsupported catalog surface: {surface}')
+
+    for entry in catalog['plugins']:
+        if not isinstance(entry, dict) or not isinstance(entry.get('name'), str) or not entry['name']:
+            raise ValueError('Catalog plugin entry needs a name')
+        if not isinstance(entry.get('source'), dict):
+            raise ValueError('Catalog plugin entry needs a source object')
+        if surface == 'codex':
+            if entry['name'] != 'gpt-repo-mcp':
+                raise ValueError('Codex catalog contains an unexpected plugin entry')
+            source = entry['source']
+            ref = source.get('ref')
+            if not isinstance(ref, str) or re.fullmatch(
+                r'v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)', ref
+            ) is None:
+                raise ValueError('Codex plugin source ref must be a final vX.Y.Z tag')
+            expected_source = {
+                'source': 'git-subdir',
+                'url': REPOSITORY,
+                'path': './plugins/gpt-repo-mcp',
+                'ref': ref,
+            }
+            if source != expected_source:
+                raise ValueError('Codex plugin source must use the canonical repository and package path')
+            policy = entry.get('policy')
+            if not isinstance(policy, dict) or not all(
+                isinstance(policy.get(field), str) and policy[field]
+                for field in ('installation', 'authentication')
+            ):
+                raise ValueError('Codex plugin entry needs installation and authentication policy')
+            if not isinstance(entry.get('category'), str) or not entry['category']:
+                raise ValueError('Codex plugin entry needs a category')
+
+
+class NativePluginTests(unittest.TestCase):
+    def test_portable_package_contains_only_manifest_skills_and_presentation_metadata(self):
+        package = ROOT / PACKAGE
+        self.assertTrue((package / 'plugin.json').is_file(), 'Portable manifest is missing')
+        manifest = json.loads((package / 'plugin.json').read_text())
+        self.assertEqual(manifest['name'], 'gpt-repo-mcp')
+        self.assertRegex(manifest['version'], r'^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$')
+        schema = json.loads((ROOT / PLUGIN_SCHEMA_PATH).read_text())
+        self.assertEqual(manifest['$schema'], schema['$id'])
+        validator = validator_for(schema)
+        validator.check_schema(schema)
+        manifest_validator = validator(schema)
+        manifest_validator.validate(manifest)
+        invalid_manifest = dict(manifest, unexpected='not allowed by the standard schema')
+        with self.assertRaises(ValidationError):
+            manifest_validator.validate(invalid_manifest)
+        expected = {'plugin.json'} | {
+            f'skills/{name}/{file}' for name in SKILLS
+            for file in ('SKILL.md', 'agents/openai.yaml')
+        } | {
+            f'skills/{name}/references/{reference}'
+            for name in SKILLS for reference in SKILL_REFERENCES
+        }
+        self.assertEqual(
+            {p.relative_to(package).as_posix() for p in package.rglob('*') if p.is_file()},
+            expected,
+        )
+        self.assertFalse(any(p.is_symlink() for p in package.rglob('*')))
+
+    def test_skill_identity_matches_manifest_and_preserves_stable_ids(self):
+        package = ROOT / PACKAGE
+        self.assertTrue(package.is_dir(), 'Canonical plugin package is missing')
+        for name in SKILLS:
+            with self.subTest(skill=name):
+                paths = [ROOT / path for path in git(
+                    ROOT, 'ls-files', '--cached', '--others', '--exclude-standard',
+                    f'*/{name}/SKILL.md',
+                ).splitlines() if (ROOT / path).is_file()]
+                self.assertEqual(paths, [package / 'skills' / name / 'SKILL.md'])
+                skill = paths[0].read_text()
+                valid, message = runpy.run_path(
+                    str(ROOT / 'scripts/vendor/quick_validate.py'))['validate_skill'](paths[0].parent)
+                self.assertTrue(valid, message)
+                frontmatter = yaml.safe_load(skill.split('---', 2)[1])
+                self.assertEqual(frontmatter['name'], name)
+                # The development identity is explicitly unreleased and derived
+                # from the shared package version, never a fabricated tag.
+                self.assertEqual(skill.count('Release SemVer:'), 1)
+                # Accept the development identity (explicitly unreleased) or the
+                # released identity. Preparation CI sees the released form after
+                # the controller strips the unreleased marker.
+                identity = f'Release SemVer: {ACTIVE_VERSION}'
+                self.assertTrue(
+                    identity + ' (unreleased' in skill
+                    or skill.splitlines().count(identity) == 1,
+                    'Skill identity is neither the development nor released form')
+                self.assertNotRegex(skill, r'\{\{(?:release_tag|source_revision|policy_revision|builder_revision)\}\}')
+                self.assertNotRegex(skill, r'(?m)^(?:Source|Policy|Builder) revision:')
+                metadata = yaml.safe_load((paths[0].parent / 'agents/openai.yaml').read_text())
+                self.assertTrue(metadata['interface']['short_description'])
+
+    def test_skill_references_resolve_and_stay_compact(self):
+        package = ROOT / PACKAGE
+        skill = (package / 'skills' / 'gpt-repo-mcp' / 'SKILL.md').read_text()
+        for reference in SKILL_REFERENCES:
+            with self.subTest(reference=reference):
+                self.assertIn(f'references/{reference}', skill)
+                self.assertTrue((package / 'skills' / 'gpt-repo-mcp' / 'references' / reference).is_file())
+        # The entry point stays compact; operational detail lives in references.
+        self.assertLess(len(skill.splitlines()), 140)
+
+    def test_catalogs_are_empty_or_qualified(self):
+        for catalog_path in CATALOGS:
+            with self.subTest(catalog=catalog_path):
+                catalog = json.loads((ROOT / catalog_path).read_text())
+                surface = 'claude' if catalog_path.startswith('.claude-plugin') else 'codex'
+                validate_catalog_metadata(catalog, surface)
+                plugins = catalog['plugins']
+                if surface == 'claude':
+                    # The Claude catalog stays empty until it is qualified.
+                    self.assertEqual(plugins, [])
+                else:
+                    # The Codex catalog is either an empty bootstrap or a promoted
+                    # qualified entry pinned to an immutable release tag.
+                    for entry in plugins:
+                        self.assertEqual(entry['name'], 'gpt-repo-mcp')
+
+    def test_codex_catalog_requires_canonical_source_metadata(self):
+        source = {
+            'source': 'git-subdir',
+            'url': REPOSITORY,
+            'path': './plugins/gpt-repo-mcp',
+            'ref': 'v1.2.3',
+        }
+
+        def make_catalog(plugin_source):
+            return {
+                'name': MARKETPLACE_NAME,
+                'interface': {'displayName': 'GPT Repo MCP'},
+                'plugins': [{
+                    'name': 'gpt-repo-mcp',
+                    'source': plugin_source,
+                    'policy': {'installation': 'manual', 'authentication': 'required'},
+                    'category': 'developer-tools',
+                }],
+            }
+
+        validate_catalog_metadata(make_catalog(source), 'codex')
+
+        invalid_sources = [
+            'git-subdir',
+            {**source, 'source': 'github'},
+            {**source, 'url': 'https://example.invalid/other.git'},
+            {**source, 'path': './other-package'},
+            {**source, 'ref': 'v1.2.3\n'},
+        ]
+        for invalid_source in invalid_sources:
+            with self.subTest(source=invalid_source):
+                with self.assertRaisesRegex(ValueError, 'source|final vX.Y.Z'):
+                    validate_catalog_metadata(make_catalog(invalid_source), 'codex')
+
+    def test_manifest_version_matches_package_version(self):
+        manifest = json.loads((ROOT / PACKAGE / 'plugin.json').read_text())
+        package = json.loads((ROOT / 'package.json').read_text())
+        self.assertEqual(manifest['version'], package['version'])
+
+
+if __name__ == '__main__':
+    unittest.main()

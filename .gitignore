@@ -39,3 +39,7 @@ config.local.json
 .idea/
 *.swp
 *.swo
+
+# Python release-controller validation artifacts
+__pycache__/
+*.pyc

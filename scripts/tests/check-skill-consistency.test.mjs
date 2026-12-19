@@ -1,0 +1,405 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  checkCliReferences,
+  checkSkillConsistency,
+  checkToolNames,
+} from "../check-skill-consistency.mjs";
+
+const referenceFiles = [
+  "references/discovery-and-identity.md",
+  "references/registration.md",
+  "references/activation-and-recovery.md",
+  "references/repository-operations.md",
+  "references/troubleshooting.md",
+];
+const roots = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function makeRoot(skillText, { registrySource, cliSource } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "skill-consistency-"));
+  roots.push(root);
+  const skillDir = join(root, "plugins/gpt-repo-mcp/skills/gpt-repo-mcp");
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, "SKILL.md"), skillText);
+  for (const reference of referenceFiles) {
+    const path = join(skillDir, reference);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "");
+  }
+
+  const cliPath = join(root, "src/cli/connect-gpt.ts");
+  mkdirSync(join(root, "src/cli"), { recursive: true });
+  writeFileSync(cliPath, cliSource ?? [
+    "const usage = [",
+    '  "  gpt-repo doctor",',
+    '  "  gpt-repo config reload",',
+    '].join("\\n");',
+    'if (command.name === "doctor") { return; }',
+    'if (args[0] !== "config") { throw new Error("unknown command"); }',
+    'if (args[1] === "reload") { return; }',
+  ].join("\n"));
+
+  if (registrySource !== undefined) {
+    const registryPath = join(root, "src/tools/registry.ts");
+    mkdirSync(join(root, "src/tools"), { recursive: true });
+    writeFileSync(registryPath, registrySource);
+  }
+  return root;
+}
+
+function makeCompleteRoot(skillText = [
+  "---",
+  "name: gpt-repo-mcp",
+  "description: checker fixture",
+  "---",
+  "<!-- activated-policy-identity -->",
+].join("\n")) {
+  const root = makeRoot(skillText, {
+    registrySource: 'export const CANONICAL_TOOL_ORDER = ["repo_known_tool"] as const;',
+  });
+  const packageManifest = { name: "gpt-repo-mcp", version: "1.2.3" };
+  writeFileSync(join(root, "package.json"), JSON.stringify(packageManifest));
+  const pluginManifestPath = join(root, "plugins/gpt-repo-mcp/plugin.json");
+  mkdirSync(dirname(pluginManifestPath), { recursive: true });
+  writeFileSync(pluginManifestPath, JSON.stringify(packageManifest));
+  const openaiYamlPath = join(
+    root,
+    "plugins/gpt-repo-mcp/skills/gpt-repo-mcp/agents/openai.yaml",
+  );
+  mkdirSync(dirname(openaiYamlPath), { recursive: true });
+  writeFileSync(openaiYamlPath, "display_name: GPT Repo MCP\nshort_description: Test fixture\n");
+  writeCodexCatalog(root, []);
+  return root;
+}
+
+function writeCodexCatalog(root, plugins) {
+  writeCodexCatalogText(root, JSON.stringify({
+    name: "danielbyon-gpt-repo-mcp",
+    interface: { displayName: "GPT Repo MCP" },
+    plugins,
+  }));
+}
+
+function writeCodexCatalogText(root, text) {
+  const catalogPath = join(root, ".agents/plugins/marketplace.json");
+  mkdirSync(dirname(catalogPath), { recursive: true });
+  writeFileSync(catalogPath, text);
+}
+
+describe("skill consistency command and tool extraction", () => {
+  it("rejects unknown nested config commands", () => {
+    const root = makeRoot("Use connect-gpt config misspelled.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill references unknown CLI command config misspelled");
+  });
+
+  it("does not treat a config subcommand as a top-level command", () => {
+    const root = makeRoot("Use connect-gpt reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill references unknown CLI command reload");
+  });
+
+  it("accepts an exact documented config command path", () => {
+    const root = makeRoot("Use connect-gpt config reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it("normalizes repeated spaces in a documented command path", () => {
+    const root = makeRoot("Use connect-gpt config  reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it("normalizes a wrapped documented command path", () => {
+    const root = makeRoot("Use connect-gpt config\n  reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it("does not treat a paragraph break as command whitespace", () => {
+    const root = makeRoot("Use connect-gpt config\n\n reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("skill references unknown CLI command");
+  });
+
+  it("rejects a paragraph break between connect-gpt and its command", () => {
+    const root = makeRoot("Use connect-gpt\n\n config reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain(
+      "skill separates connect-gpt from a CLI command with a paragraph break",
+    );
+  });
+
+  it("fails closed when CLI source is missing", () => {
+    const root = makeRoot("Use connect-gpt doctor.\n");
+    rmSync(join(root, "src/cli/connect-gpt.ts"));
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain(
+      "CLI source is missing; skill command references were not checked",
+    );
+  });
+
+  it("fails closed when no CLI command paths can be extracted", () => {
+    const root = makeRoot("Use connect-gpt doctor.\n");
+    writeFileSync(join(root, "src/cli/connect-gpt.ts"), "const cli = unavailable;");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("CLI command-path extraction found no commands");
+  });
+
+  it("does not accept a command path found only in a comment", () => {
+    const root = makeRoot("Use connect-gpt phantom.\n", {
+      cliSource: [
+        'const usage = ["  gpt-repo doctor"].join("\\n");',
+        '// if (command.name === "phantom") { return; }',
+      ].join("\n"),
+    });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill references unknown CLI command phantom");
+  });
+
+  it("fails closed when the canonical MCP registry cannot be extracted", () => {
+    const root = makeRoot("Use `repo_real_tool`.\n", {
+      registrySource: "export const CANONICAL_TOOL_ORDER = getToolNames();",
+    });
+    const failures = [];
+
+    checkToolNames(root, failures);
+
+    expect(failures).toContain(
+      "canonical MCP tool names could not be extracted; skill references were not checked",
+    );
+  });
+
+  it("does not accept a tool name found only in an array comment", () => {
+    const root = makeRoot("Use `repo_phantom_tool`.\n", {
+      registrySource: [
+        "export const CANONICAL_TOOL_ORDER = [",
+        '  "repo_real_tool",',
+        '  // "repo_phantom_tool",',
+        "] as const;",
+      ].join("\n"),
+    });
+    const failures = [];
+
+    checkToolNames(root, failures);
+
+    expect(failures).toContain("skill references unknown MCP tool repo_phantom_tool");
+  });
+
+  it("fails when the canonical MCP registry is missing", () => {
+    const root = makeRoot("Use `repo_real_tool`.\n");
+    const failures = [];
+
+    checkToolNames(root, failures);
+
+    expect(failures).toContain(
+      "canonical MCP tool registry is missing; skill references were not checked",
+    );
+  });
+
+  it("reports missing required Skill files without throwing", () => {
+    const root = makeCompleteRoot();
+    const skillPath = join(root, "plugins/gpt-repo-mcp/skills/gpt-repo-mcp/SKILL.md");
+    rmSync(skillPath);
+
+    expect(checkSkillConsistency(root)).toContain(
+      "missing skill entry point at plugins/gpt-repo-mcp/skills/gpt-repo-mcp/SKILL.md",
+    );
+  });
+
+  it("reports a missing required reference without throwing", () => {
+    const root = makeCompleteRoot();
+    const referencePath = join(
+      root,
+      "plugins/gpt-repo-mcp/skills/gpt-repo-mcp/references/troubleshooting.md",
+    );
+    rmSync(referencePath);
+
+    expect(checkSkillConsistency(root)).toContain(
+      "missing skill reference references/troubleshooting.md",
+    );
+  });
+
+  it.each([
+    ["package.json", "root package.json is missing; version parity was not checked"],
+    [
+      "plugins/gpt-repo-mcp/plugin.json",
+      "plugin manifest is missing; version parity was not checked",
+    ],
+  ])("reports missing required manifest %s", (relativePath, expectedFailure) => {
+    const root = makeCompleteRoot();
+    rmSync(join(root, relativePath));
+
+    expect(checkSkillConsistency(root)).toContain(expectedFailure);
+  });
+
+  it("accepts an empty bootstrap catalog", () => {
+    const root = makeCompleteRoot();
+    writeCodexCatalog(root, []);
+
+    expect(checkSkillConsistency(root)).toEqual([]);
+  });
+
+  it("reports a missing Codex catalog instead of treating it as bootstrap", () => {
+    const root = makeCompleteRoot();
+    rmSync(join(root, ".agents/plugins/marketplace.json"));
+
+    expect(checkSkillConsistency(root)).toContain(
+      "Codex catalog is missing at .agents/plugins/marketplace.json",
+    );
+  });
+
+  it("reports an unreadable Codex catalog instead of treating it as bootstrap", () => {
+    const root = makeCompleteRoot();
+    writeCodexCatalogText(root, "{ invalid JSON");
+
+    expect(checkSkillConsistency(root)).toContain("Codex catalog could not be read as JSON");
+  });
+
+  it.each([
+    ["null root", null],
+    ["array root", []],
+    ["missing plugins", {}],
+    ["null plugins", { plugins: null }],
+    ["object plugins", { plugins: {} }],
+    ["string plugins", { plugins: "gpt-repo-mcp" }],
+  ])("rejects malformed Codex catalog structure: %s", (_label, catalog) => {
+    const root = makeCompleteRoot();
+    writeCodexCatalogText(root, JSON.stringify(catalog));
+
+    expect(checkSkillConsistency(root)).toContain(
+      "Codex catalog must be an object with a plugins array",
+    );
+  });
+
+  it.each([
+    ["missing marketplace name", {
+      interface: { displayName: "GPT Repo MCP" },
+      plugins: [],
+    }],
+    ["wrong marketplace name", {
+      name: "other-marketplace",
+      interface: { displayName: "GPT Repo MCP" },
+      plugins: [],
+    }],
+    ["missing display name", {
+      name: "danielbyon-gpt-repo-mcp",
+      plugins: [],
+    }],
+    ["wrong display name", {
+      name: "danielbyon-gpt-repo-mcp",
+      interface: { displayName: "Other Plugin" },
+      plugins: [],
+    }],
+  ])("rejects an empty catalog without the stable marketplace identity: %s", (_label, catalog) => {
+    const root = makeCompleteRoot();
+    writeCodexCatalogText(root, JSON.stringify(catalog));
+
+    expect(checkSkillConsistency(root)).toContain(
+      "Codex catalog has the wrong stable marketplace name or display name",
+    );
+  });
+
+  it.each([
+    ["unnamed row", [{ name: "other" }, {}]],
+    ["empty name", [{ name: "" }]],
+    ["non-object row", ["gpt-repo-mcp"]],
+    ["missing supported entry", [{ name: "another-plugin" }]],
+    ["duplicate supported entries", [
+      { name: "gpt-repo-mcp", source: { ref: "v1.2.3" } },
+      { name: "gpt-repo-mcp", source: { ref: "v1.2.4" } },
+    ]],
+  ])("rejects malformed or ambiguous populated catalogs: %s", (_label, plugins) => {
+    const root = makeCompleteRoot();
+    writeCodexCatalog(root, plugins);
+
+    const failures = checkSkillConsistency(root);
+    if (plugins.some((plugin) => !plugin || typeof plugin !== "object"
+        || typeof plugin.name !== "string" || plugin.name.length === 0)) {
+      expect(failures).toContain("Codex catalog plugins must be objects with nonempty string names");
+    } else {
+      expect(failures).toContain(
+        "nonempty Codex catalog must contain exactly one gpt-repo-mcp entry",
+      );
+    }
+  });
+
+  it("accepts a final SemVer tag in the catalog", () => {
+    const root = makeCompleteRoot();
+    writeCodexCatalog(root, [
+      { name: "gpt-repo-mcp", source: { ref: "v1.2.3" } },
+    ]);
+
+    expect(checkSkillConsistency(root)).toEqual([]);
+  });
+
+  it.each([undefined, null, 12, "v1", "v01.2.3", "v1.2.3\n"])(
+    "rejects a non-final catalog release ref %#",
+    (ref) => {
+      const root = makeCompleteRoot();
+      writeCodexCatalog(root, [
+        { name: "gpt-repo-mcp", source: { ref } },
+      ]);
+
+      expect(checkSkillConsistency(root)).toContain(
+        "catalog entry for gpt-repo-mcp does not use a final vX.Y.Z release tag",
+      );
+    },
+  );
+
+  it("does not exempt unsupported --help references", () => {
+    const skillText = [
+      "---",
+      "name: gpt-repo-mcp",
+      "description: checker fixture",
+      "---",
+      "<!-- activated-policy-identity -->",
+      "Check `connect-gpt --help` before use.",
+    ].join("\n");
+    const root = makeCompleteRoot(skillText);
+
+    expect(checkSkillConsistency(root)).toContain(
+      "skill references unknown CLI flag --help",
+    );
+  });
+});
