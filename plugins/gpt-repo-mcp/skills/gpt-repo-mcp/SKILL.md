@@ -29,8 +29,9 @@ access implies host-shell access, or the reverse.
 | MCP only | Inspect roots and effective policy; perform authorized repository operations. | Manipulate the backing registry through repository write tools. |
 | Neither | Provide exact operator instructions. | Attempt unsupported operations or invent commands. |
 
-Verify the deployed CLI before relying on any command. Check `connect-gpt
---help` and the documented contract. If a command or flag is missing or
+Verify the deployed CLI before relying on a command. Check the documentation
+for the installed CLI version against the commands and flags you plan to use; a
+source checkout and an installed CLI can differ. If support is unclear or
 incompatible, stop and report the gap. Never invent commands or fall back to
 undocumented manual editing.
 

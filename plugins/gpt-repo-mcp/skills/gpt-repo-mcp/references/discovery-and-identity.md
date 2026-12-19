@@ -9,12 +9,17 @@ a current directory, or a repository name is not sufficient identification.
    access at all. MCP-only agents have no shell; report operator instructions
    instead of attempting shell work.
 2. **CLI installation.** Which `connect-gpt` binary or npm script you will
-   invoke, and its version. Verify the commands and flags you plan to use
-   against `--help`. A source checkout and an installed CLI can differ.
-3. **Registry path.** The absolute configuration path the CLI will edit, and
-   the path the server reads. Config precedence is `--config`, then
-   `GPT_REPO_CONFIG`, then `REPO_READER_CONFIG`, then `./config.local.json`
-   resolved against the working directory.
+   invoke, and its version. Verify commands and flags against documentation for
+   that installed version. A source checkout and an installed CLI can differ.
+3. **Registry path.** Identify the absolute path selected by the CLI and the
+   configuration source loaded by the intended server separately. The CLI
+   selects its path from `--config`, `GPT_REPO_CONFIG`, `REPO_READER_CONFIG`,
+   then `./config.local.json`, resolved against the CLI working directory. The
+   server selects `GPT_REPO_CONFIG` or `REPO_READER_CONFIG` from its launch
+   environment and resolves relative paths against its startup working
+   directory. It can read a different file or start without a file-backed
+   registry. Verify the intended server PID and source identity before a live
+   mutation.
 4. **Server PID.** The process that will receive the activation. Untargeted
    operations can save to a file that no running server reads.
 5. **Connection association.** Which MCP connection reaches which server.

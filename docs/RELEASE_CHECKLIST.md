@@ -67,13 +67,15 @@ Review any full-audit development advisory against
 - Use the native release controller on `main` for shared server and Skill
   releases. Follow `docs/skill-releases.md` for its draft, publish, recovery, and
   catalog-promotion steps.
-- Do not create or move version tags. The Owner may publish only the exact
-  prepared, qualified candidate described in `docs/skill-releases.md` §2b: its
-  existing draft, or that exact candidate if no draft exists. Keep its tag,
-  target, and preparation record intact, then let the existing relay verify
-  publication before catalog promotion.
-- After the controller completes, verify the immutable tag and release, catalog,
-  README links, and install instructions from the public repository.
+- Do not create or move version tags. For manual publication through the
+  Releases UI, the Owner may publish only the exact prepared, qualified
+  candidate described in `docs/skill-releases.md` §2b: its existing draft, or
+  that exact candidate if no draft exists. Keep its tag, target, and preparation
+  record intact. The automated controller `publish` operation verifies
+  publication in its trusted job; the relay handles manual UI publication.
+- Verify the public tag, release, catalog, README links, and install instructions
+  after publication verification and any required catalog promotion succeed. A
+  `draft` operation prepares a draft; it does not publish the release.
 
 ## npm Publication
 

@@ -13,8 +13,9 @@ tunnel failure, because they have different recoveries.
 | CLI reports no reachable server | Targeting or lifecycle | Verify PID and source. Do not restart automatically. |
 
 Use `connect-gpt doctor` for a bounded diagnostic pass: Node version and fetch
-support, config existence and validity, tunnel installation, active tunnel,
-port usage, and git dirty state.
+support, config existence and validity, required package scripts, ngrok
+installation and active ngrok tunnel, local port 8787, and git dirty state. It
+does not inspect Secure MCP Tunnel state or non-default server ports.
 
 ## Reuse, do not replace
 

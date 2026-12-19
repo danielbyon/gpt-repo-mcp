@@ -6,6 +6,8 @@ import ts from "typescript";
 
 const PLUGIN_ROOT = "plugins/gpt-repo-mcp";
 const SKILL_DIR = `${PLUGIN_ROOT}/skills/gpt-repo-mcp`;
+const CODEX_MARKETPLACE_NAME = "danielbyon-gpt-repo-mcp";
+const CODEX_MARKETPLACE_DISPLAY_NAME = "GPT Repo MCP";
 const REFERENCE_FILES = [
   "references/discovery-and-identity.md",
   "references/registration.md",
@@ -52,7 +54,7 @@ function stringArray(node) {
 }
 
 /** Extracts canonical MCP tool names from actual string members in the registry. */
-export function canonicalToolNames(source) {
+function canonicalToolNames(source) {
   const sourceFile = parseTypeScript(source, "registry.ts");
   if (!sourceFile) {
     return null;
@@ -87,7 +89,7 @@ function isArgumentAt(node, index) {
 }
 
 /** Extracts CLI paths and flags from actual TypeScript expressions and usage strings. */
-export function cliContract(source) {
+function cliContract(source) {
   const commands = new Set();
   const flags = new Set();
   const sourceFile = parseTypeScript(source, "connect-gpt.ts");
@@ -150,13 +152,21 @@ function skillReferences(root) {
   ];
   const toolNames = new Set();
   const cliTokens = new Set();
+  const malformedCliParagraphBreaks = new Set();
   for (const file of files) {
+    if (!existsSync(join(root, file))) {
+      continue;
+    }
     const text = readText(root, file);
     for (const match of text.matchAll(/`([a-z_]+)`/g)) {
       toolNames.add(match[1]);
     }
-    for (const match of text.matchAll(/connect-gpt\s+(config(?:\s+[a-z][a-z-]*)?|[a-z][a-z-]*)/g)) {
-      const reference = match[1];
+    for (const match of text.matchAll(/connect-gpt(\s+)(config(?:\s+[a-z][a-z-]*)?|[a-z][a-z-]*)/g)) {
+      const [, separator, reference] = match;
+      if (/\r?\n[ \t]*\r?\n/.test(separator)) {
+        malformedCliParagraphBreaks.add(reference.trim());
+        continue;
+      }
       const normalized = /\r?\n[ \t]*\r?\n/.test(reference)
         ? reference
         : reference.trim().replace(/[ \t]*\r?\n[ \t]*/g, " ").replace(/[ \t]+/g, " ");
@@ -168,7 +178,7 @@ function skillReferences(root) {
       cliTokens.add("--" + match[1]);
     }
   }
-  return { files, toolNames, cliTokens };
+  return { files, toolNames, cliTokens, malformedCliParagraphBreaks };
 }
 
 function checkSkillStructure(root, failures) {
@@ -207,6 +217,10 @@ function checkSkillStructure(root, failures) {
 }
 
 function checkReferenceLinks(root, failures) {
+  const skillPath = join(root, `${SKILL_DIR}/SKILL.md`);
+  if (!existsSync(skillPath)) {
+    return;
+  }
   const text = readText(root, `${SKILL_DIR}/SKILL.md`);
   for (const match of text.matchAll(/\((references\/[^)]+)\)/g)) {
     if (!existsSync(join(root, `${SKILL_DIR}/${match[1]}`))) {
@@ -246,10 +260,13 @@ export function checkCliReferences(root, failures) {
     failures.push("CLI command-path extraction found no commands");
     return;
   }
-  const { cliTokens } = skillReferences(root);
+  const { cliTokens, malformedCliParagraphBreaks } = skillReferences(root);
+  if (malformedCliParagraphBreaks.size > 0) {
+    failures.push("skill separates connect-gpt from a CLI command with a paragraph break");
+  }
   for (const token of cliTokens) {
     if (token.startsWith("--")) {
-      if (!flags.has(token) && token !== "--help") {
+      if (!flags.has(token)) {
         failures.push(`skill references unknown CLI flag ${token}`);
       }
     } else if (!commands.has(token)) {
@@ -261,7 +278,15 @@ export function checkCliReferences(root, failures) {
 function checkVersionParity(root, failures) {
   const manifestPath = join(root, `${PLUGIN_ROOT}/plugin.json`);
   const packagePath = join(root, "package.json");
-  if (!existsSync(manifestPath) || !existsSync(packagePath)) {
+  const manifestExists = existsSync(manifestPath);
+  const packageExists = existsSync(packagePath);
+  if (!manifestExists) {
+    failures.push("plugin manifest is missing; version parity was not checked");
+  }
+  if (!packageExists) {
+    failures.push("root package.json is missing; version parity was not checked");
+  }
+  if (!manifestExists || !packageExists) {
     return;
   }
   const manifest = JSON.parse(readText(root, `${PLUGIN_ROOT}/plugin.json`));
@@ -276,19 +301,49 @@ function checkVersionParity(root, failures) {
   }
 }
 
+/** Allows identified empty bootstrap catalogs and checks the unique package release entry. */
 function checkCatalog(root, failures) {
   const catalogPath = join(root, ".agents/plugins/marketplace.json");
   if (!existsSync(catalogPath)) {
+    failures.push("Codex catalog is missing at .agents/plugins/marketplace.json");
     return;
   }
-  const catalog = JSON.parse(readText(root, ".agents/plugins/marketplace.json"));
-  for (const plugin of catalog.plugins ?? []) {
-    if (plugin.name === "gpt-repo-mcp") {
-      const ref = plugin.source?.ref;
-      if (!ref || !ref.startsWith("v")) {
-        failures.push("catalog entry for gpt-repo-mcp does not pin an immutable release tag");
-      }
-    }
+  let catalog;
+  try {
+    catalog = JSON.parse(readText(root, ".agents/plugins/marketplace.json"));
+  } catch {
+    failures.push("Codex catalog could not be read as JSON");
+    return;
+  }
+  if (catalog === null || typeof catalog !== "object" || Array.isArray(catalog)
+      || !Array.isArray(catalog.plugins)) {
+    failures.push("Codex catalog must be an object with a plugins array");
+    return;
+  }
+  if (catalog.name !== CODEX_MARKETPLACE_NAME
+      || catalog.interface?.displayName !== CODEX_MARKETPLACE_DISPLAY_NAME) {
+    failures.push("Codex catalog has the wrong stable marketplace name or display name");
+    return;
+  }
+  if (catalog.plugins.length === 0) {
+    return;
+  }
+  if (!catalog.plugins.every((plugin) => plugin !== null && typeof plugin === "object"
+      && !Array.isArray(plugin) && typeof plugin.name === "string" && plugin.name.length > 0)) {
+    failures.push("Codex catalog plugins must be objects with nonempty string names");
+    return;
+  }
+  const entries = catalog.plugins.filter((plugin) => plugin.name === "gpt-repo-mcp");
+  if (entries.length !== 1) {
+    failures.push("nonempty Codex catalog must contain exactly one gpt-repo-mcp entry");
+    return;
+  }
+  const ref = entries[0].source?.ref;
+  const match = typeof ref === "string"
+    ? /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.exec(ref)
+    : null;
+  if (!match || match[0] !== ref) {
+    failures.push("catalog entry for gpt-repo-mcp does not use a final vX.Y.Z release tag");
   }
 }
 

@@ -1,9 +1,11 @@
 # Registration
 
-Registering a root exposes it through MCP. That is a different authority from
-working in the repository locally. Require explicit or established workflow
-authorization before exposing a root, apply least privilege, and never escalate
-silently.
+Saving a root adds it to the configuration selected by the CLI. A server exposes
+it through MCP after loading that registry entry. Consumer-side verification
+confirms which entry is active; it does not activate the server or gate
+exposure. That is a different authority from working in the repository locally.
+Require explicit or established workflow authorization before exposing a root,
+apply least privilege, and never escalate silently.
 
 ## Authorization
 

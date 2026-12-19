@@ -54,6 +54,22 @@ def validate_catalog_metadata(catalog: dict, surface: str) -> None:
         if not isinstance(entry.get('source'), dict):
             raise ValueError('Catalog plugin entry needs a source object')
         if surface == 'codex':
+            if entry['name'] != 'gpt-repo-mcp':
+                raise ValueError('Codex catalog contains an unexpected plugin entry')
+            source = entry['source']
+            ref = source.get('ref')
+            if not isinstance(ref, str) or re.fullmatch(
+                r'v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)', ref
+            ) is None:
+                raise ValueError('Codex plugin source ref must be a final vX.Y.Z tag')
+            expected_source = {
+                'source': 'git-subdir',
+                'url': REPOSITORY,
+                'path': './plugins/gpt-repo-mcp',
+                'ref': ref,
+            }
+            if source != expected_source:
+                raise ValueError('Codex plugin source must use the canonical repository and package path')
             policy = entry.get('policy')
             if not isinstance(policy, dict) or not all(
                 isinstance(policy.get(field), str) and policy[field]
@@ -150,8 +166,40 @@ class NativePluginTests(unittest.TestCase):
                     # qualified entry pinned to an immutable release tag.
                     for entry in plugins:
                         self.assertEqual(entry['name'], 'gpt-repo-mcp')
-                        ref = entry['source']['ref']
-                        self.assertRegex(ref, r'^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$')
+
+    def test_codex_catalog_requires_canonical_source_metadata(self):
+        source = {
+            'source': 'git-subdir',
+            'url': REPOSITORY,
+            'path': './plugins/gpt-repo-mcp',
+            'ref': 'v1.2.3',
+        }
+
+        def make_catalog(plugin_source):
+            return {
+                'name': MARKETPLACE_NAME,
+                'interface': {'displayName': 'GPT Repo MCP'},
+                'plugins': [{
+                    'name': 'gpt-repo-mcp',
+                    'source': plugin_source,
+                    'policy': {'installation': 'manual', 'authentication': 'required'},
+                    'category': 'developer-tools',
+                }],
+            }
+
+        validate_catalog_metadata(make_catalog(source), 'codex')
+
+        invalid_sources = [
+            'git-subdir',
+            {**source, 'source': 'github'},
+            {**source, 'url': 'https://example.invalid/other.git'},
+            {**source, 'path': './other-package'},
+            {**source, 'ref': 'v1.2.3\n'},
+        ]
+        for invalid_source in invalid_sources:
+            with self.subTest(source=invalid_source):
+                with self.assertRaisesRegex(ValueError, 'source|final vX.Y.Z'):
+                    validate_catalog_metadata(make_catalog(invalid_source), 'codex')
 
     def test_manifest_version_matches_package_version(self):
         manifest = json.loads((ROOT / PACKAGE / 'plugin.json').read_text())

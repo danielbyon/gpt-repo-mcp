@@ -4,26 +4,25 @@ Repository-wide maintenance requirements for agents and maintainers.
 
 ## Skill impact
 
-When a change affects architecture, module responsibilities, public MCP tool
+For every change to architecture, module responsibilities, public MCP tool
 names or schemas, connect-gpt commands, configuration, source selection, policy
-modes, permissions, activation, hot-reload, or administrative recovery, consider
-whether the first-party skill at plugins/gpt-repo-mcp/ also needs an update.
-
-When the skill is affected, update its instructions, references, and contract
-tests in the same change.
+modes, permissions, activation, hot-reload, or administrative recovery, record
+in the PR review whether the first-party Skill at `plugins/gpt-repo-mcp/` needs
+an update and why. When it does, update the Skill, its references, and contract
+tests in the same change. When it does not, record that assessment and its
+rationale.
 
 ## Automated consistency checks
 
-npm run check:skill-consistency validates skill structure, reference
-resolution, MCP tool names, CLI references, and manifest versions against the
-shipped contract. It runs in CI. A failure means the skill or the contract
-moved. Resolve both in the same change.
+npm run check:skill-consistency validates machine-checkable Skill structure,
+references, MCP tool names, CLI references, manifest versions, catalog tags,
+and package inventory. It runs in CI. A failure means the Skill or the checked
+contract moved; resolve both in the same change.
 
-The check distinguishes four cases. A broken machine-verifiable reference fails
-automatically. A potentially relevant contract change requires an explicit
-review against the Skill contract. A semantic architecture or ownership change
-is verified by the reviewer. A mechanical release metadata update is enforced
-by the dedicated release metadata contract.
+The check does not assess semantic impact or route human review. The PR review
+assesses whether a change affects the Skill contract and records the result. A
+semantic architecture or ownership change requires independent review. The
+dedicated release metadata contract checks mechanical release metadata.
 
 Adding an unrelated MCP tool requires no Skill change unless it affects the
 shipped contract.
