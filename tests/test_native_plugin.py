@@ -124,6 +124,8 @@ class NativePluginTests(unittest.TestCase):
     def test_skill_identity_matches_manifest_and_preserves_stable_ids(self):
         package = ROOT / PACKAGE
         self.assertTrue(package.is_dir(), 'Canonical plugin package is missing')
+        validate_first_party_frontmatter = runpy.run_path(
+            str(ROOT / 'scripts/native_skill_release.py'))['_skill_frontmatter']
         for name in SKILLS:
             with self.subTest(skill=name):
                 paths = [ROOT / path for path in git(
@@ -135,7 +137,7 @@ class NativePluginTests(unittest.TestCase):
                 valid, message = runpy.run_path(
                     str(ROOT / 'scripts/vendor/quick_validate.py'))['validate_skill'](paths[0].parent)
                 self.assertTrue(valid, message)
-                frontmatter = yaml.safe_load(skill.split('---', 2)[1])
+                frontmatter = validate_first_party_frontmatter(skill, name)
                 self.assertEqual(frontmatter['name'], name)
                 # The development identity is explicitly unreleased and derived
                 # from the shared package version, never a fabricated tag.
