@@ -107,6 +107,36 @@ function writeCodexCatalogText(root, text) {
 }
 
 describe("skill consistency command and tool extraction", () => {
+  it("accepts a reference link with a fragment when its file exists", () => {
+    const root = makeCompleteRoot([
+      "---",
+      "name: gpt-repo-mcp",
+      "description: checker fixture",
+      "---",
+      "See [troubleshooting](references/troubleshooting.md#diagnose-the-failure-layer).",
+      "<!-- activated-policy-identity -->",
+      "Release SemVer: 1.2.3 (unreleased — checker fixture)",
+    ].join("\n"));
+
+    expect(checkSkillConsistency(root)).toEqual([]);
+  });
+
+  it("still rejects a missing reference file when its link has a fragment", () => {
+    const root = makeCompleteRoot([
+      "---",
+      "name: gpt-repo-mcp",
+      "description: checker fixture",
+      "---",
+      "See [missing](references/missing.md#diagnose-the-failure-layer).",
+      "<!-- activated-policy-identity -->",
+      "Release SemVer: 1.2.3 (unreleased — checker fixture)",
+    ].join("\n"));
+
+    expect(checkSkillConsistency(root)).toContain(
+      "SKILL.md links to a missing reference references/missing.md#diagnose-the-failure-layer",
+    );
+  });
+
   it("rejects unknown nested config commands", () => {
     const root = makeRoot("Use connect-gpt config misspelled.\n");
     const failures = [];

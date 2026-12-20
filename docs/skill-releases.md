@@ -250,9 +250,17 @@ merge and its evidence. It never rewrites the Owner's notes.
 When the relay runs, it has no token, secret, or checkout. The privileged
 `workflow_run` controller executes from trusted `main`, checks the relay's
 release ID, tag, target, and Owner actor records, then uses the same publication
-verifier as the automated route. Recovery for a missing relay delivery uses a
-fresh Owner-authorized `reconcile` dispatch from trusted `main` with the exact
-`release_id`, `tag`, `target_sha`, `preparation_pr`, and `check_run_id`.
+verifier as the automated route. Recovery for genuinely missing relay or
+publisher provenance uses only the existing D17 path: a fresh Owner-authorized
+`reconcile` dispatch from trusted `main`, bound to the exact `release_id`,
+`tag`, `target_sha`, `preparation_pr`, and `check_run_id`, and subject to D17's
+existing historical-source and evidence checks. A relay with both recorded
+actors identifying the Owner is not missing provenance. If that relay failed or
+is incomplete, neither D17 nor an automated `publish` retry turns it into
+successful authorization; preserve the failed or incomplete evidence and stop.
+Malformed or conflicting relay evidence, and any recorded non-Owner actor, fail
+closed. Missing actor evidence is distinct from a confirmed Owner relay and
+does not establish success.
 
 Both routes use `gh release verify <tag>` and GitHub's release integrity
 procedure. A failed identity, immutable flag, attestation, preparation, CI, or

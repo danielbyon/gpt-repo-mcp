@@ -146,6 +146,7 @@ class GitFixture:
             path = package / "skills" / name / "SKILL.md"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(
+                f"---\nname: {name}\ndescription: A useful Skill description\n---\n"
                 f"Release SemVer: {version}\n"
                 f"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v{version}/docs/\n"
             )
@@ -165,6 +166,7 @@ class VersionAndMetadataTests(unittest.TestCase):
         )}
         for name in release.SKILLS:
             files[f"{release.PACKAGE}/skills/{name}/SKILL.md"] = (
+                b"---\nname: gpt-repo-mcp\ndescription: A useful Skill description\n---\n"
                 b"Release SemVer: 1.0.0\n"
                 b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/\n"
             )
@@ -190,6 +192,38 @@ class VersionAndMetadataTests(unittest.TestCase):
             self.assertIn("blob/v1.1.0/docs/", text)
         # Unrelated files are never touched.
         self.assertNotIn("unrelated.txt", transformed)
+
+    def test_package_metadata_requires_a_nonblank_skill_description(self):
+        manifest_path = f"{release.PACKAGE}/plugin.json"
+        skill_path = f"{release.PACKAGE}/skills/{release.SKILLS[0]}/SKILL.md"
+        manifest = b'{"name":"gpt-repo-mcp","version":"1.1.0"}\n'
+
+        for label, description, accepted in (
+            ("nonblank", "A useful description", True),
+            ("empty", '""', False),
+            ("whitespace only", '"   "', False),
+        ):
+            with self.subTest(description=label):
+                files = {
+                    manifest_path: manifest,
+                    skill_path: (
+                        "---\nname: gpt-repo-mcp\n"
+                        f"description: {description}\n"
+                        "---\nRelease SemVer: 1.1.0\n"
+                        "Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.1.0/docs/\n"
+                    ).encode(),
+                }
+                if accepted:
+                    release.validate_package_metadata(
+                        files, release.Version.parse("1.1.0"),
+                        "danielbyon/gpt-repo-mcp",
+                    )
+                else:
+                    with self.assertRaisesRegex(release.ReleaseError, "description must be nonblank"):
+                        release.validate_package_metadata(
+                            files, release.Version.parse("1.1.0"),
+                            "danielbyon/gpt-repo-mcp",
+                        )
 
     def test_unreleased_semver_suffix_preserves_lf_and_crlf_lines(self):
         for newline in (b"\n", b"\r\n"):
@@ -267,20 +301,55 @@ class VersionAndMetadataTests(unittest.TestCase):
                 files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
             )
 
-    def test_metadata_transform_rejects_duplicate_crlf_changelog_heading(self):
+    def test_metadata_transform_rejects_duplicate_dated_and_undated_changelog_headings(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = GitFixture(directory)
             files = {
                 path: fixture.git.show(fixture.main, path)
                 for path in sorted(set(release.METADATA_PATHS) | set(release.SERVER_METADATA_PATHS))
             }
-            files["CHANGELOG.md"] = (
-                b"# Changelog\r\n\r\n## [1.1.0]\r\n\r\n## [Unreleased]\r\n"
-            )
-            with self.assertRaisesRegex(release.ReleaseError, "already contains the release heading"):
-                release.update_package_metadata(
-                    files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
-                )
+            for newline in (b"\n", b"\r\n"):
+                for date_suffix in (b"", b" - 2026-07-31"):
+                    with self.subTest(newline=repr(newline), date_suffix=date_suffix):
+                        candidate = dict(files)
+                        candidate["CHANGELOG.md"] = (
+                            b"# Changelog" + newline + newline
+                            + b"## [1.1.0]" + date_suffix + newline + newline
+                            + b"## [Unreleased]" + newline
+                        )
+                        with self.assertRaisesRegex(
+                            release.ReleaseError, "already contains the release heading",
+                        ):
+                            release.update_package_metadata(
+                                candidate, release.Version.parse("1.1.0"),
+                                "danielbyon/gpt-repo-mcp",
+                            )
+
+    def test_metadata_transform_preserves_other_dated_changelog_heading_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(directory)
+            files = {
+                path: fixture.git.show(fixture.main, path)
+                for path in sorted(set(release.METADATA_PATHS) | set(release.SERVER_METADATA_PATHS))
+            }
+            for newline in (b"\n", b"\r\n"):
+                with self.subTest(newline=repr(newline)):
+                    candidate = dict(files)
+                    old_heading = b"## [1.0.0] - 2026-07-31" + newline
+                    candidate["CHANGELOG.md"] = (
+                        b"# Changelog" + newline + newline + old_heading + newline
+                        + b"Existing release notes." + newline
+                    )
+
+                    transformed = release.update_package_metadata(
+                        candidate, release.Version.parse("1.1.0"),
+                        "danielbyon/gpt-repo-mcp",
+                    )
+
+                    changelog = transformed["CHANGELOG.md"]
+                    self.assertIn(old_heading, changelog)
+                    self.assertEqual(changelog.count(old_heading), 1)
+                    self.assertIn(b"## [1.1.0]" + newline, changelog)
 
     def test_committed_crlf_lockfile_diff_check_is_scoped_to_that_file(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2947,6 +3016,7 @@ class CorrectionRegressionTests(unittest.TestCase):
 
     def test_released_skill_documentation_link_must_be_pinned(self):
         skill = (
+            b"---\nname: gpt-repo-mcp\ndescription: A useful Skill description\n---\n"
             b"Release SemVer: 1.1.0\n"
             b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/feature/x/docs/\n"
         )

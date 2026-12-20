@@ -1298,7 +1298,7 @@ expect((newProjectBrief.structuredContent as { languages: string[] }).languages)
   }
 }, 60_000);
 
-test("teardown drains an admitted request after an early body exit", async () => {
+test("teardown drains after an early body exit and continues after client close failure", async () => {
   const fixture = await createFixture();
   const admitted = deferred<void>();
   const release = deferred<void>();
@@ -1328,14 +1328,31 @@ test("teardown drains an admitted request after an early body exit", async () =>
   const server = createServer(httpApp.app);
   let client: Client | undefined;
   let bodyFailure: unknown;
-  let cleanupFailed = false;
-  let cleanupFailure: unknown;
+  const cleanupFailures: unknown[] = [];
+  const injectedCloseFailure = new Error("synthetic client close failure");
+  let clientCloseAttempted = false;
+  let serverCloseAttempted = false;
+  let appDisposeAttempted = false;
+  let fixtureRemovalAttempted = false;
+  const attemptCleanup = async (action: () => unknown) => {
+    try {
+      await action();
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+  };
 
   try {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address() as AddressInfo;
     client = new Client({ name: "configuration-teardown-test", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+    const closeClient = client.close.bind(client);
+    vi.spyOn(client, "close").mockImplementation(async () => {
+      clientCloseAttempted = true;
+      await closeClient();
+      throw injectedCloseFailure;
+    });
 
     trackIssuedRequest(issuedRequests, callRawTool(client, "repo_tree", { repo_id: "fixture", include_files: true })
       .then((result) => {
@@ -1351,28 +1368,43 @@ test("teardown drains an admitted request after an early body exit", async () =>
   } catch (error) {
     bodyFailure = error;
   } finally {
-    try {
+    await attemptCleanup(async () => {
       drainWaitedForRequest = await releaseAndDrainAfterAdmission(
         release, afterRelease, requestWork, () => admissionHeld, issuedRequests,
       );
-      requestSettledBeforeRemoval = requestSettled;
-      await client?.close().catch(() => undefined);
+    });
+    requestSettledBeforeRemoval = requestSettled;
+    await attemptCleanup(() => client?.close());
+    await attemptCleanup(() => {
       server.closeAllConnections();
-      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    await attemptCleanup(async () => {
+      if (!server.listening) return;
+      serverCloseAttempted = true;
+      await new Promise<void>((resolve, reject) => server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      }));
+    });
+    await attemptCleanup(async () => {
+      appDisposeAttempted = true;
       await httpApp.dispose();
+    });
+    await attemptCleanup(async () => {
+      fixtureRemovalAttempted = true;
       await rm(fixture.directory, { recursive: true, force: true });
-    } catch (error) {
-      cleanupFailed = true;
-      cleanupFailure = error;
-    }
+    });
   }
 
-  const cleanupFailureLabel = cleanupFailure && typeof cleanupFailure === "object" && "code" in cleanupFailure
-    && typeof cleanupFailure.code === "string"
-    ? cleanupFailure.code
-    : cleanupFailure instanceof Error ? cleanupFailure.name : typeof cleanupFailure;
+  const cleanupFailureTypes = cleanupFailures.map((failure) => failure instanceof Error ? failure.name : typeof failure);
   expect(bodyFailure).toMatchObject({ message: "synthetic early body exit" });
-  expect(cleanupFailed, `cleanup failure type: ${cleanupFailureLabel}`).toBe(false);
+  expect(cleanupFailureTypes, `cleanup failure types: ${cleanupFailureTypes.join(", ")}`).toEqual(["Error"]);
+  expect(cleanupFailures.includes(injectedCloseFailure)).toBe(true);
+  expect(clientCloseAttempted).toBe(true);
+  expect(serverCloseAttempted).toBe(true);
+  expect(appDisposeAttempted).toBe(true);
+  expect(fixtureRemovalAttempted).toBe(true);
+  expect(server.listening).toBe(false);
   expect(requestFulfilled).toBe(true);
   expect(requestFailure).toBeUndefined();
   expect(requestSettledBeforeRemoval).toBe(true);

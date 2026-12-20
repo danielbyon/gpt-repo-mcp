@@ -505,7 +505,11 @@ def update_package_metadata(
     if changelog_path in files:
         changelog = files[changelog_path].decode("utf-8")
         heading = f"## [{version}]"
-        if any(line.removesuffix("\r") == heading for line in changelog.split("\n")):
+        heading_pattern = re.compile(
+            rf"{re.escape(heading)}(?: - \d{{4}}-\d{{2}}-\d{{2}})?"
+        )
+        if any(heading_pattern.fullmatch(line.removesuffix("\r"))
+               for line in changelog.split("\n")):
             raise ReleaseError("Changelog already contains the release heading")
         title = "# Changelog"
         if not changelog.startswith(title):
@@ -521,6 +525,25 @@ def update_package_metadata(
     return result
 
 
+def _skill_frontmatter(text: str, skill: str) -> dict[str, Any]:
+    """Parse Skill frontmatter and require the description used for discovery."""
+    import yaml
+
+    parts = text.split("---", 2)
+    if len(parts) != 3:
+        raise ReleaseError(f"Skill frontmatter is invalid: {skill}")
+    try:
+        frontmatter = yaml.safe_load(parts[1])
+    except yaml.YAMLError as error:
+        raise ReleaseError(f"Skill frontmatter is invalid: {skill}") from error
+    if not isinstance(frontmatter, dict):
+        raise ReleaseError(f"Skill frontmatter is invalid: {skill}")
+    description = frontmatter.get("description")
+    if not isinstance(description, str) or not description.strip():
+        raise ReleaseError(f"Skill description must be nonblank: {skill}")
+    return frontmatter
+
+
 def validate_package_metadata(files: dict[str, bytes], version: Version,
                               repository: str) -> None:
     """Check all current package identities against the requested immutable tag."""
@@ -532,6 +555,7 @@ def validate_package_metadata(files: dict[str, bytes], version: Version,
     for skill in SKILLS:
         path = f"{PACKAGE}/skills/{skill}/SKILL.md"
         text = files[path].decode("utf-8")
+        _skill_frontmatter(text, skill)
         if re.findall(r"(?m)^Release SemVer: ([^\r\n]*)\r?$", text) != [str(version)]:
             raise ReleaseError(f"Skill version does not match the manifest: {skill}")
         expected_link = f"https://github.com/{repository}/blob/v{version}/docs/"
@@ -5116,8 +5140,9 @@ def validate_candidate(git: GitRepository, base: str, bridge: str, repository: s
             content = git.show(candidate, path + "/SKILL.md")
             (Path(directory) / "SKILL.md").write_bytes(content)
             ok, reason = validate(directory)
+            frontmatter = _skill_frontmatter(content.decode(), name) if ok else {}
             metadata = yaml.safe_load(git.show(candidate, path + "/agents/openai.yaml"))
-            if (not ok or yaml.safe_load(content.decode().split("---", 2)[1])["name"] != name
+            if (not ok or frontmatter.get("name") != name
                     or not metadata["interface"]["short_description"]
                     or re.search(rb"(?m)^(Source|Policy|Builder) revision:|\{\{(?:release_tag|source_revision|policy_revision|builder_revision)", content)):
                 raise ReleaseError(f"Invalid candidate Skill {name}: {reason}")

@@ -81,6 +81,18 @@ def validate_catalog_metadata(catalog: dict, surface: str) -> None:
 
 
 class NativePluginTests(unittest.TestCase):
+    def test_vendored_skill_validator_keeps_description_length_limit(self):
+        validate = runpy.run_path(
+            str(ROOT / 'scripts/vendor/quick_validate.py'))['validate_skill']
+        with tempfile.TemporaryDirectory() as directory:
+            skill_path = Path(directory) / 'SKILL.md'
+            for length, accepted in ((1024, True), (1025, False)):
+                with self.subTest(description_length=length):
+                    skill_path.write_text(
+                        f'---\nname: sample-skill\ndescription: {"x" * length}\n---\n')
+                    valid, message = validate(Path(directory))
+                    self.assertEqual(valid, accepted, message)
+
     def test_portable_package_contains_only_manifest_skills_and_presentation_metadata(self):
         package = ROOT / PACKAGE
         self.assertTrue((package / 'plugin.json').is_file(), 'Portable manifest is missing')

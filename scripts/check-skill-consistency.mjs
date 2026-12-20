@@ -223,7 +223,8 @@ function checkReferenceLinks(root, failures) {
   }
   const text = readText(root, `${SKILL_DIR}/SKILL.md`);
   for (const match of text.matchAll(/\((references\/[^)]+)\)/g)) {
-    if (!existsSync(join(root, `${SKILL_DIR}/${match[1]}`))) {
+    const referencePath = match[1].split("#", 1)[0];
+    if (!existsSync(join(root, `${SKILL_DIR}/${referencePath}`))) {
       failures.push(`SKILL.md links to a missing reference ${match[1]}`);
     }
   }
