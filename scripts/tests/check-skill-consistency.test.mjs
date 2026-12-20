@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -61,6 +61,7 @@ function makeCompleteRoot(skillText = [
   "description: checker fixture",
   "---",
   "<!-- activated-policy-identity -->",
+  "Release SemVer: 1.2.3 (unreleased — checker fixture)",
 ].join("\n")) {
   const root = makeRoot(skillText, {
     registrySource: 'export const CANONICAL_TOOL_ORDER = ["repo_known_tool"] as const;',
@@ -78,6 +79,17 @@ function makeCompleteRoot(skillText = [
   writeFileSync(openaiYamlPath, "display_name: GPT Repo MCP\nshort_description: Test fixture\n");
   writeCodexCatalog(root, []);
   return root;
+}
+
+function setSkillReleaseMarkers(root, versions) {
+  const skillPath = join(root, "plugins/gpt-repo-mcp/skills/gpt-repo-mcp/SKILL.md");
+  const lines = readFileSync(skillPath, "utf8")
+    .split(/\r?\n/)
+    .filter((line) => !line.startsWith("Release SemVer"));
+  const identityLine = lines.indexOf("<!-- activated-policy-identity -->");
+  if (identityLine < 0) throw new Error("Fixture is missing its activated policy marker.");
+  lines.splice(identityLine + 1, 0, ...versions.map((version) => `Release SemVer: ${version}`));
+  writeFileSync(skillPath, lines.join("\n"));
 }
 
 function writeCodexCatalog(root, plugins) {
@@ -273,6 +285,52 @@ describe("skill consistency command and tool extraction", () => {
     expect(checkSkillConsistency(root)).toContain(expectedFailure);
   });
 
+  it.each([
+    ["unreleased source", "1.2.3 (unreleased — checker fixture)"],
+    ["released source", "1.2.3"],
+  ])("accepts a matching Skill Release SemVer marker in %s form", (_form, version) => {
+    const root = makeCompleteRoot();
+    setSkillReleaseMarkers(root, [version]);
+
+    expect(checkSkillConsistency(root)).toEqual([]);
+  });
+
+  it("reports a missing Skill Release SemVer marker", () => {
+    const root = makeCompleteRoot();
+    setSkillReleaseMarkers(root, []);
+
+    expect(checkSkillConsistency(root)).toContain(
+      "Skill must contain exactly one Release SemVer marker",
+    );
+  });
+
+  it("reports duplicate Skill Release SemVer markers", () => {
+    const root = makeCompleteRoot();
+    setSkillReleaseMarkers(root, ["1.2.3", "1.2.3"]);
+
+    expect(checkSkillConsistency(root)).toContain(
+      "Skill must contain exactly one Release SemVer marker",
+    );
+  });
+
+  it("reports a malformed Skill Release SemVer marker", () => {
+    const root = makeCompleteRoot();
+    setSkillReleaseMarkers(root, ["01.2.3"]);
+
+    expect(checkSkillConsistency(root)).toContain(
+      "Skill Release SemVer marker is malformed; expected X.Y.Z with an optional unreleased annotation",
+    );
+  });
+
+  it("reports a Skill Release SemVer marker that differs from both manifests", () => {
+    const root = makeCompleteRoot();
+    setSkillReleaseMarkers(root, ["1.2.4"]);
+
+    expect(checkSkillConsistency(root)).toContain(
+      "Skill Release SemVer 1.2.4 does not match package/plugin versions 1.2.3/1.2.3",
+    );
+  });
+
   it("accepts an empty bootstrap catalog", () => {
     const root = makeCompleteRoot();
     writeCodexCatalog(root, []);
@@ -394,6 +452,7 @@ describe("skill consistency command and tool extraction", () => {
       "description: checker fixture",
       "---",
       "<!-- activated-policy-identity -->",
+      "Release SemVer: 1.2.3 (unreleased — checker fixture)",
       "Check `connect-gpt --help` before use.",
     ].join("\n");
     const root = makeCompleteRoot(skillText);

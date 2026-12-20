@@ -414,93 +414,125 @@ class GitLineageTests(unittest.TestCase):
             )
 
     def test_prepare_revisions_preserves_crlf_metadata_and_changelog_style(self):
-        with tempfile.TemporaryDirectory() as directory:
-            fixture = GitFixture(directory)
-            (fixture.root / ".gitattributes").write_bytes((ROOT / ".gitattributes").read_bytes())
-            git(fixture.root, "add", ".gitattributes")
-            git(fixture.root, "-c", "commit.gpgsign=false", "commit", "-qm", "Install CRLF metadata attributes")
-            fixture.main = git(fixture.root, "rev-parse", "HEAD")
-            paths = sorted(set(release.METADATA_PATHS) | set(release.SERVER_METADATA_PATHS))
-            files = {
-                path: fixture.git.show(fixture.main, path).replace(b"\n", b"\r\n")
-                for path in paths
-            }
-            files["CHANGELOG.md"] = (
-                b"# Changelog\r\n\r\n## [1.0.0]\r\n\r\nExisting release notes.\r\n"
-            )
-            source_tree = fixture.git.write_tree(fixture.main, files)
-            source = fixture.git.commit_tree(source_tree, [fixture.main], "CRLF metadata source")
-            base = fixture.git.commit_tree(source_tree, [source], "Advance protected base")
+        for newline in (b"\n", b"\r\n"):
+            with self.subTest(newline=newline), tempfile.TemporaryDirectory() as directory:
+                fixture = GitFixture(directory)
+                manifest_path = fixture.root / release.PACKAGE / "plugin.json"
+                manifest_path.write_bytes((json.dumps({
+                    "name": "gpt-repo-mcp",
+                    "version": "1.0.0",
+                    "description": "A following field keeps the version comma-terminated.",
+                }, indent=2) + "\n").encode("utf-8"))
+                (fixture.root / ".gitattributes").write_bytes(
+                    (ROOT / ".gitattributes").read_bytes()
+                )
+                git(fixture.root, "add", ".gitattributes",
+                    manifest_path.relative_to(fixture.root).as_posix())
+                git(fixture.root, "-c", "commit.gpgsign=false", "commit", "-qm",
+                    "Install metadata shape and line-ending rules")
+                fixture.main = git(fixture.root, "rev-parse", "HEAD")
+                paths = sorted(set(release.METADATA_PATHS) | set(release.SERVER_METADATA_PATHS))
+                manifest_name = f"{release.PACKAGE}/plugin.json"
+                files = {
+                    path: fixture.git.show(fixture.main, path).replace(b"\r\n", b"\n").replace(b"\n", newline)
+                    for path in paths
+                }
+                original_manifest = files[manifest_name]
+                self.assertIn(b'"version": "1.0.0",' + newline, original_manifest)
+                files["CHANGELOG.md"] = (
+                    b"# Changelog" + newline + newline
+                    + b"## [1.0.0]" + newline + newline
+                    + b"Existing release notes." + newline
+                )
 
-            prepared = release.prepare_revisions(
-                fixture.git, source, base, "1.1.0", "danielbyon/gpt-repo-mcp",
-            )
-            candidate = {
-                path: fixture.git.show(prepared.candidate_sha, path)
-                for path in paths
-            }
-            release.validate_package_metadata(
-                candidate, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
-            )
+                source_tree = fixture.git.write_tree(fixture.main, files)
+                source = fixture.git.commit_tree(
+                    source_tree, [fixture.main], "Metadata source",
+                )
+                base = fixture.git.commit_tree(source_tree, [source], "Advance protected base")
 
-            manifest = candidate[f"{release.PACKAGE}/plugin.json"]
-            root_package = candidate["package.json"]
-            self.assertIn(b'"version": "1.1.0"\r\n', manifest)
-            self.assertIn(b'"version": "1.1.0"\r\n', root_package)
-            for skill in release.SKILLS:
-                content = candidate[f"{release.PACKAGE}/skills/{skill}/SKILL.md"]
-                self.assertIn(b"Release SemVer: 1.1.0\r\n", content)
-                self.assertNotIn(b"Release SemVer: 1.1.0\n", content)
-            changelog = candidate["CHANGELOG.md"]
-            self.assertIn(b"## [1.1.0]\r\n", changelog)
-            self.assertNotIn(b"## [1.1.0]\n", changelog)
-            lockfile = candidate["package-lock.json"]
-            self.assertIn(b'"version": "1.1.0"\r\n', lockfile)
-            self.assertNotIn(b'"version": "1.1.0"\n', lockfile)
+                prepared = release.prepare_revisions(
+                    fixture.git, source, base, "1.1.0", "danielbyon/gpt-repo-mcp",
+                )
+                candidate = {
+                    path: fixture.git.show(prepared.candidate_sha, path)
+                    for path in paths
+                }
+                release.validate_package_metadata(
+                    candidate, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+                )
 
-            bridge = {
-                path: fixture.git.show(prepared.bridge_sha, path)
-                for path in paths
-            }
-            self.assertEqual(
-                set(fixture.git.run("diff", "--name-only", base, prepared.bridge_sha).splitlines()),
-                set(paths),
-            )
-            for path, content in bridge.items():
-                self.assertIn(b"\r\n", content, path)
-                self.assertNotIn(b"\n", content.replace(b"\r\n", b""), path)
-            bridge_check = fixture.git.runner.run(
-                ["git", "diff", "--check", base, prepared.bridge_sha],
-                cwd=fixture.root, check=False,
-            )
-            self.assertEqual(bridge_check.returncode, 0,
-                             bridge_check.stdout + bridge_check.stderr)
+                manifest = candidate[manifest_name]
+                expected_manifest = original_manifest.replace(
+                    b'"version": "1.0.0"', b'"version": "1.1.0"', 1,
+                )
+                self.assertEqual(manifest, expected_manifest)
+                self.assertIn(b'"version": "1.1.0",' + newline, manifest)
+                root_package = candidate["package.json"]
+                self.assertIn(b'"version": "1.1.0"' + newline, root_package)
+                opposite_newline = b"\r\n" if newline == b"\n" else b"\n"
+                for skill in release.SKILLS:
+                    content = candidate[f"{release.PACKAGE}/skills/{skill}/SKILL.md"]
+                    self.assertIn(b"Release SemVer: 1.1.0" + newline, content)
+                    self.assertNotIn(b"Release SemVer: 1.1.0" + opposite_newline, content)
+                changelog = candidate["CHANGELOG.md"]
+                self.assertIn(b"## [1.1.0]" + newline, changelog)
+                self.assertNotIn(b"## [1.1.0]" + opposite_newline, changelog)
+                lockfile = candidate["package-lock.json"]
+                self.assertIn(b'"version": "1.1.0"' + newline, lockfile)
+                self.assertNotIn(b'"version": "1.1.0"' + opposite_newline, lockfile)
 
-            changed_changelog = bridge["CHANGELOG.md"].replace(
-                b"## [1.1.0]\r\n", b"## [1.1.0] \r\n", 1,
-            )
-            bad_tree = fixture.git.write_tree(base, {"CHANGELOG.md": changed_changelog})
-            bad_bridge = fixture.git.commit_tree(bad_tree, [base], "Whitespace regression")
-            metadata_whitespace = fixture.git.runner.run(
-                ["git", "diff", "--check", base, bad_bridge],
-                cwd=fixture.root, check=False,
-            )
-            self.assertNotEqual(metadata_whitespace.returncode, 0)
-            self.assertIn("CHANGELOG.md", metadata_whitespace.stdout)
-            self.assertIn("trailing whitespace", metadata_whitespace.stdout)
+                bridge = {
+                    path: fixture.git.show(prepared.bridge_sha, path)
+                    for path in paths
+                }
+                self.assertEqual(
+                    set(fixture.git.run(
+                        "diff", "--name-only", base, prepared.bridge_sha,
+                    ).splitlines()),
+                    set(paths),
+                )
+                for path, content in bridge.items():
+                    self.assertIn(newline, content, path)
+                    if newline == b"\r\n":
+                        self.assertNotIn(b"\n", content.replace(b"\r\n", b""), path)
+                    else:
+                        self.assertNotIn(b"\r", content, path)
+                bridge_check = fixture.git.runner.run(
+                    ["git", "diff", "--check", base, prepared.bridge_sha],
+                    cwd=fixture.root, check=False,
+                )
+                self.assertEqual(
+                    bridge_check.returncode, 0,
+                    bridge_check.stdout + bridge_check.stderr,
+                )
 
-            bad_tree = fixture.git.write_tree(prepared.bridge_sha, {"ordinary.txt": b"bad \n"})
-            bad_bridge = fixture.git.commit_tree(
-                bad_tree, [prepared.bridge_sha], "Unrelated whitespace regression",
-            )
-            unrelated_whitespace = fixture.git.runner.run(
-                ["git", "diff", "--check", base, bad_bridge],
-                cwd=fixture.root, check=False,
-            )
-            self.assertNotEqual(unrelated_whitespace.returncode, 0)
-            self.assertIn("ordinary.txt", unrelated_whitespace.stdout)
-            for path in paths:
-                self.assertNotIn(f"{path}:", unrelated_whitespace.stdout)
+                heading = b"## [1.1.0]" + newline
+                changed_changelog = bridge["CHANGELOG.md"].replace(
+                    heading, b"## [1.1.0] " + newline, 1,
+                )
+                bad_tree = fixture.git.write_tree(base, {"CHANGELOG.md": changed_changelog})
+                bad_bridge = fixture.git.commit_tree(bad_tree, [base], "Whitespace regression")
+                metadata_whitespace = fixture.git.runner.run(
+                    ["git", "diff", "--check", base, bad_bridge],
+                    cwd=fixture.root, check=False,
+                )
+                self.assertNotEqual(metadata_whitespace.returncode, 0)
+                self.assertIn("CHANGELOG.md", metadata_whitespace.stdout)
+                self.assertIn("trailing whitespace", metadata_whitespace.stdout)
+
+                bad_tree = fixture.git.write_tree(prepared.bridge_sha, {"ordinary.txt": b"bad \n"})
+                bad_bridge = fixture.git.commit_tree(
+                    bad_tree, [prepared.bridge_sha], "Unrelated whitespace regression",
+                )
+                unrelated_whitespace = fixture.git.runner.run(
+                    ["git", "diff", "--check", base, bad_bridge],
+                    cwd=fixture.root, check=False,
+                )
+                self.assertNotEqual(unrelated_whitespace.returncode, 0)
+                self.assertIn("ordinary.txt", unrelated_whitespace.stdout)
+                for path in paths:
+                    self.assertNotIn(f"{path}:", unrelated_whitespace.stdout)
 
     def test_recorded_source_and_base_trees_must_match_their_commit_identities(self):
         with tempfile.TemporaryDirectory() as directory:

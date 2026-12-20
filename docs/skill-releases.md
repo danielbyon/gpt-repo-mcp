@@ -290,13 +290,13 @@ For a routine release:
    required CI, and Owner authorization to merge the implementation into `main`.
 2. Assess whether the changes affect a host integration contract. Reuse accepted
    compatibility evidence when it remains applicable.
-3. Directly dispatch the trusted controller from protected `main` with the exact
+3. If an integration is affected or new, complete the focused check in section
+   3a against the exact source tree on `main` and record the Owner-authored result.
+4. Dispatch the trusted controller from protected `main` with the exact
    version and selected integrated source.
-4. Confirm the native workflow summary and PR and release records bind the
+5. Confirm the native workflow summary and PR and release records bind the
    published tag, candidate, source, passing CI, App Check Run, Owner dispatch,
    and catalog PR to the intended revision.
-5. If step 2 identifies an affected or new integration, complete the focused
-   check in section 3a before promotion.
 6. Keep activation under separate Owner control. A successful publication and
    automated catalog promotion do not install or activate the plugin.
 

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { performance } from "node:perf_hooks";
 import { describe, expect, test, vi } from "vitest";
 import type { ProductContract } from "../src/contracts/product-contract.contract.js";
 import { GitStageCommitInputSchema } from "../src/contracts/git-operations.contract.js";
@@ -23,6 +24,16 @@ import { writeV3Result } from "./fixtures/delegation-v3-run-fixture.js";
 const DEFAULT_DIFF_BUDGET = 256_000;
 
 const execFileAsync = promisify(execFile);
+
+async function withPhaseTiming<T>(phase: string, action: () => Promise<T>): Promise<T> {
+  const startedAt = performance.now();
+  console.info(`[stale-pathset timing] ${phase}: start`);
+  try {
+    return await action();
+  } finally {
+    console.info(`[stale-pathset timing] ${phase}: ${Math.round(performance.now() - startedAt)}ms`);
+  }
+}
 const RUNS = [
   "2026-07-22T210000Z-integration-a",
   "2026-07-22T210100Z-integration-b",
@@ -97,17 +108,20 @@ describe("IntegrationReviewService", () => {
   }, 30_000);
 
   test("a byte change after integration review makes the pathset stale", async () => {
-    const fixture = await preparedFixture();
-    const integration = await createIntegration(fixture);
-    await writeFile(join(fixture.root, integration.reviewed_paths[0]!), "changed after integration review\n");
+    const fixture = await withPhaseTiming("fixture", () => preparedFixture());
+    const integration = await withPhaseTiming("review", () => createIntegration(fixture));
+    await withPhaseTiming("mutation", () => writeFile(
+      join(fixture.root, integration.reviewed_paths[0]!),
+      "changed after integration review\n"
+    ));
 
-    await expect(operations(fixture.root).stageCommit({
+    await withPhaseTiming("dry-run staging", () => expect(operations(fixture.root).stageCommit({
       repo_id: "fixture",
       review_pathset_id: integration.review_pathset_id,
       message: "Integrate three reviewed runs",
       expected_head_sha: fixture.head,
       dry_run: true
-    })).rejects.toMatchObject({ code: "DELEGATION_REVIEW_GATE_BLOCKED" });
+    })).rejects.toMatchObject({ code: "DELEGATION_REVIEW_GATE_BLOCKED" }));
   }, 30_000);
 
   test("stageCommit rejects a newly nested review path before fingerprinting its contents", async () => {

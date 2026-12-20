@@ -398,8 +398,12 @@ def update_package_metadata(
         raise ReleaseError("Plugin manifest identity or version is invalid")
     Version.parse(old_version)
     manifest_text = files[manifest_path].decode("utf-8")
-    old_field = re.compile(r'(?m)^(\s*"version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?)$')
-    manifest_text, replacements = old_field.subn(r'\g<1>"' + str(version) + r'"\2', manifest_text)
+    old_field = re.compile(
+        r'(?m)^(\s*"version"\s*:\s*)"' + re.escape(old_version) + r'"([ \t]*,?)(\r?)$'
+    )
+    manifest_text, replacements = old_field.subn(
+        r'\g<1>"' + str(version) + r'"\2\3', manifest_text,
+    )
     if replacements != 1 or manifest.get("version") == str(version):
         raise ReleaseError("Manifest version field is missing, duplicated, or unchanged")
     result = {manifest_path: manifest_text.encode("utf-8")}

@@ -278,14 +278,34 @@ export function checkCliReferences(root, failures) {
 function checkVersionParity(root, failures) {
   const manifestPath = join(root, `${PLUGIN_ROOT}/plugin.json`);
   const packagePath = join(root, "package.json");
+  const skillPath = join(root, `${SKILL_DIR}/SKILL.md`);
   const manifestExists = existsSync(manifestPath);
   const packageExists = existsSync(packagePath);
+  const skillExists = existsSync(skillPath);
   if (!manifestExists) {
     failures.push("plugin manifest is missing; version parity was not checked");
   }
   if (!packageExists) {
     failures.push("root package.json is missing; version parity was not checked");
   }
+
+  const markerLines = skillExists
+    ? readText(root, `${SKILL_DIR}/SKILL.md`)
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("Release SemVer"))
+    : [];
+  let skillVersion;
+  if (markerLines.length !== 1) {
+    failures.push("Skill must contain exactly one Release SemVer marker");
+  } else {
+    const marker = /^Release SemVer: ((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?: \(unreleased[^)\r\n]*\))?$/.exec(markerLines[0]);
+    if (!marker) {
+      failures.push("Skill Release SemVer marker is malformed; expected X.Y.Z with an optional unreleased annotation");
+    } else {
+      skillVersion = marker[1];
+    }
+  }
+
   if (!manifestExists || !packageExists) {
     return;
   }
@@ -298,6 +318,12 @@ function checkVersionParity(root, failures) {
   }
   if (manifest.name !== pkg.name) {
     failures.push(`plugin name ${manifest.name} does not match package name ${pkg.name}`);
+  }
+  if (skillVersion !== undefined
+      && (skillVersion !== manifest.version || skillVersion !== pkg.version)) {
+    failures.push(
+      `Skill Release SemVer ${skillVersion} does not match package/plugin versions ${pkg.version}/${manifest.version}`
+    );
   }
 }
 
