@@ -5714,14 +5714,24 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(draft["draft"])
         self.assertFalse(draft["immutable"])
         self.assertEqual(release._catalog_tag(release._load_catalog(hub.git, "main")), "v1.0.0")
+        record = release.parse_release_record(draft["body"])
+        preparation = (record, int(record["preparation_pr"]),
+                       int(record["preparation_check_run"]), [])
+        self.assertIs(self.controller._verify_preparation_record(*preparation), True)
+        mutations = (
+            ("actions/runs/44", "head_sha", "Preparation controller SHA conflicts"),
+            ("actions/jobs/201", "conclusion", "Contradictory native CI evidence at actions/jobs/201"),
+            ("actions/runs/102", "event", "Contradictory native CI evidence at actions/runs/102"),
+            ("check-runs/302", "head_sha", "Contradictory App candidate Check Run"),
+            ("check-runs/202", "conclusion", "Contradictory native CI evidence at check-runs/202"),
+        )
+        for key, field, reason in mutations:
+            with self.subTest(record=key), patch.dict(hub.native[key], {field: "conflict"}):
+                with self.assertRaisesRegex(release.ReleaseError, reason):
+                    self.controller._verify_preparation_record(*preparation)
+        self.assertIs(self.controller._verify_preparation_record(*preparation), True)
         hub.publish_fixture(2)
         hub.start(46, "reconcile")
-        for key, field in (("actions/runs/44", "head_sha"), ("actions/jobs/201", "conclusion"),
-                           ("actions/runs/102", "event"), ("check-runs/302", "head_sha"),
-                           ("check-runs/202", "conclusion")):
-            with self.subTest(record=key), patch.dict(hub.native[key], {field: "conflict"}):
-                with self.assertRaises(release.ReleaseError):
-                    self.controller.verify_catalog_release("v1.1.0", draft["target_commitish"])
         hub.native = {"actions/runs/46": hub.native["actions/runs/46"]}
         args = (2, "v1.1.0", draft["target_commitish"], 2, 302)
 

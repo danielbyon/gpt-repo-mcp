@@ -268,6 +268,58 @@ describe("skill consistency command and tool extraction", () => {
     );
   });
 
+  it.each(["connect-gpt", "gpt-repo"])("checks top-level and nested %s commands", (alias) => {
+    const root = makeRoot([
+      `Use ${alias} doctor or ${alias} config\n  reload.`,
+      `Use ${alias} missing2 or ${alias} config missing2.`,
+      `Unrelated: prefix-${alias} phantom, ${alias}-mcp phantom, path/${alias} phantom.`,
+    ].join("\n"));
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toEqual([
+      "skill references unknown CLI command missing2",
+      "skill references unknown CLI command config missing2",
+    ]);
+  });
+
+  it("uses the same paragraph-break checks for the gpt-repo alias", () => {
+    const root = makeRoot("Use gpt-repo\n\n doctor. Then gpt-repo config\n\n reload.\n");
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toHaveLength(2);
+    expect(failures).toContain(
+      "skill separates gpt-repo from a CLI command with a paragraph break",
+    );
+    expect(failures).toContainEqual(expect.stringContaining("skill references unknown CLI command"));
+  });
+
+  it("only exempts repo_id when it is a field reference", () => {
+    const options = {
+      registrySource: 'export const CANONICAL_TOOL_ORDER = ["repo_known_tool"] as const;',
+    };
+    const accepted = makeRoot([
+      "Pass the `repo_id` field. Set parameter `repo_id`.",
+      "Record the returned `repo_id`.",
+    ].join("\n"), options);
+    const rejected = makeRoot([
+      "Invoke `repo_id` as a tool. Use `repo_id`.",
+      "Pass the `repo_id2` field. Set parameter `repo_phantom`.",
+    ].join("\n"), options);
+    const failures = [];
+    checkToolNames(accepted, failures);
+    expect(failures).toEqual([]);
+    checkToolNames(rejected, failures);
+    expect(failures).toEqual([
+      "skill references unknown MCP tool repo_id",
+      "skill references unknown MCP tool repo_id2",
+      "skill references unknown MCP tool repo_phantom",
+    ]);
+    const mixed = makeRoot("Pass the `repo_id` field. Invoke `repo_id` as a tool.", options);
+    const mixedFailures = [];
+    checkToolNames(mixed, mixedFailures);
+    expect(mixedFailures).toEqual(["skill references unknown MCP tool repo_id"]);
+  });
+
   it("fails closed when CLI source is missing", () => {
     const root = makeRoot("Use connect-gpt doctor.\n");
     rmSync(join(root, "src/cli/connect-gpt.ts"));

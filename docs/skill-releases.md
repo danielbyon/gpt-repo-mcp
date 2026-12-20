@@ -159,10 +159,12 @@ protection, publication, and catalog checks and seals the verified identities
 in the merge record.
 
 The requested version must be an unused final SemVer above the source, current
-main, existing final tags and releases, and the current catalog tag. Release
-notes come from GitHub's native generator using the highest applicable final
-SemVer tag on the selected source history. `.github/release.yml` excludes the
-mechanical administration labels.
+main, existing final tags and releases, and the current catalog tag. Historical
+server tags contribute to that floor, but do not qualify as plugin release
+predecessors. The controller supplies the applicable qualified predecessor on
+the selected source history to GitHub's native notes generator. For an initial
+release with no applicable predecessor, it omits that input and GitHub uses
+its default. `.github/release.yml` excludes the mechanical administration labels.
 
 For `draft`, the workflow creates a native draft against the exact candidate and
 stops. For `publish`, the workflow publishes that draft, then uses the shared
@@ -335,10 +337,10 @@ through documented host controls.
 
 ### ChatGPT Workspace
 
-Install from the repository-root marketplace manifest at
-`.agents/plugins/marketplace.json`. Leave **Path** empty. ChatGPT resolves the
-repository-root marketplace manifest automatically. Select the qualified release
-tag for the version you want.
+Use the marketplace manifest at `.agents/plugins/marketplace.json` on repository
+`main` as the marketplace source. Install `gpt-repo-mcp` from that marketplace.
+The promoted entry pins the plugin source to its qualified immutable release
+tag; the marketplace source stays on `main`.
 
 ### Codex CLI and Desktop
 

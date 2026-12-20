@@ -4242,11 +4242,11 @@ class ReleaseController:
     def _previous(self, source, state):
         """A reachable SemVer-shaped Git ref alone is not a published predecessor.
 
-        Historical server tags are retained for version-floor enforcement and
-        release-note generation, but they are never qualified native plugin
-        release predecessors. The initial transition reports the applicable
-        predecessor as none while still applying the version floor. After the
-        first qualified release, normal immutable-predecessor guarantees apply.
+        Historical server tags contribute to the version floor, but do not
+        qualify as native plugin release predecessors. With no applicable
+        predecessor on the initial transition, the notes request omits a
+        previous tag and GitHub uses its default. After the first qualified
+        release, normal immutable-predecessor guarantees apply.
         """
         tag = select_previous_tag(self.git, source)
         if not tag:

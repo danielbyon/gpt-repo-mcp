@@ -102,7 +102,7 @@ function cliContract(source) {
     return { commands, flags };
   }
   for (const line of usage) {
-    for (const match of line.matchAll(/gpt-repo ([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)?)/g)) {
+    for (const match of line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo) ([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)?)/g)) {
       commands.add(match[1]);
     }
     for (const match of line.matchAll(/--([a-z][a-z0-9-]*)/g)) {
@@ -159,12 +159,27 @@ function skillReferences(root) {
     }
     const text = readText(root, file);
     for (const match of text.matchAll(/`([a-z_][a-z0-9_]*)`/g)) {
-      toolNames.add(match[1]);
+      const [token, name] = match;
+      // The agent-runs schema uses this exact field for both input and result.
+      // Classify the occurrence, not the name, so a tool reference still fails.
+      if (name === "repo_id") {
+        const before = text.slice(0, match.index);
+        const after = text.slice(match.index + token.length);
+        if (
+          /\b(?:field|parameter|argument|property)[ \t]+(?:named[ \t]+)?$/i.test(before) ||
+          /^[ \t]+(?:field|parameter|argument|property)\b/i.test(after) ||
+          (/\b(?:the|a)[ \t]+returned[ \t]+$/i.test(before) &&
+            /^[ \t]*(?:[.,;!?]|\r?\n|$)/.test(after))
+        ) {
+          continue;
+        }
+      }
+      toolNames.add(name);
     }
-    for (const match of text.matchAll(/connect-gpt(\s+)(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
-      const [, separator, reference] = match;
+    for (const match of text.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
+      const [, command, separator, reference] = match;
       if (/\r?\n[ \t]*\r?\n/.test(separator)) {
-        malformedCliParagraphBreaks.add(reference.trim());
+        malformedCliParagraphBreaks.add(command);
         continue;
       }
       const normalized = /\r?\n[ \t]*\r?\n/.test(reference)
@@ -262,8 +277,8 @@ export function checkCliReferences(root, failures) {
     return;
   }
   const { cliTokens, malformedCliParagraphBreaks } = skillReferences(root);
-  if (malformedCliParagraphBreaks.size > 0) {
-    failures.push("skill separates connect-gpt from a CLI command with a paragraph break");
+  for (const command of malformedCliParagraphBreaks) {
+    failures.push(`skill separates ${command} from a CLI command with a paragraph break`);
   }
   for (const token of cliTokens) {
     if (token.startsWith("--")) {
