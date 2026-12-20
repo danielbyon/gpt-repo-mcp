@@ -5795,12 +5795,21 @@ class LifecycleTests(unittest.TestCase):
             del hub.native["actions/runs/48"]
             with patch.dict(run, triggering_actor={"id": 1}), self.assertRaises(release.ReleaseError):
                 release._publication_evidence(hub, sealed)
-        del hub.native["actions/runs/47"]
-        release._publication_evidence(hub, sealed)
-        for change in ({"display_title": run["display_title"] + "0"}, {"run_attempt": 2},
-                       {"actor": {"id": 1}}, {"triggering_actor": {"id": 1}}):
-            with patch.dict(run, change), self.assertRaises(release.ReleaseError):
-                hub.catalog_ci(hub.prs[3]["base"]["sha"], hub.git.resolve("HEAD"))
+        with patch.dict(hub.native):
+            del hub.native["actions/runs/47"]
+            release._publication_evidence(hub, sealed)
+        self.assertIs(hub.native["actions/runs/47"], run)
+        hub.catalog_ci(hub.prs[3]["base"]["sha"], hub.git.resolve("HEAD"))
+        invalid_dispatches = (
+            ({"display_title": run["display_title"] + "0"}, "Contradictory publication controller identity"),
+            ({"run_attempt": 2}, "Workflow run identity or attempt does not match its event"),
+            ({"actor": {"id": 1}}, "Only the recorded Owner can authorize this operation"),
+            ({"triggering_actor": {"id": 1}}, "Only the recorded Owner can authorize this operation"),
+        )
+        for change, reason in invalid_dispatches:
+            with self.subTest(change=change), patch.dict(run, change):
+                with self.assertRaisesRegex(release.ReleaseError, reason):
+                    hub.catalog_ci(hub.prs[3]["base"]["sha"], hub.git.resolve("HEAD"))
 
     def test_d17_replaces_catalog_pr_after_hold_fails_original_ci(self):
         hub = self.hub
