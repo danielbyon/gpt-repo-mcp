@@ -1117,6 +1117,7 @@ test("keeps tree, file, and batch limits bound to the admitted configuration rev
   });
   const server = createServer(httpApp.app);
   let client: Client | undefined;
+  const issuedRequests: Promise<unknown>[] = [];
   const deepDirectories = ["deep-limit", ...Array.from({ length: 7 }, (_, index) => `level-${index + 1}`)];
   const deepFilePath = [...deepDirectories, "large.txt"].join("/");
   const tooDeepFilePath = [...deepDirectories, "level-8", "too-deep.txt"].join("/");
@@ -1160,22 +1161,22 @@ const batchPaths = Array.from({ length: 52 }, (_, index) => `batch-${String(inde
     client = new Client({ name: "effective-limit-activation-test", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
 
-    const oldTreePromise = callRawTool(client, "repo_tree", {
+    const oldTreePromise = trackIssuedRequest(issuedRequests, callRawTool(client, "repo_tree", {
       repo_id: "fixture", include_files: true, max_depth: 10, page_size: 2_002
-    });
+    }));
     const nestedTreeArgs = { repo_id: "fixture", path: deepDirectories[0], max_depth: 10 };
-    const oldNestedTreePromise = callRawTool(client, "repo_tree", nestedTreeArgs);
-    const oldFilePromise = callRawTool(client, "repo_fetch_file", {
+    const oldNestedTreePromise = trackIssuedRequest(issuedRequests, callRawTool(client, "repo_tree", nestedTreeArgs));
+    const oldFilePromise = trackIssuedRequest(issuedRequests, callRawTool(client, "repo_fetch_file", {
       repo_id: "fixture", path: deepFilePath, max_bytes: 200_000
-    });
-    const oldBatchPromise = callRawTool(client, "repo_read_many", {
+    }));
+    const oldBatchPromise = trackIssuedRequest(issuedRequests, callRawTool(client, "repo_read_many", {
       repo_id: "fixture", paths: batchPaths, max_files: 52, max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
-    });
-    const oldGlobPromise = callRawTool(client, "repo_read_many", {
+    }));
+    const oldGlobPromise = trackIssuedRequest(issuedRequests, callRawTool(client, "repo_read_many", {
   repo_id: "fixture", include_globs: ["deep-limit/**/*.txt", "nested-limit/**/*.txt"], max_files: 52,
       max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
-    });
-const oldProjectBriefPromise = callRawTool(client, "repo_project_brief", { repo_id: "fixture" });
+    }));
+const oldProjectBriefPromise = trackIssuedRequest(issuedRequests, callRawTool(client, "repo_project_brief", { repo_id: "fixture" }));
 
     const admittedRevisions = await Promise.all(heldKeys.map((key) => admissions[key].promise));
     const initialRevision = fixture.store.capture();
@@ -1184,26 +1185,26 @@ const oldProjectBriefPromise = callRawTool(client, "repo_project_brief", { repo_
     await fixture.writeCandidate([repository("fixture", fixture.oldRoot, true)], undefined, newLimits);
     await httpApp.reloadConfiguration();
 
-    const newTree = await callRawTool(client, "repo_tree", {
+    const newTree = await trackIssuedRequest(issuedRequests, callRawTool(client, "repo_tree", {
       repo_id: "fixture", include_files: true, max_depth: 10, page_size: 2_002
-    });
-    const newNestedTree = await callRawTool(client, "repo_tree", nestedTreeArgs);
-    const newFile = await callRawTool(client, "repo_fetch_file", {
+    }));
+    const newNestedTree = await trackIssuedRequest(issuedRequests, callRawTool(client, "repo_tree", nestedTreeArgs));
+    const newFile = await trackIssuedRequest(issuedRequests, callRawTool(client, "repo_fetch_file", {
       repo_id: "fixture", path: deepFilePath, max_bytes: 200_000
-    });
-    const newBatch = await callRawTool(client, "repo_read_many", {
+    }));
+    const newBatch = await trackIssuedRequest(issuedRequests, callRawTool(client, "repo_read_many", {
       repo_id: "fixture", paths: batchPaths, max_files: 52, max_bytes_per_file: 200_000,
       max_total_bytes: 1_000_000
-    });
-    const newTotalBatch = await callRawTool(client, "repo_read_many", {
+    }));
+    const newTotalBatch = await trackIssuedRequest(issuedRequests, callRawTool(client, "repo_read_many", {
       repo_id: "fixture", paths: totalPaths, max_files: totalPaths.length,
       max_bytes_per_file: 128_001, max_total_bytes: 1_000_000
-    });
-    const newGlobBatch = await callRawTool(client, "repo_read_many", {
+    }));
+    const newGlobBatch = await trackIssuedRequest(issuedRequests, callRawTool(client, "repo_read_many", {
   repo_id: "fixture", include_globs: ["deep-limit/**/*.txt", "nested-limit/**/*.txt"], max_files: 52,
       max_bytes_per_file: 200_000, max_total_bytes: 1_000_000
-    });
-const newProjectBrief = await callRawTool(client, "repo_project_brief", { repo_id: "fixture" });
+    }));
+const newProjectBrief = await trackIssuedRequest(issuedRequests, callRawTool(client, "repo_project_brief", { repo_id: "fixture" }));
 
     for (const key of heldKeys) releases[key].resolve();
 
@@ -1284,14 +1285,102 @@ expect(newTotalData.skipped).toEqual([{ path: totalPaths[6], reason: "MAX_TOTAL_
     });
 expect((newProjectBrief.structuredContent as { languages: string[] }).languages).toContain("Python");
   } finally {
-    for (const release of Object.values(releases)) release.resolve();
+    const drainStartedAt = performance.now();
+    await releaseAndDrainRequests(Object.values(releases), issuedRequests);
+    console.info(`[config-revision-teardown] request-drain-ms=${Math.round(performance.now() - drainStartedAt)}`);
     await client?.close().catch(() => undefined);
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await httpApp.dispose();
+    const fixtureRemovalStartedAt = performance.now();
     await rm(fixture.directory, { recursive: true, force: true });
+    console.info(`[config-revision-teardown] fixture-removal-ms=${Math.round(performance.now() - fixtureRemovalStartedAt)}`);
   }
 }, 60_000);
+
+test("teardown drains an admitted request after an early body exit", async () => {
+  const fixture = await createFixture();
+  const admitted = deferred<void>();
+  const release = deferred<void>();
+  const afterRelease = deferred<void>();
+  const requestWork = deferred<void>();
+  let admissionHeld = false;
+  let requestFulfilled = false;
+  let requestFailure: unknown;
+  let requestSettled = false;
+  let requestSettledBeforeRemoval = false;
+  let drainWaitedForRequest = false;
+  const issuedRequests: Promise<unknown>[] = [];
+  const httpApp = createMcpHttpApp({
+    revisionStore: fixture.store,
+    maxSessions: 2,
+    sessionIdleTtlMs: 60_000,
+    afterAdmission: async (_revision, request) => {
+      const body = request.body as { method?: string; params?: { name?: string } };
+      if (admissionHeld || body.method !== "tools/call" || body.params?.name !== "repo_tree") return;
+      admissionHeld = true;
+      admitted.resolve();
+      await release.promise;
+      afterRelease.resolve();
+      await requestWork.promise;
+    }
+  });
+  const server = createServer(httpApp.app);
+  let client: Client | undefined;
+  let bodyFailure: unknown;
+  let cleanupFailed = false;
+  let cleanupFailure: unknown;
+
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    client = new Client({ name: "configuration-teardown-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+
+    trackIssuedRequest(issuedRequests, callRawTool(client, "repo_tree", { repo_id: "fixture", include_files: true })
+      .then((result) => {
+        requestFulfilled = true;
+        return result;
+      }, (error: unknown) => {
+        requestFailure = error;
+        throw error;
+      })
+      .finally(() => { requestSettled = true; }));
+    await admitted.promise;
+    throw new Error("synthetic early body exit");
+  } catch (error) {
+    bodyFailure = error;
+  } finally {
+    try {
+      let drainCompleted = false;
+      const drain = releaseAndDrainRequests([release], issuedRequests).then(() => { drainCompleted = true; });
+      await afterRelease.promise;
+      drainWaitedForRequest = !drainCompleted;
+      requestWork.resolve();
+      await drain;
+      requestSettledBeforeRemoval = requestSettled;
+      await client?.close().catch(() => undefined);
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+      await httpApp.dispose();
+      await rm(fixture.directory, { recursive: true, force: true });
+    } catch (error) {
+      cleanupFailed = true;
+      cleanupFailure = error;
+    }
+  }
+
+  const cleanupFailureLabel = cleanupFailure && typeof cleanupFailure === "object" && "code" in cleanupFailure
+    && typeof cleanupFailure.code === "string"
+    ? cleanupFailure.code
+    : cleanupFailure instanceof Error ? cleanupFailure.name : typeof cleanupFailure;
+  expect(bodyFailure).toMatchObject({ message: "synthetic early body exit" });
+  expect(cleanupFailed, `cleanup failure type: ${cleanupFailureLabel}`).toBe(false);
+  expect(requestFulfilled).toBe(true);
+  expect(requestFailure).toBeUndefined();
+  expect(requestSettledBeforeRemoval).toBe(true);
+  expect(drainWaitedForRequest).toBe(true);
+}, 20_000);
 
 test("a running MCP server without administrative IPC keeps its loaded generation after CLI registration", async () => {
   const fixture = await createFixture();
@@ -1700,6 +1789,20 @@ function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((complete) => { resolve = complete; });
   return { promise, resolve };
+}
+
+function trackIssuedRequest<T>(requests: Promise<unknown>[], request: Promise<T>): Promise<T> {
+  void request.catch(() => undefined);
+  requests.push(request);
+  return request;
+}
+
+async function releaseAndDrainRequests(
+  releases: readonly { resolve: (value: void) => void }[],
+  requests: readonly Promise<unknown>[]
+): Promise<void> {
+  for (const release of releases) release.resolve(undefined);
+  await Promise.allSettled(requests);
 }
 
 async function callRawTool(client: Client, name: string, args: Record<string, unknown>) {
