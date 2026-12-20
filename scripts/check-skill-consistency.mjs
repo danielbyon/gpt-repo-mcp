@@ -102,10 +102,10 @@ function cliContract(source) {
     return { commands, flags };
   }
   for (const line of usage) {
-    for (const match of line.matchAll(/gpt-repo ([a-z][a-z-]*(?: [a-z][a-z-]*)?)/g)) {
+    for (const match of line.matchAll(/gpt-repo ([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)?)/g)) {
       commands.add(match[1]);
     }
-    for (const match of line.matchAll(/--([a-z][a-z-]*)/g)) {
+    for (const match of line.matchAll(/--([a-z][a-z0-9-]*)/g)) {
       flags.add(`--${match[1]}`);
     }
   }
@@ -115,21 +115,21 @@ function cliContract(source) {
         && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
         && ts.isStringLiteral(node.right)) {
       if (isProperty(node.left, "command", "name")
-          && /^[a-z][a-z-]*$/.test(node.right.text)) {
+          && /^[a-z][a-z0-9-]*$/.test(node.right.text)) {
         commands.add(node.right.text);
       }
-      if (isArgumentAt(node.left, 1) && /^[a-z][a-z-]*$/.test(node.right.text)) {
+      if (isArgumentAt(node.left, 1) && /^[a-z][a-z0-9-]*$/.test(node.right.text)) {
         commands.add(`config ${node.right.text}`);
       }
       if (ts.isIdentifier(node.left) && node.left.text === "arg"
-          && /^--[a-z-]+$/.test(node.right.text)) {
+          && /^--[a-z][a-z0-9-]*$/.test(node.right.text)) {
         flags.add(node.right.text);
       }
     }
     if (ts.isCallExpression(node) && node.arguments.length === 1
         && isProperty(node.expression, "arg", "startsWith")
         && ts.isStringLiteral(node.arguments[0])) {
-      const match = node.arguments[0].text.match(/^(--[a-z-]+)=/);
+      const match = node.arguments[0].text.match(/^(--[a-z][a-z0-9-]*)=/);
       if (match) {
         flags.add(match[1]);
       }
@@ -158,10 +158,10 @@ function skillReferences(root) {
       continue;
     }
     const text = readText(root, file);
-    for (const match of text.matchAll(/`([a-z_]+)`/g)) {
+    for (const match of text.matchAll(/`([a-z_][a-z0-9_]*)`/g)) {
       toolNames.add(match[1]);
     }
-    for (const match of text.matchAll(/connect-gpt(\s+)(config(?:\s+[a-z][a-z-]*)?|[a-z][a-z-]*)/g)) {
+    for (const match of text.matchAll(/connect-gpt(\s+)(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
       const [, separator, reference] = match;
       if (/\r?\n[ \t]*\r?\n/.test(separator)) {
         malformedCliParagraphBreaks.add(reference.trim());
@@ -174,7 +174,7 @@ function skillReferences(root) {
     }
     // Require at least one letter after the dashes so YAML frontmatter and
     // markdown horizontal rules (---) are not mistaken for CLI flags.
-    for (const match of text.matchAll(/--([a-z][a-z-]*)/g)) {
+    for (const match of text.matchAll(/--([a-z][a-z0-9-]*)/g)) {
       cliTokens.add("--" + match[1]);
     }
   }

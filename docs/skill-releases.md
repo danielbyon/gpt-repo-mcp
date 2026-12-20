@@ -131,7 +131,8 @@ review does not replace it.
 Write the first line of a compatibility comment as
 `Compatibility PASS <source-tree> <host-scope>`. The initial scope is
 `ChatGPT Workspace and Codex`; later comments name each affected host. Add the
-observed result below that line.
+observed result below that line. Post the comment on Issue #100, not on a pull
+request.
 
 For compatibility, compare distribution contracts while ignoring version pins
 and ordinary Skill prose. The initial release transition establishes the

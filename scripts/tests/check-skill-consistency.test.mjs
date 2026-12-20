@@ -134,6 +134,62 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toEqual([]);
   });
 
+  it.each([
+    ["top-level command", "Use connect-gpt doctor2.\n", "doctor2"],
+    ["nested command", "Use connect-gpt config reload2.\n", "config reload2"],
+  ])("rejects a digit-suffixed %s reference", (_label, skillText, token) => {
+    const root = makeRoot(skillText);
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain(`skill references unknown CLI command ${token}`);
+  });
+
+  it("rejects a digit-suffixed CLI flag instead of accepting its prefix", () => {
+    const root = makeRoot("Use --config2.\n", {
+      cliSource: [
+        "const usage = [",
+        '  "  gpt-repo doctor --config",',
+        '].join("\\n");',
+        'if (command.name === "doctor") { return; }',
+      ].join("\n"),
+    });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill references unknown CLI flag --config2");
+  });
+
+  it("rejects a digit-suffixed MCP tool name instead of skipping it", () => {
+    const root = makeRoot("Use `repo_known_tool2`.\n", {
+      registrySource: 'export const CANONICAL_TOOL_ORDER = ["repo_known_tool"] as const;',
+    });
+    const failures = [];
+
+    checkToolNames(root, failures);
+
+    expect(failures).toContain("skill references unknown MCP tool repo_known_tool2");
+  });
+
+  it("extracts complete digit-bearing CLI command and flag names from source", () => {
+    const root = makeRoot("Use connect-gpt inspect2 with --json2.\n", {
+      cliSource: [
+        "const usage = [",
+        '  "  gpt-repo inspect2 --json2",',
+        '].join("\\n");',
+        'if (command.name === "inspect2") { return; }',
+        'if (arg === "--json2") { return; }',
+      ].join("\n"),
+    });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
   it("normalizes repeated spaces in a documented command path", () => {
     const root = makeRoot("Use connect-gpt config  reload.\n");
     const failures = [];
@@ -145,6 +201,15 @@ describe("skill consistency command and tool extraction", () => {
 
   it("normalizes a wrapped documented command path", () => {
     const root = makeRoot("Use connect-gpt config\n  reload.\n");
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it("does not treat Markdown horizontal rules as CLI flags", () => {
+    const root = makeRoot("---\nname: gpt-repo-mcp\n---\nUse connect-gpt doctor.\n");
     const failures = [];
 
     checkCliReferences(root, failures);

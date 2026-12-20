@@ -1352,12 +1352,9 @@ test("teardown drains an admitted request after an early body exit", async () =>
     bodyFailure = error;
   } finally {
     try {
-      let drainCompleted = false;
-      const drain = releaseAndDrainRequests([release], issuedRequests).then(() => { drainCompleted = true; });
-      await afterRelease.promise;
-      drainWaitedForRequest = !drainCompleted;
-      requestWork.resolve();
-      await drain;
+      drainWaitedForRequest = await releaseAndDrainAfterAdmission(
+        release, afterRelease, requestWork, () => admissionHeld, issuedRequests,
+      );
       requestSettledBeforeRemoval = requestSettled;
       await client?.close().catch(() => undefined);
       server.closeAllConnections();
@@ -1381,6 +1378,20 @@ test("teardown drains an admitted request after an early body exit", async () =>
   expect(requestSettledBeforeRemoval).toBe(true);
   expect(drainWaitedForRequest).toBe(true);
 }, 20_000);
+
+test("teardown skips the admission handshake when no request was admitted", async () => {
+  const release = deferred<void>();
+  const afterRelease = deferred<void>();
+  const requestWork = deferred<void>();
+
+  const drainWaitedForRequest = await releaseAndDrainAfterAdmission(
+    release, afterRelease, requestWork, () => false, [],
+  );
+
+  expect(drainWaitedForRequest).toBe(false);
+  await expect(release.promise).resolves.toBeUndefined();
+  await expect(requestWork.promise).resolves.toBeUndefined();
+}, 5_000);
 
 test("a running MCP server without administrative IPC keeps its loaded generation after CLI registration", async () => {
   const fixture = await createFixture();
@@ -1803,6 +1814,24 @@ async function releaseAndDrainRequests(
 ): Promise<void> {
   for (const release of releases) release.resolve(undefined);
   await Promise.allSettled(requests);
+}
+
+async function releaseAndDrainAfterAdmission(
+  release: { resolve: (value: void) => void },
+  afterRelease: { promise: Promise<void> },
+  requestWork: { resolve: (value: void) => void },
+  admissionHeld: () => boolean,
+  requests: readonly Promise<unknown>[],
+): Promise<boolean> {
+  let drainCompleted = false;
+  const drain = releaseAndDrainRequests([release], requests).then(() => {
+    drainCompleted = true;
+  });
+  if (admissionHeld()) await afterRelease.promise;
+  const drainWaitedForRequest = admissionHeld() && !drainCompleted;
+  requestWork.resolve(undefined);
+  await drain;
+  return drainWaitedForRequest;
 }
 
 async function callRawTool(client: Client, name: string, args: Record<string, unknown>) {

@@ -438,7 +438,7 @@ def update_package_metadata(
             raise ReleaseError("Root package version does not match the development version")
         package_text = files[package_path].decode("utf-8")
         package_field = re.compile(
-            r'(?m)^(\s*"version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?)$')
+            r'(?m)^(\s*"version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?\r?)$')
         package_text, replacements = package_field.subn(
             r'\g<1>"' + str(version) + r'"\2', package_text)
         if replacements != 1:

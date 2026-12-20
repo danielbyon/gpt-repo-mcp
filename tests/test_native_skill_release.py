@@ -127,7 +127,7 @@ class GitFixture:
 
     def write_server_metadata(self, version: str) -> None:
         (self.root / "package.json").write_text(json.dumps({
-            "name": "gpt-repo-mcp", "version": version,
+            "name": "gpt-repo-mcp", "version": version, "private": True,
         }, indent=2) + "\n")
         (self.root / "package-lock.json").write_text(json.dumps({
             "name": "gpt-repo-mcp",
@@ -438,6 +438,7 @@ class GitLineageTests(unittest.TestCase):
                     for path in paths
                 }
                 original_manifest = files[manifest_name]
+                original_root_package = files["package.json"]
                 self.assertIn(b'"version": "1.0.0",' + newline, original_manifest)
                 files["CHANGELOG.md"] = (
                     b"# Changelog" + newline + newline
@@ -469,7 +470,11 @@ class GitLineageTests(unittest.TestCase):
                 self.assertEqual(manifest, expected_manifest)
                 self.assertIn(b'"version": "1.1.0",' + newline, manifest)
                 root_package = candidate["package.json"]
-                self.assertIn(b'"version": "1.1.0"' + newline, root_package)
+                expected_root_package = original_root_package.replace(
+                    b'"version": "1.0.0"', b'"version": "1.1.0"', 1,
+                )
+                self.assertEqual(root_package, expected_root_package)
+                self.assertIn(b'"version": "1.1.0",' + newline, root_package)
                 opposite_newline = b"\r\n" if newline == b"\n" else b"\n"
                 for skill in release.SKILLS:
                     content = candidate[f"{release.PACKAGE}/skills/{skill}/SKILL.md"]
