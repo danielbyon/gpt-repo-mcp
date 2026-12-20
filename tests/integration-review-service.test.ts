@@ -22,8 +22,24 @@ import { parseCodexRunManifest } from "../src/services/codex-run-manifest.js";
 import { writeV3Result } from "./fixtures/delegation-v3-run-fixture.js";
 
 const DEFAULT_DIFF_BUDGET = 256_000;
+type PhaseTimer = <T>(phase: string, action: () => Promise<T>) => Promise<T>;
 
 const execFileAsync = promisify(execFile);
+
+// Start markers show the last phase reached if a test times out.
+async function withPathsetPhaseTiming<T>(phase: string, action: () => Promise<T>): Promise<T> {
+  const startedAt = performance.now();
+  console.info(`[60-pathset timing] ${phase}: start`);
+  try {
+    return await action();
+  } finally {
+    console.info(`[60-pathset timing] ${phase}: ${Math.round(performance.now() - startedAt)}ms`);
+  }
+}
+
+async function runPhase<T>(timer: PhaseTimer | undefined, phase: string, action: () => Promise<T>): Promise<T> {
+  return timer ? timer(phase, action) : action();
+}
 
 async function withPhaseTiming<T>(phase: string, action: () => Promise<T>): Promise<T> {
   const startedAt = performance.now();
@@ -77,8 +93,8 @@ describe("IntegrationReviewService", () => {
   });
 
   test("three reviewed runs commit 60 paths atomically through one review-bound pathset", async () => {
-    const fixture = await preparedFixture();
-    const integration = await createIntegration(fixture);
+    const fixture = await preparedFixture(DEFAULT_DIFF_BUDGET, withPathsetPhaseTiming);
+    const integration = await withPathsetPhaseTiming("integration review", () => createIntegration(fixture));
 
     expect(integration).toMatchObject({
       path_count: 60,
@@ -87,12 +103,12 @@ describe("IntegrationReviewService", () => {
     });
     expect(integration.reviewed_paths).toHaveLength(60);
 
-    const result = await operations(fixture.root).stageCommit({
+    const result = await withPathsetPhaseTiming("stage commit", () => operations(fixture.root).stageCommit({
       repo_id: "fixture",
       review_pathset_id: integration.review_pathset_id,
       message: "Integrate three reviewed runs",
       expected_head_sha: fixture.head
-    });
+    }));
     expect(result.review_pathset_id).toBe(integration.review_pathset_id);
     expect(result.staged_paths).toHaveLength(60);
     expect(result.committed_paths).toHaveLength(60);
@@ -210,20 +226,21 @@ describe("IntegrationReviewService", () => {
   }, 30_000);
 });
 
-async function preparedFixture(maxDiffBytes = DEFAULT_DIFF_BUDGET) {
-  const fixture = await baseFixture();
+async function preparedFixture(maxDiffBytes = DEFAULT_DIFF_BUDGET, timer?: PhaseTimer) {
+  const fixture = await runPhase(timer, "fixture setup", () => baseFixture());
   const overlappingPathsets = [
     fixture.paths.slice(0, 30),
     fixture.paths.slice(20, 50),
     fixture.paths.slice(40, 60)
   ];
   for (let index = 0; index < RUNS.length; index += 1) {
-    await implementRun(fixture.root, RUNS[index]!, overlappingPathsets[index]!, "technical");
+    await runPhase(timer, `run ${index + 1}/3 setup`, () =>
+      implementRun(fixture.root, RUNS[index]!, overlappingPathsets[index]!, "technical"));
   }
-  for (const runId of RUNS) {
-    await attestRun(fixture.root, runId, "technical", "not_applicable", maxDiffBytes);
+  for (let index = 0; index < RUNS.length; index += 1) {
+    await attestRun(fixture.root, RUNS[index]!, "technical", "not_applicable", maxDiffBytes, timer, index + 1);
   }
-  await writeValidation(fixture.root, fixture.head);
+  await runPhase(timer, "validation", () => writeValidation(fixture.root, fixture.head));
   return fixture;
 }
 
@@ -280,17 +297,26 @@ async function attestRun(
   runId: string,
   kind: "technical" | "product",
   verdict: "passed" | "failed" | "not_applicable",
-  maxDiffBytes = DEFAULT_DIFF_BUDGET
+  maxDiffBytes = DEFAULT_DIFF_BUDGET,
+  timer?: PhaseTimer,
+  runIndex?: number
 ) {
-  const manifestPath = join(root, ".chatgpt", "codex-runs", runId, "run.json");
-  const manifest = parseCodexRunManifest(JSON.parse(await readFile(manifestPath, "utf8")));
-  if (manifest.schema_version !== 3) throw new Error("Expected v3 manifest.");
-  const review = await codexReview(root).review({ repo_id: "fixture", run_id: runId }, maxDiffBytes);
+  const runLabel = runIndex === undefined ? "run" : `run ${runIndex}/3`;
+  const { manifest, review } = await runPhase(timer, `${runLabel} review`, async () => {
+    const manifestPath = join(root, ".chatgpt", "codex-runs", runId, "run.json");
+    const parsedManifest = parseCodexRunManifest(JSON.parse(await readFile(manifestPath, "utf8")));
+    if (parsedManifest.schema_version !== 3) throw new Error("Expected v3 manifest.");
+    return {
+      manifest: parsedManifest,
+      review: await codexReview(root).review({ repo_id: "fixture", run_id: runId }, maxDiffBytes)
+    };
+  });
   if (review.review_state.status !== "available") throw new Error("Expected available review state.");
-  await attestationService(root).write({
+  const reviewStateSha256 = review.review_state.state_sha256;
+  await runPhase(timer, `${runLabel} attestation`, () => attestationService(root).write({
     repo_id: "fixture",
     run_id: runId,
-    expected_review_state_sha256: review.review_state.state_sha256,
+    expected_review_state_sha256: reviewStateSha256,
     product_verdict: verdict,
     rationale: verdict === "failed" ? "The product outcome is not acceptable." : "The reviewed outcome is approved for integration.",
     evidence: kind === "product" && "product_alignment" in manifest.task
@@ -300,7 +326,7 @@ async function attestRun(
           evidence: verdict === "failed" ? "The product criterion was not met." : "The product criterion was met."
         }))
       : []
-  }, maxDiffBytes);
+  }, maxDiffBytes));
 }
 
 function technicalTask(runId: string, startingPoint: string) {
