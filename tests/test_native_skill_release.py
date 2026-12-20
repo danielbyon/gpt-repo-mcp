@@ -2212,13 +2212,53 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertEqual(jobs["operate"]["environment"], "release-administration")
         self.assertEqual(jobs["operate"]["permissions"]["contents"], "write")
         self.assertEqual(jobs["operate"]["permissions"]["pull-requests"], "read")
-        checkout = next(step for step in jobs["operate"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+        steps = jobs["operate"]["steps"]
+        runtime = steps[0]
+        self.assertEqual(runtime["name"], "Provision the exact controller Python runtime")
+        self.assertNotIn("env", runtime)
+        runtime_script = runtime["run"]
+        self.assertIn('sys.implementation.name != "cpython"', runtime_script)
+        self.assertIn("sys.version_info[:2] != (3, 12)", runtime_script)
+        self.assertIn('platform.machine() != "x86_64"', runtime_script)
+        self.assertIn('venv="$RUNNER_TEMP/native-skill-release-controller"', runtime_script)
+        self.assertIn('python3 -m venv "$venv"', runtime_script)
+        self.assertIn(
+            "https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+            runtime_script,
+        )
+        self.assertIn(
+            "--hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc",
+            runtime_script,
+        )
+        for option in ("--no-index", "--no-deps", "--only-binary=:all:", "--require-hashes"):
+            self.assertIn(option, runtime_script)
+        self.assertIn('import yaml; assert yaml.__version__ == "6.0.3"', runtime_script)
+        self.assertIn("CONTROLLER_PYTHON=%s/bin/python", runtime_script)
+        for token_input in ("secrets.", "github.token", "GITHUB_TOKEN", "APP_TOKEN"):
+            self.assertNotIn(token_input, runtime_script)
+
+        checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(steps.index(runtime), 0)
+        app = next(step for step in steps if step.get("id") == "app-token")
+        self.assertLess(steps.index(runtime), steps.index(checkout))
+        self.assertLess(steps.index(runtime), steps.index(app))
         self.assertEqual(checkout["with"]["ref"], "${{ github.workflow_sha }}")
-        app = next(step for step in jobs["operate"]["steps"] if step.get("id") == "app-token")
         self.assertEqual(app["with"]["permission-administration"], "read")
         self.assertEqual(app["with"]["permission-checks"], "write")
         self.assertEqual(app["with"]["permission-pull-requests"], "write")
         self.assertNotIn("permission-contents", app["with"])
+
+        controller_step = next(step for step in steps if "OPERATION" in step.get("env", {}))
+        controller_run = controller_step["run"]
+        interpreter = '"$CONTROLLER_PYTHON" scripts/native_skill_release.py'
+        self.assertEqual(controller_run.count(interpreter), 3)
+        self.assertIn(f"{interpreter} published-event", controller_run)
+        self.assertIn(f"{interpreter} reconcile", controller_run)
+        self.assertIn(f'{interpreter} "${{args[@]}}"', controller_run)
+        self.assertEqual(
+            sum(step.get("run", "").count("scripts/native_skill_release.py") for step in steps),
+            3,
+        )
         self.assertNotIn("$ENV", text)
         self.assertIn("WORKFLOW_SHA: ${{ github.workflow_sha }}", text)
         self.assertIn(".head_sha == $workflow_sha", text)

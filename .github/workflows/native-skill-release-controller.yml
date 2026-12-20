@@ -142,6 +142,35 @@ jobs:
       pull-requests: read
       statuses: read
     steps:
+      - name: Provision the exact controller Python runtime
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import platform
+          import sys
+
+          if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+              raise SystemExit("The release controller requires CPython 3.12")
+          if platform.machine() != "x86_64":
+              raise SystemExit("The release controller requires x86-64")
+          PY
+
+          venv="$RUNNER_TEMP/native-skill-release-controller"
+          requirements="$RUNNER_TEMP/native-skill-release-controller-requirements.txt"
+          python3 -m venv "$venv"
+          cat > "$requirements" <<'EOF'
+          PyYAML @ https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl \
+              --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
+          EOF
+          "$venv/bin/python" -m pip install \
+            --no-index \
+            --no-deps \
+            --only-binary=:all: \
+            --require-hashes \
+            --requirement "$requirements"
+          "$venv/bin/python" -c 'import yaml; assert yaml.__version__ == "6.0.3", yaml.__version__'
+          printf 'CONTROLLER_PYTHON=%s/bin/python\n' "$venv" >> "$GITHUB_ENV"
+
       - name: Check out the trusted controller revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -215,13 +244,13 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_run" ]; then
             source_id=$(jq -er '.workflow_run.id' "$EVENT_PATH")
-            python3 scripts/native_skill_release.py published-event --source-run-id "$source_id"
+            "$CONTROLLER_PYTHON" scripts/native_skill_release.py published-event --source-run-id "$source_id"
           elif [ "$OPERATION" = "reconcile" ]; then
-            python3 scripts/native_skill_release.py reconcile \
+            "$CONTROLLER_PYTHON" scripts/native_skill_release.py reconcile \
               --release-id "$RELEASE_ID" --tag "$TAG" --target-sha "$TARGET_SHA" \
               --preparation-pr "$PREPARATION_PR" --check-run-id "$CHECK_RUN_ID"
           else
             args=(prepare --version "$VERSION" --operation "$OPERATION")
             if [ -n "$SOURCE_REF" ]; then args+=(--source-ref "$SOURCE_REF"); fi
-            python3 scripts/native_skill_release.py "${args[@]}"
+            "$CONTROLLER_PYTHON" scripts/native_skill_release.py "${args[@]}"
           fi
