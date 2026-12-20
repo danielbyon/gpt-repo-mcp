@@ -742,6 +742,22 @@ describe("ValidationService", () => {
     }
   });
 
+  test("waitForFile can observe an empty PID file before its contents are written", async () => {
+    const root = await createTempDir("validation-pid-readiness-");
+    const pidPath = join(root, "child.pid");
+    const observedContents = waitForFile(pidPath, 2_000);
+
+    await writeFile(pidPath, "");
+    const prematureContents = await observedContents;
+    expect(prematureContents).toBe("");
+    expect(() => parseFixtureProcessId(prematureContents, "child")).toThrow(
+      "child PID readiness file must contain one positive integer."
+    );
+
+    await writeFile(pidPath, "123\n");
+    expect(parseFixtureProcessId(await readFile(pidPath, "utf8"), "child")).toBe(123);
+  });
+
   test("cancels an npm validation tree without writing a receipt", async () => {
     const root = await fixtureRepo({ scripts: { smoke: "node fixture.cjs" } });
     const parentPidPath = join(root, "parent.pid");
@@ -751,21 +767,23 @@ describe("ValidationService", () => {
     const validationTimeoutMs = 10_000;
     await writeFile(cleanupPath, "wait");
     const childScript = [
-      "const { readFileSync, watch, writeFileSync } = require('node:fs');",
+      "const { readFileSync, renameSync, watch, writeFileSync } = require('node:fs');",
       `const cleanupWatcher = watch(${JSON.stringify(cleanupPath)}, () => { cleanupWatcher.close(); process.exit(0); });`,
       `if (readFileSync(${JSON.stringify(cleanupPath)}, 'utf8') === 'stop') process.exit(0);`,
       "process.on('SIGTERM', () => {});",
-      `writeFileSync(${JSON.stringify(childReadyPath)}, String(process.pid));`,
+      `writeFileSync(${JSON.stringify(`${childReadyPath}.tmp`)}, String(process.pid));`,
+      `renameSync(${JSON.stringify(`${childReadyPath}.tmp`)}, ${JSON.stringify(childReadyPath)});`,
       "setInterval(() => {}, 1_000);"
     ].join("\n");
     const fixtureScript = [
       "const { spawn } = require('node:child_process');",
-      "const { readFileSync, watch, writeFileSync } = require('node:fs');",
+      "const { readFileSync, renameSync, watch, writeFileSync } = require('node:fs');",
       `const cleanupWatcher = watch(${JSON.stringify(cleanupPath)}, () => { cleanupWatcher.close(); process.exit(0); });`,
       `if (readFileSync(${JSON.stringify(cleanupPath)}, 'utf8') === 'stop') process.exit(0);`,
       "process.on('SIGTERM', () => {});",
       `spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: 'ignore' });`,
-      `writeFileSync(${JSON.stringify(parentPidPath)}, String(process.pid));`,
+      `writeFileSync(${JSON.stringify(`${parentPidPath}.tmp`)}, String(process.pid));`,
+      `renameSync(${JSON.stringify(`${parentPidPath}.tmp`)}, ${JSON.stringify(parentPidPath)});`,
       "setInterval(() => {}, 1_000);"
     ].join("\n");
     await writeFile(join(root, "fixture.cjs"), fixtureScript);
@@ -780,8 +798,14 @@ describe("ValidationService", () => {
     }, { signal: controller.signal });
 
     try {
-      const childPid = Number(await waitForFile(childReadyPath, fixtureReadyTimeoutMs));
-      const parentPid = Number(await waitForFile(parentPidPath, fixtureReadyTimeoutMs));
+      const childPid = parseFixtureProcessId(
+        await waitForFile(childReadyPath, fixtureReadyTimeoutMs),
+        "child"
+      );
+      const parentPid = parseFixtureProcessId(
+        await waitForFile(parentPidPath, fixtureReadyTimeoutMs),
+        "parent"
+      );
       expect(isProcessAlive(parentPid)).toBe(true);
       expect(isProcessAlive(childPid)).toBe(true);
       const pids = [parentPid, childPid];
@@ -2059,6 +2083,18 @@ describe("ValidationService", () => {
     }
   });
 });
+
+function parseFixtureProcessId(contents: string, processName: string): number {
+  const value = contents.trim();
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new Error(`${processName} PID readiness file must contain one positive integer.`);
+  }
+  const pid = Number(value);
+  if (!Number.isSafeInteger(pid)) {
+    throw new Error(`${processName} PID readiness file is outside the safe integer range.`);
+  }
+  return pid;
+}
 
 function readLinuxProcessIdentity(pid: number) {
   let stat: string;
