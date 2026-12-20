@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { chmod, cp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { ValidationService } from "../src/services/validation-service.js";
@@ -746,6 +747,8 @@ describe("ValidationService", () => {
     const parentPidPath = join(root, "parent.pid");
     const childReadyPath = join(root, "child.ready");
     const cleanupPath = join(root, "cleanup");
+    const fixtureReadyTimeoutMs = 2_000;
+    const validationTimeoutMs = 10_000;
     await writeFile(cleanupPath, "wait");
     const childScript = [
       "const { readFileSync, watch, writeFileSync } = require('node:fs');",
@@ -768,20 +771,29 @@ describe("ValidationService", () => {
     await writeFile(join(root, "fixture.cjs"), fixtureScript);
 
     const controller = new AbortController();
+    const validationStartedAt = performance.now();
     const validationPromise = service(root).validate({
       repo_id: "fixture",
       profile: "smoke",
-      timeout_ms: 1_500
+      // Keep the service deadline beyond fixture readiness so this test exercises explicit abort.
+      timeout_ms: validationTimeoutMs
     }, { signal: controller.signal });
 
     try {
-      const childPid = Number(await waitForFile(childReadyPath));
-      const parentPid = Number(await waitForFile(parentPidPath));
+      const childPid = Number(await waitForFile(childReadyPath, fixtureReadyTimeoutMs));
+      const parentPid = Number(await waitForFile(parentPidPath, fixtureReadyTimeoutMs));
       expect(isProcessAlive(parentPid)).toBe(true);
       expect(isProcessAlive(childPid)).toBe(true);
       const pids = [parentPid, childPid];
       const originalIdentities = process.platform === "linux" ? pids.map(readLinuxProcessIdentity) : undefined;
-      originalIdentities?.forEach((identity) => expect(identity).toBeDefined());
+      const identityCaptureElapsedMs = Math.round(performance.now() - validationStartedAt);
+      originalIdentities?.forEach((identity, index) => {
+        const processName = index === 0 ? "parent" : "child";
+        expect(
+          identity,
+          `${processName} process disappeared before explicit abort after ${identityCaptureElapsedMs} ms`
+        ).toBeDefined();
+      });
       controller.abort();
 
       await expect(validationPromise).rejects.toMatchObject({ name: "AbortError" });
@@ -804,7 +816,7 @@ describe("ValidationService", () => {
       await writeFile(cleanupPath, "stop");
       await validationPromise.catch(() => undefined);
     }
-  }, 5_000);
+  }, 15_000);
 
   test("records Windows launch_failed as a failed validation artifact rather than supervision success", async () => {
     // Build a valid native terminal frame, then exercise the real host adapter
