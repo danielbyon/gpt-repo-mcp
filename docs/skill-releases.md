@@ -147,12 +147,16 @@ check.
 
 #### Publication and promotion
 
-Before opening the catalog PR, the App records the exact release ID, tag,
-target, preparation PR and check, catalog head, and publication route in a Check
-Run on that head. Required CI independently reads that record and checks the
-original Owner dispatch and App publication authorization. The controller
-repeats this check before integration and seals the verified identities in the
-merge record.
+Before opening the catalog PR, the controller writes a Check Run on its exact
+head with the published release ID, tag, target, preparation PR and check, and
+publication route. The release-validation job reads that App-authored receipt
+with its read-only `checks: read` token. It checks the current catalog PR head,
+release ID, tag, target, preparation PR, and preparation Check Run, then verifies
+the original Owner dispatch and App publication authorization. The receipt
+records the controller's earlier full preparation checks; the PR job has no App
+token. Before merging, the trusted controller repeats the preparation,
+protection, publication, and catalog checks and seals the verified identities
+in the merge record.
 
 The requested version must be an unused final SemVer above the source, current
 main, existing final tags and releases, and the current catalog tag. Release

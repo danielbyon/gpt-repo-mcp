@@ -2947,6 +2947,14 @@ def _check_app_id(check):
     app_id = app.get("id")
     return app_id if type(app_id) is int else None
 
+
+def _configured_release_app_id() -> int:
+    """Return the configured positive numeric ID for the release App."""
+    value = os.environ.get("RELEASE_APP_ID", "")
+    if not re.fullmatch(r"[0-9]+", value) or int(value) <= 0:
+        raise ReleaseError("Catalog evidence needs a positive public release App ID")
+    return int(value)
+
 def _publication_key(data):
     return f"publish:{data['release_id']}:{data['tag']}:{data['target']}:"
 
@@ -3836,7 +3844,7 @@ class ReleaseController:
         }
         name = "Native Skill catalog publication evidence"
         repo = f"/repos/{self.repository}"
-        app_id = int(os.environ["RELEASE_APP_ID"])
+        app_id = _configured_release_app_id()
         if create:
             data = {**identity, "publication": release["publication_actor"]}
             _publication_evidence(self.github, data, retained=False)
@@ -3892,8 +3900,9 @@ class ReleaseController:
         return actor
 
     def verify_catalog_release(self, tag: str, target_sha: str) -> None:
-        """Require a catalog target to resolve to a fully verified native release."""
-        if not os.environ.get("RELEASE_APP_ID", "").isdigit() or not os.environ.get("RELEASE_APP_SLUG"):
+        """Require the exact controller receipt for a verified native release."""
+        _configured_release_app_id()
+        if not os.environ.get("RELEASE_APP_SLUG"):
             raise ReleaseError("Catalog CI needs the public release App ID and slug")
         self._check_hold()
         release = self.github.release_by_tag(tag)
@@ -3901,12 +3910,10 @@ class ReleaseController:
         if not isinstance(release_id, int):
             raise ReleaseError("Catalog tag does not resolve to a native release identity")
         verified = self.verify_published(release_id, tag, target_sha)
-        record = verified["preparation_record"]
-        if not self._verify_preparation_record(
-            record, int(record["preparation_pr"]), int(record["preparation_check_run"]),
-            [], allow_durable_evidence=True,
-        ):
-            raise ReleaseError("Catalog release lacks matching durable preparation evidence")
+        # The controller issued this exact-head receipt only after its full
+        # preparation and publication checks. PR CI uses its read-only token to
+        # verify that receipt; the privileged controller repeats the full checks
+        # before integrating the catalog.
         self._catalog_authority(verified, self.git.resolve("HEAD^2"))
 
     def _relay(self, release_id, tag, target):

@@ -1866,7 +1866,9 @@ class NativeEvidenceTests(unittest.TestCase):
         controller.github = Mock()
         controller.github.release_by_tag.return_value = {"id": 99}
         controller.verify_published = Mock(return_value={"preparation_record": record})
-        controller._verify_preparation_record = Mock(return_value=True)
+        controller._verify_preparation_record = Mock(
+            side_effect=AssertionError("PR CI must use the exact controller receipt"),
+        )
 
         controller.git = Mock()
         controller._catalog_authority = Mock()
@@ -1878,9 +1880,22 @@ class NativeEvidenceTests(unittest.TestCase):
         controller.verify_published.assert_called_once_with(
             99, "v1.1.0", record["candidate_sha"],
         )
-        self.assertTrue(
-            controller._verify_preparation_record.call_args.kwargs["allow_durable_evidence"],
-        )
+        controller._verify_preparation_record.assert_not_called()
+
+    def test_catalog_release_verification_requires_positive_app_identity(self):
+        _, _, record = self._record()
+        for app_id in ("", "0", "not-numeric"):
+            with self.subTest(app_id=app_id):
+                controller = release.ReleaseController.__new__(release.ReleaseController)
+                controller.github = Mock()
+                controller.git = Mock()
+                controller._catalog_authority = Mock()
+                with patch.dict(os.environ, {"RELEASE_APP_ID": app_id,
+                                             "RELEASE_APP_SLUG": "release-app"}):
+                    with self.assertRaisesRegex(release.ReleaseError, "positive public release App ID"):
+                        controller.verify_catalog_release("v1.1.0", record["candidate_sha"])
+                controller.github.release_by_tag.assert_not_called()
+                controller._catalog_authority.assert_not_called()
 
 
     def test_retention_distinguishes_native_absence_from_permission_and_transport_failures(self):
@@ -3564,6 +3579,7 @@ class ControlledGitHub(release.GitHub):
         self.actions = {"id": 41898282, "login": "github-actions[bot]"}
         self.immutable = True
         self.read_only = False
+        self.catalog_ci_job = False
         self.rules = AuthorizationAndProtectionTests()
         self.rules.setUp()
         self.rules.ruleset["rules"][0]["parameters"]["required_status_checks"] = [
@@ -3770,6 +3786,8 @@ class ControlledGitHub(release.GitHub):
         )
 
     def api(self, path, *, method="GET", body=None, token="app", check=True):
+        if self.catalog_ci_job:
+            assert token == "github" and method == "GET", (method, path, token)
         if self.read_only:
             assert token in ("github", "app") and method == "GET", (method, path, token)
         key = path.removeprefix(f"/repos/{self.repository}/").split("?")[0]
@@ -3908,12 +3926,16 @@ class ControlledGitHub(release.GitHub):
             f"pr:1:{self.source}:{self.git.tree(self.source)}",
             self.git.tree(self.source),
         )
+        previous_read_only = self.read_only
+        previous_catalog_ci_job = self.catalog_ci_job
         self.read_only = True
+        self.catalog_ci_job = True
         try:
             release.validate_catalog_promotion(self.git, base, integration,
                                                controller.verify_catalog_release, self.repository)
         finally:
-            self.read_only = False
+            self.read_only = previous_read_only
+            self.catalog_ci_job = previous_catalog_ci_job
 
 
 class LifecycleTests(unittest.TestCase):
@@ -4532,28 +4554,79 @@ class LifecycleTests(unittest.TestCase):
         with patch.dict(pr, merged_by={"id": 1}), self.assertRaisesRegex(release.ReleaseError, "Owner"):
             release._accepted_review(*args)
 
-    def test_catalog_ci_needs_live_authority_even_with_immutable_qualified_release(self):
+    def test_catalog_ci_requires_exact_receipt_with_only_read_only_job_token(self):
         hub = self.hub
         result = self.controller.prepare("1.1.0", None, "publish")
         self.assertTrue(hub.releases[2]["immutable"])
         self.assertEqual(result["publication_actor"]["authorization_check"], 402)
         self.assertTrue(hub.prs[3]["merged_at"])
         base, integration = hub.prs[3]["base"]["sha"], hub.git.resolve("HEAD")
-        for key, change in (
-            ("check-runs/502", None), ("check-runs/502", {"app": {"id": 3}}),
-            ("check-runs/502", {"external_id": "wrong"}), ("check-runs/402", None),
-            ("check-runs/402", {"conclusion": "failure"}), ("check-runs/402", {"head_sha": base}),
-            ("actions/runs/44", {"triggering_actor": {"id": 1}}),
-            ("actions/runs/44", {"display_title": "Native Skill release draft"}),
-        ):
-            with self.subTest(key=key, change=change), patch.dict(hub.native):
-                if change is None:
-                    del hub.native[key]
-                else:
-                    hub.native[key] = dict(hub.native[key], **change)
-                with self.assertRaisesRegex(release.ReleaseError, "publication|Native evidence|Owner"):
+        pr_head = hub.prs[3]["head"]["sha"]
+        receipt = hub.native["check-runs/502"]
+        summary = json.loads(receipt["output"]["summary"])
+        self.assertEqual(hub.git.parents(integration), [base, pr_head])
+        self.assertEqual(receipt["head_sha"], pr_head)
+        self.assertEqual(summary["head"], pr_head)
+        self.assertNotEqual(receipt["head_sha"], integration)
+
+        with patch.dict(os.environ, {"APP_TOKEN": "", "GITHUB_TOKEN": "read-only-job"}):
+            mutations = (
+                ("check-runs/502", None),
+                ("check-runs/502", {"app": {"id": 3}}),
+                ("check-runs/502", {"app": None}),
+                ("check-runs/502", {"external_id": "wrong"}),
+                ("check-runs/502", {"head_sha": base}),
+                ("check-runs/502", {"conclusion": "failure"}),
+                ("check-runs/402", None),
+                ("check-runs/402", {"conclusion": "failure"}),
+                ("check-runs/402", {"head_sha": base}),
+                ("actions/runs/44", {"triggering_actor": {"id": 1}}),
+                ("actions/runs/44", {"display_title": "Native Skill release draft"}),
+            )
+            for key, change in mutations:
+                with self.subTest(key=key, change=change), patch.dict(hub.native):
+                    if change is None:
+                        del hub.native[key]
+                    else:
+                        hub.native[key] = dict(hub.native[key], **change)
+                    with self.assertRaisesRegex(
+                            release.ReleaseError, "publication|Native evidence|Owner"):
+                        hub.catalog_ci(base, integration)
+
+            for field, changed in (
+                ("release_id", 999), ("tag", "v1.2.0"), ("target", "b" * 40),
+                ("preparation_pr", 999), ("preparation_check", 999),
+                ("head", integration),
+            ):
+                with self.subTest(receipt_field=field), patch.dict(hub.native):
+                    changed_data = dict(summary, **{field: changed})
+                    changed_summary = json.dumps(changed_data, sort_keys=True, separators=(",", ":"))
+                    hub.native["check-runs/502"] = dict(
+                        receipt,
+                        external_id="catalog:" + release._digest(changed_summary),
+                        output={"title": "Verified publication authority", "summary": changed_summary},
+                    )
+                    with self.assertRaisesRegex(release.ReleaseError, "conflicts with the immutable release"):
+                        hub.catalog_ci(base, integration)
+
+            with self.subTest(receipt="duplicate"), patch.dict(hub.native):
+                hub.native["check-runs/503"] = dict(receipt, id=503)
+                with self.assertRaisesRegex(release.ReleaseError, "Missing or ambiguous"):
                     hub.catalog_ci(base, integration)
-        hub.catalog_ci(base, integration)
+
+            original_api = hub.api
+
+            def incomplete_listing(path, **kwargs):
+                result = original_api(path, **kwargs)
+                if path.endswith("/check-runs?filter=all&per_page=100"):
+                    return {**result, "total_count": result["total_count"] + 1}
+                return result
+
+            with patch.object(hub, "api", side_effect=incomplete_listing):
+                with self.assertRaisesRegex(release.ReleaseError, "Incomplete commit Check Run history"):
+                    hub.catalog_ci(base, integration)
+
+            hub.catalog_ci(base, integration)
 
     def test_controller_identity_and_preflight_refuse_untrusted_mutation(self):
         hub, controller = self.hub, self.controller
@@ -4800,6 +4873,42 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue(hub.releases[2]["draft"])
                 self.assertEqual(release.main(["validate-candidate", "--base-sha", hub.source,
                                                "--bridge", hub.prs[2]["head"]["sha"]]), 0)
+
+    def test_catalog_receipt_reads_use_only_the_read_only_job_token(self):
+        runner = Mock()
+        runner.run.return_value = subprocess.CompletedProcess(
+            [], 0, '{"total_count":0,"check_runs":[]}', "",
+        )
+        client = release.GitHub("danielbyon/fixture", runner)
+        repository = client.repository
+        head = "a" * 40
+        paths = (
+            f"/repos/{repository}/commits/{head}/check-runs?filter=all&per_page=100",
+            f"/repos/{repository}/check-runs/502",
+            f"/repos/{repository}/actions/runs/44",
+            f"/repos/{repository}/releases/tags/v1.1.0",
+        )
+        with patch.dict(os.environ, {"APP_TOKEN": "", "GITHUB_TOKEN": "read-only-job"}):
+            for path in paths:
+                client.api(path, token="github")
+
+            self.assertEqual(runner.run.call_count, len(paths))
+            for call, path in zip(runner.run.call_args_list, paths, strict=True):
+                command = call.args[0]
+                self.assertEqual(command[:4], ["gh", "api", "--method", "GET"])
+                self.assertEqual(command[4], path)
+                self.assertNotIn("read-only-job", repr(command))
+                self.assertEqual(call.kwargs["env"]["GH_TOKEN"], "read-only-job")
+                self.assertIsNone(call.kwargs["input_data"])
+
+            runner.run.return_value = subprocess.CompletedProcess(
+                [], 1, "", "gh: error (HTTP 403)",
+            )
+            with patch.dict(os.environ, {"APP_TOKEN": "unused-app-token"}):
+                with self.assertRaises(release.GitHubAPIError):
+                    client.api(paths[0], token="github")
+            self.assertEqual(runner.run.call_count, len(paths) + 1)
+            self.assertEqual(runner.run.call_args.kwargs["env"]["GH_TOKEN"], "read-only-job")
 
     def test_transport_and_app_credentials_fail_closed(self):
         runner = Mock()
