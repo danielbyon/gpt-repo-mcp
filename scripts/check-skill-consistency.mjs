@@ -258,8 +258,10 @@ export function checkReferenceLinks(root, failures) {
     const relativeTarget = relative(referencesRoot, target);
     const staysInReferences = relativeTarget !== "" && relativeTarget !== ".."
       && !relativeTarget.startsWith(`..${sep}`) && !isAbsolute(relativeTarget);
-    if (!staysInReferences || !existsSync(target)) {
-      failures.push(`SKILL.md links outside references or to a missing reference ${match[1]}`);
+    if (!staysInReferences) {
+      failures.push(`SKILL.md links outside references ${match[1]}`);
+    } else if (!existsSync(target)) {
+      failures.push(`SKILL.md links to a missing reference ${match[1]}`);
     }
   }
 }
@@ -291,11 +293,11 @@ export function checkCliReferences(root, failures) {
     return;
   }
   const { commands, flags, addFlags } = cliContract(readText(root, "src/cli/connect-gpt.ts"));
-  const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
   if (commands.size === 0) {
     failures.push("CLI command-path extraction found no commands");
     return;
   }
+  const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
   const { cliTokens, malformedCliParagraphBreaks } = skillReferences(root);
   for (const command of malformedCliParagraphBreaks) {
     failures.push(`skill separates ${command} from a CLI command with a paragraph break`);
