@@ -265,39 +265,48 @@ describe("ValidationService", () => {
       if (!managedNodeHome) throw new Error("The managed Node runtime fixture was not staged.");
       expect(process.versions.node).toMatch(/^26\./);
       const version = "24.23.0";
-      const root = await fixtureRepo({ scripts: { test: "node runtime.cjs" }, nodeVersion: version });
-      await writeFile(join(root, "runtime.cjs"), [
-        'const { createHash } = require("node:crypto");',
-        'const { realpathSync } = require("node:fs");',
-        'const fingerprint = (path) => createHash("sha256").update(realpathSync(path)).digest("hex");',
-        "console.log(JSON.stringify({",
-        "  version: process.versions.node,",
-        "  executableSha256: fingerprint(process.execPath),",
-        "  npmCliSha256: fingerprint(process.env.npm_execpath)",
-        "}));"
-      ].join("\n"));
-
-      await initializeGitFixture(root);
-      const executable = await realpath(join(managedNodeHome, `v${version}`, "node.exe"));
-      const npmCli = await realpath(join(dirname(executable), "node_modules", "npm", "bin", "npm-cli.js"));
-      const result = await service(root, {}, {
-        home: managedNodeHome,
-        env: { NVM_HOME: managedNodeHome, SystemRoot: process.env.SystemRoot }
-      }).validate({ repo_id: "fixture", profile: "test" });
       const runtime = { name: "node", version, source: ".node-version" };
-      expect(result).toMatchObject({ status: "passed", commands: [{ executable, runtime, exit_code: 0 }] });
-      expect(lastJsonLine(result.commands[0]?.stdout_tail)).toEqual({
-        version,
-        executableSha256: createHash("sha256").update(executable).digest("hex"),
-        npmCliSha256: createHash("sha256").update(npmCli).digest("hex")
+      const root = await measureManagedNodeReceiptPhase("fixture", async () => {
+        const fixtureRoot = await fixtureRepo({ scripts: { test: "node runtime.cjs" }, nodeVersion: version });
+        await writeFile(join(fixtureRoot, "runtime.cjs"), [
+          'const { createHash } = require("node:crypto");',
+          'const { realpathSync } = require("node:fs");',
+          'const fingerprint = (path) => createHash("sha256").update(realpathSync(path)).digest("hex");',
+          "console.log(JSON.stringify({",
+          "  version: process.versions.node,",
+          "  executableSha256: fingerprint(process.execPath),",
+          "  npmCliSha256: fingerprint(process.env.npm_execpath)",
+          "}));"
+        ].join("\n"));
+        return fixtureRoot;
       });
 
-      const receipt = ValidationReceiptV2Schema.parse(
-        JSON.parse(await readFile(join(root, result.validation_artifact!.path), "utf8"))
-      );
-      expect(receipt.commands).toMatchObject([{ executable, runtime }]);
-      expect(receipt.runner_post_state).toMatchObject([{ executable, runtime, status: "verified" }]);
-      expect(receipt.eligibility).toEqual({ status: "eligible", reasons: [] });
+      await measureManagedNodeReceiptPhase("git-init", () => initializeGitFixture(root));
+      const { executable, npmCli } = await measureManagedNodeReceiptPhase("runtime-paths", async () => {
+        const resolvedExecutable = await realpath(join(managedNodeHome, `v${version}`, "node.exe"));
+        const resolvedNpmCli = await realpath(join(dirname(resolvedExecutable), "node_modules", "npm", "bin", "npm-cli.js"));
+        return { executable: resolvedExecutable, npmCli: resolvedNpmCli };
+      });
+      const result = await measureManagedNodeReceiptPhase("validate", () => service(root, {}, {
+        home: managedNodeHome,
+        env: { NVM_HOME: managedNodeHome, SystemRoot: process.env.SystemRoot }
+      }).validate({ repo_id: "fixture", profile: "test" }));
+
+      await measureManagedNodeReceiptPhase("receipt", async () => {
+        expect(result).toMatchObject({ status: "passed", commands: [{ executable, runtime, exit_code: 0 }] });
+        expect(lastJsonLine(result.commands[0]?.stdout_tail)).toEqual({
+          version,
+          executableSha256: createHash("sha256").update(executable).digest("hex"),
+          npmCliSha256: createHash("sha256").update(npmCli).digest("hex")
+        });
+
+        const receipt = ValidationReceiptV2Schema.parse(
+          JSON.parse(await readFile(join(root, result.validation_artifact!.path), "utf8"))
+        );
+        expect(receipt.commands).toMatchObject([{ executable, runtime }]);
+        expect(receipt.runner_post_state).toMatchObject([{ executable, runtime, status: "verified" }]);
+        expect(receipt.eligibility).toEqual({ status: "eligible", reasons: [] });
+      });
     }, 15_000
   );
 
@@ -2175,6 +2184,28 @@ function restoreEnv(original: Record<string, string | undefined>): void {
     } else {
       process.env[key] = value;
     }
+  }
+}
+
+type ManagedNodeReceiptPhase = "fixture" | "git-init" | "runtime-paths" | "validate" | "receipt";
+
+async function measureManagedNodeReceiptPhase<T>(
+  phase: ManagedNodeReceiptPhase,
+  operation: () => Promise<T>
+): Promise<T> {
+  const startedAt = performance.now();
+  console.info(`[managed-node-receipt] phase=${phase} event=start`);
+  try {
+    const result = await operation();
+    console.info(
+      `[managed-node-receipt] phase=${phase} event=finish status=ok elapsed_ms=${Math.round(performance.now() - startedAt)}`
+    );
+    return result;
+  } catch (error) {
+    console.info(
+      `[managed-node-receipt] phase=${phase} event=finish status=error elapsed_ms=${Math.round(performance.now() - startedAt)}`
+    );
+    throw error;
   }
 }
 
