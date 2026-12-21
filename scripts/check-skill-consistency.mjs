@@ -291,6 +291,7 @@ export function checkCliReferences(root, failures) {
     return;
   }
   const { commands, flags, addFlags } = cliContract(readText(root, "src/cli/connect-gpt.ts"));
+  const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
   if (commands.size === 0) {
     failures.push("CLI command-path extraction found no commands");
     return;
@@ -312,7 +313,7 @@ export function checkCliReferences(root, failures) {
   for (const invocation of invocations) {
     if (invocation.command !== "add") {
       for (const flag of invocation.flags) {
-        if (addFlags.has(flag)) {
+        if (addOnlyFlags.has(flag)) {
           failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
         }
       }

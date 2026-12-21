@@ -40,4 +40,21 @@ test("CLI flags are checked against the command that accepts them", (t) => {
   const validFailures = [];
   checkCliReferences(root, validFailures);
   assert.equal(validFailures.length, 0);
+
+  writeFileSync(join(skillDir, "SKILL.md"), [
+    "`gpt-repo add --instance 123 --config /tmp/repo-config`",
+    "`gpt-repo remove repo-id --instance 123 --config /tmp/repo-config`",
+    "`gpt-repo config status --instance 123 --config /tmp/repo-config`",
+    "`gpt-repo config reload --instance 123 --config /tmp/repo-config`",
+    "`connect-gpt config status --instance 123 --config /tmp/repo-config`",
+    "`gpt-repo doctor --config /tmp/repo-config`",
+  ].join("\n"));
+  const sharedFlagFailures = [];
+  checkCliReferences(root, sharedFlagFailures);
+  assert.deepEqual(sharedFlagFailures, []);
+
+  writeFileSync(join(skillDir, "SKILL.md"), "`gpt-repo doctor --allow-non-git --config /tmp/repo-config`");
+  const scopedFailures = [];
+  checkCliReferences(root, scopedFailures);
+  assert.ok(scopedFailures.some((failure) => /--allow-non-git is not valid for doctor/.test(failure)));
 });
