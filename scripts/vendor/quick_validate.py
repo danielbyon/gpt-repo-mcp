@@ -111,7 +111,12 @@ def validate_skill(skill_path):
                 if (0 <= relative_indent <= 3
                         and marker[0] == fence_marker and len(marker) >= fence_length):
                     fence_marker = None
-            continue
+                    continue
+
+            indentation = len(re.match(r"^[ \t]*", line).group(0).expandtabs(4))
+            if not line.strip() or indentation >= fence_container_indent:
+                continue
+            fence_marker = None
 
         if line.strip():
             list_item = re.match(r"^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+", line)
@@ -119,7 +124,9 @@ def validate_skill(skill_path):
                 marker_indent = len(list_item.group(1).expandtabs(4))
                 while list_content_indents and list_content_indents[-1] > marker_indent:
                     list_content_indents.pop()
-                list_content_indents.append(len(list_item.group(0).expandtabs(4)))
+                parent_indent = list_content_indents[-1] if list_content_indents else 0
+                if 0 <= marker_indent - parent_indent <= 3:
+                    list_content_indents.append(len(list_item.group(0).expandtabs(4)))
             else:
                 indentation = len(re.match(r"^[ \t]*", line).group(0).expandtabs(4))
                 while list_content_indents and indentation < list_content_indents[-1]:
