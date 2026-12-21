@@ -153,6 +153,18 @@ class GitFixture:
 
 
 class VersionAndMetadataTests(unittest.TestCase):
+    def test_frontmatter_delimiters_are_complete_lines(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                text = newline.join(('---', 'name: sample-skill',
+                                     'description: "Before --- after"', '---', 'Instructions'))
+                self.assertEqual(release._skill_frontmatter(text, "sample-skill")["description"],
+                                 "Before --- after")
+        for text in ("note---\ndescription: text\n---\n",
+                     "---\ndescription: text\n---suffix\n"):
+            with self.subTest(text=text), self.assertRaisesRegex(release.ReleaseError, "frontmatter"):
+                release._skill_frontmatter(text, "sample-skill")
+
     def test_final_semver_parser_rejects_prereleases_and_leading_zeroes(self):
         self.assertEqual(str(release.Version.parse("1.2.3")), "1.2.3")
         for invalid in ("v1.2.3", "01.2.3", "1.02.3", "1.2.03", "1.2", "1.2.3-rc.1", "1.2.3+build"):
@@ -4010,6 +4022,7 @@ class ControlledGitHub(release.GitHub):
                 # The publish PATCH carries the validated candidate target so the
                 # published tag cannot depend on a draft target edited later.
                 assert token == "github" and body.get("draft") is False
+                assert body.get("tag_name") == self.releases[n]["tag_name"]
                 target_sha = body.get("target_commitish")
                 assert target_sha == self.releases[n]["target_commitish"]
                 self.publish_fixture(n, target_sha)

@@ -8,6 +8,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from jsonschema.exceptions import ValidationError
 from jsonschema.validators import validator_for
@@ -81,6 +82,40 @@ def validate_catalog_metadata(catalog: dict, surface: str) -> None:
 
 
 class NativePluginTests(unittest.TestCase):
+    def test_vendored_validator_uses_utf8_and_rejects_blank_names(self):
+        validate = runpy.run_path(
+            str(ROOT / 'scripts/vendor/quick_validate.py'))['validate_skill']
+        with tempfile.TemporaryDirectory() as directory:
+            skill = Path(directory) / 'SKILL.md'
+            skill.write_text('---\nname: valid-skill\ndescription: Café\n---\n', encoding='utf-8')
+            with patch.object(Path, 'read_text', autospec=True, return_value=skill.read_text(encoding='utf-8')) as read:
+                self.assertTrue(validate(skill.parent)[0])
+                read.assert_called_once_with(skill, encoding='utf-8')
+            for blank_name in ('""', '"   "'):
+                skill.write_text(
+                    f'---\nname: {blank_name}\ndescription: Present\n---\n', encoding='utf-8',
+                )
+                self.assertFalse(validate(skill.parent)[0])
+
+    def test_vendored_validator_closes_only_matching_fences(self):
+        validate = runpy.run_path(
+            str(ROOT / 'scripts/vendor/quick_validate.py'))['validate_skill']
+        with tempfile.TemporaryDirectory() as directory:
+            skill = Path(directory) / 'SKILL.md'
+            prefix = '---\nname: valid-skill\ndescription: Present\n---\n'
+            cases = (
+                ('````\n- ````\n[TODO: example]\n````\n', True),
+                ('````\n```\n[TODO: example]\n````\n', True),
+                ('~~~\n```\n[TODO: example]\n~~~\n', True),
+                ('```\n- ```\n```\n[TODO: real]\n', False),
+                ('- ~~~\n  content\n  ~~~\n[TODO: real]\n', False),
+            )
+            for body, accepted in cases:
+                with self.subTest(body=body):
+                    skill.write_text(prefix + body, encoding='utf-8')
+                    result, message = validate(skill.parent)
+                    self.assertEqual(result, accepted, message)
+
     def test_vendored_skill_validator_keeps_description_length_limit(self):
         validate = runpy.run_path(
             str(ROOT / 'scripts/vendor/quick_validate.py'))['validate_skill']

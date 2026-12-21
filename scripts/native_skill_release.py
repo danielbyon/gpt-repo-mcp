@@ -529,11 +529,11 @@ def _skill_frontmatter(text: str, skill: str) -> dict[str, Any]:
     """Parse Skill frontmatter and require the description used for discovery."""
     import yaml
 
-    parts = text.split("---", 2)
-    if len(parts) != 3:
+    match = re.match(r"\A---\r?\n(.*?)\r?\n---(?=\r?\n|\Z)", text, re.DOTALL)
+    if match is None:
         raise ReleaseError(f"Skill frontmatter is invalid: {skill}")
     try:
-        frontmatter = yaml.safe_load(parts[1])
+        frontmatter = yaml.safe_load(match[1])
     except yaml.YAMLError as error:
         raise ReleaseError(f"Skill frontmatter is invalid: {skill}") from error
     if not isinstance(frontmatter, dict):
@@ -2260,11 +2260,12 @@ class GitHub:
             raise ReleaseError("Native draft did not preserve generated notes and evidence")
         return draft
 
-    def publish(self, release_id: int, target_sha: str) -> dict[str, Any]:
-        # Send the validated candidate SHA so the published tag cannot depend on
-        # a draft target edited after the pre-publication check.
+    def publish(self, release_id: int, tag: str, target_sha: str) -> dict[str, Any]:
+        # Bind both validated inputs rather than relying on mutable draft metadata.
         return self.api(f"/repos/{self.repository}/releases/{release_id}", method="PATCH",
-                        token="github", body={"draft": False, "target_commitish": target_sha})
+                        token="github", body={
+                            "draft": False, "tag_name": tag, "target_commitish": target_sha,
+                        })
 
     def release(self, release_id: int) -> dict[str, Any]:
         result = self.api(f"/repos/{self.repository}/releases/{release_id}", token="github")
@@ -3605,6 +3606,8 @@ class ReleaseController:
         if (run["id"] != publication_run["id"] or os.environ.get("OPERATION") != "publish"
                 or run.get("display_title") != "Native Skill release publish"):
             raise ReleaseError("Missing original publication authorization")
+        if tag != record["version"]:
+            raise ReleaseError("Publication tag differs from the authorized preparation")
         release_id = draft["id"]
         data = {"release_id": release_id, "tag": tag, "target": record["candidate_sha"]}
         # Do not record authorization for an ineligible or already published draft.
@@ -3626,7 +3629,7 @@ class ReleaseController:
                  "run_attempt": run["run_attempt"]}
         _publication_evidence(self.github, {**data, "publication": actor}, retained=False, created=True)
         self._before_release(record, required, draft)
-        published = self.github.publish(release_id, record["candidate_sha"])
+        published = self.github.publish(release_id, record["version"], record["candidate_sha"])
         if published.get("id") != release_id or published.get("draft") is not False:
             raise ReleaseError("Publication outcome uncertain. Reconcile the exact release ID")
         verified = self.verify_published(

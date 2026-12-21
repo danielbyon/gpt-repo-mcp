@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
 Quick validation script for skills - minimal version
+
+Locally modified to read UTF-8 explicitly, reject blank names, require full-line
+frontmatter delimiters, and distinguish Markdown fences from literal content.
+See NOTICE.quick_validate for the upstream source and license.
 """
 
 import re
@@ -20,11 +24,11 @@ def validate_skill(skill_path):
     if not skill_md.exists():
         return False, "SKILL.md not found"
 
-    content = skill_md.read_text()
+    content = skill_md.read_text(encoding="utf-8")
     if not content.startswith("---"):
         return False, "No YAML frontmatter found"
 
-    match = re.match(r"^---\n(.*?)\n---", content, re.DOTALL)
+    match = re.match(r"^---\n(.*?)\n---(?=\n|$)", content, re.DOTALL)
     if not match:
         return False, "Invalid frontmatter format"
 
@@ -57,23 +61,24 @@ def validate_skill(skill_path):
     if not isinstance(name, str):
         return False, f"Name must be a string, got {type(name).__name__}"
     name = name.strip()
-    if name:
-        if not re.match(r"^[a-z0-9-]+$", name):
-            return (
-                False,
-                f"Name '{name}' should be hyphen-case (lowercase letters, digits, and hyphens only)",
-            )
-        if name.startswith("-") or name.endswith("-") or "--" in name:
-            return (
-                False,
-                f"Name '{name}' cannot start/end with hyphen or contain consecutive hyphens",
-            )
-        if len(name) > MAX_SKILL_NAME_LENGTH:
-            return (
-                False,
-                f"Name is too long ({len(name)} characters). "
-                f"Maximum is {MAX_SKILL_NAME_LENGTH} characters.",
-            )
+    if not name:
+        return False, "Name must not be blank"
+    if not re.match(r"^[a-z0-9-]+$", name):
+        return (
+            False,
+            f"Name '{name}' should be hyphen-case (lowercase letters, digits, and hyphens only)",
+        )
+    if name.startswith("-") or name.endswith("-") or "--" in name:
+        return (
+            False,
+            f"Name '{name}' cannot start/end with hyphen or contain consecutive hyphens",
+        )
+    if len(name) > MAX_SKILL_NAME_LENGTH:
+        return (
+            False,
+            f"Name is too long ({len(name)} characters). "
+            f"Maximum is {MAX_SKILL_NAME_LENGTH} characters.",
+        )
 
     description = frontmatter.get("description", "")
     if not isinstance(description, str):
@@ -93,23 +98,29 @@ def validate_skill(skill_path):
     body = content[match.end() :]
     fence_marker = None
     fence_length = 0
+    fence_indent = 0
     for line in body.splitlines():
-        fence = re.match(r"^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$", line)
-        if fence:
-            marker = fence.group(1)
-            if fence_marker is None:
-                fence_marker = marker[0]
-                fence_length = len(marker)
-            elif (
-                marker[0] == fence_marker
-                and len(marker) >= fence_length
-                and not fence.group(2).strip()
-            ):
-                fence_marker = None
-                fence_length = 0
+        if fence_marker is not None:
+            closing = re.fullmatch(r"([ \t]*)(`{3,}|~{3,})[ \t]*", line)
+            if closing:
+                whitespace, marker = closing.groups()
+                indentation = len(whitespace.expandtabs(4))
+                if (fence_indent <= indentation <= fence_indent + 3
+                        and marker[0] == fence_marker and len(marker) >= fence_length):
+                    fence_marker = None
             continue
 
-        if fence_marker is None and re.fullmatch(
+        opening = re.match(r"^([ \t]*)(?:(?:[-+*]|\d+[.)])[ \t]+)?(`{3,}|~{3,})", line)
+        if opening:
+            whitespace, marker = opening.groups()
+            prefix = line[:opening.start(2)]
+            if len(whitespace.expandtabs(4)) <= 3:
+                fence_indent = len(prefix.expandtabs(4)) if prefix != whitespace else 0
+                fence_marker = marker[0]
+                fence_length = len(marker)
+                continue
+
+        if re.fullmatch(
             r"[ ]{0,3}\[TODO:[^\n]*\][ \t]*", line
         ):
             return False, "Skill instructions contain an unfinished TODO placeholder"
