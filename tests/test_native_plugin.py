@@ -109,6 +109,9 @@ class NativePluginTests(unittest.TestCase):
                 ('~~~\n```\n[TODO: example]\n~~~\n', True),
                 ('```\n- ```\n```\n[TODO: real]\n', False),
                 ('- ~~~\n  content\n  ~~~\n[TODO: real]\n', False),
+                ('- item\n\n  ```\n  example\n    ```\n\n[TODO: real]\n', False),
+                ('- item\n\n    ```\n    [TODO: example]\n    ```\n', True),
+                ('- item\n\n    ```\n    example\n  ```\n\n[TODO: real]\n', False),
             )
             for body, accepted in cases:
                 with self.subTest(body=body):

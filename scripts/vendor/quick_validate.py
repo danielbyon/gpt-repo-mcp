@@ -98,24 +98,42 @@ def validate_skill(skill_path):
     body = content[match.end() :]
     fence_marker = None
     fence_length = 0
-    fence_indent = 0
+    fence_container_indent = 0
+    # Keep list-item content columns so fences use indentation relative to their list.
+    list_content_indents = []
     for line in body.splitlines():
         if fence_marker is not None:
             closing = re.fullmatch(r"([ \t]*)(`{3,}|~{3,})[ \t]*", line)
             if closing:
                 whitespace, marker = closing.groups()
                 indentation = len(whitespace.expandtabs(4))
-                if (fence_indent <= indentation <= fence_indent + 3
+                relative_indent = indentation - fence_container_indent
+                if (0 <= relative_indent <= 3
                         and marker[0] == fence_marker and len(marker) >= fence_length):
                     fence_marker = None
             continue
 
+        if line.strip():
+            list_item = re.match(r"^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+", line)
+            if list_item:
+                marker_indent = len(list_item.group(1).expandtabs(4))
+                while list_content_indents and list_content_indents[-1] > marker_indent:
+                    list_content_indents.pop()
+                list_content_indents.append(len(list_item.group(0).expandtabs(4)))
+            else:
+                indentation = len(re.match(r"^[ \t]*", line).group(0).expandtabs(4))
+                while list_content_indents and indentation < list_content_indents[-1]:
+                    list_content_indents.pop()
+
+        container_indent = list_content_indents[-1] if list_content_indents else 0
         opening = re.match(r"^([ \t]*)(?:(?:[-+*]|\d+[.)])[ \t]+)?(`{3,}|~{3,})", line)
         if opening:
             whitespace, marker = opening.groups()
             prefix = line[:opening.start(2)]
-            if len(whitespace.expandtabs(4)) <= 3:
-                fence_indent = len(prefix.expandtabs(4)) if prefix != whitespace else 0
+            absolute_indent = len(prefix.expandtabs(4))
+            relative_indent = absolute_indent - container_indent
+            if 0 <= relative_indent <= 3:
+                fence_container_indent = container_indent
                 fence_marker = marker[0]
                 fence_length = len(marker)
                 continue
