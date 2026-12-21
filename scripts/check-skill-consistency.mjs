@@ -1,5 +1,5 @@
 import { readFileSync, existsSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import ts from "typescript";
@@ -92,6 +92,7 @@ function isArgumentAt(node, index) {
 function cliContract(source) {
   const commands = new Set();
   const flags = new Set();
+  const addFlags = new Set();
   const sourceFile = parseTypeScript(source, "connect-gpt.ts");
   if (!sourceFile) {
     return { commands, flags };
@@ -137,7 +138,11 @@ function cliContract(source) {
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return { commands, flags };
+  const addArgs = source.match(/function parseAddArgs\b[\s\S]*?(?=\nfunction |\nexport function |$)/);
+  for (const match of addArgs?.[0].matchAll(/--[a-z][a-z0-9-]*/g) ?? []) {
+    addFlags.add(match[0]);
+  }
+  return { commands, flags, addFlags };
 }
 
 function readText(root, relativePath) {
@@ -153,11 +158,20 @@ function skillReferences(root) {
   const toolNames = new Set();
   const cliTokens = new Set();
   const malformedCliParagraphBreaks = new Set();
+  const cliInvocations = [];
   for (const file of files) {
     if (!existsSync(join(root, file))) {
       continue;
     }
     const text = readText(root, file);
+    for (const line of text.split(/\r?\n/)) {
+      for (const match of line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+((?:config\s+)?[a-z][a-z0-9-]*)([^\n]*)/g)) {
+        cliInvocations.push({
+          command: match[1],
+          flags: [...match[2].matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => `--${flag[0].slice(2)}`)
+        });
+      }
+    }
     for (const match of text.matchAll(/`([a-z_][a-z0-9_]*)`/g)) {
       const [token, name] = match;
       // The agent-runs schema uses this exact field for both input and result.
@@ -193,7 +207,7 @@ function skillReferences(root) {
       cliTokens.add("--" + match[1]);
     }
   }
-  return { files, toolNames, cliTokens, malformedCliParagraphBreaks };
+  return { files, toolNames, cliTokens, malformedCliParagraphBreaks, cliInvocations };
 }
 
 function checkSkillStructure(root, failures) {
@@ -231,16 +245,21 @@ function checkSkillStructure(root, failures) {
   }
 }
 
-function checkReferenceLinks(root, failures) {
+export function checkReferenceLinks(root, failures) {
   const skillPath = join(root, `${SKILL_DIR}/SKILL.md`);
   if (!existsSync(skillPath)) {
     return;
   }
   const text = readText(root, `${SKILL_DIR}/SKILL.md`);
+  const referencesRoot = resolve(root, SKILL_DIR, "references");
   for (const match of text.matchAll(/\((references\/[^)]+)\)/g)) {
     const referencePath = match[1].split("#", 1)[0];
-    if (!existsSync(join(root, `${SKILL_DIR}/${referencePath}`))) {
-      failures.push(`SKILL.md links to a missing reference ${match[1]}`);
+    const target = resolve(root, SKILL_DIR, referencePath);
+    const relativeTarget = relative(referencesRoot, target);
+    const staysInReferences = relativeTarget !== "" && relativeTarget !== ".."
+      && !relativeTarget.startsWith(`..${sep}`) && !isAbsolute(relativeTarget);
+    if (!staysInReferences || !existsSync(target)) {
+      failures.push(`SKILL.md links outside references or to a missing reference ${match[1]}`);
     }
   }
 }
@@ -271,7 +290,7 @@ export function checkCliReferences(root, failures) {
     failures.push("CLI source is missing; skill command references were not checked");
     return;
   }
-  const { commands, flags } = cliContract(readText(root, "src/cli/connect-gpt.ts"));
+  const { commands, flags, addFlags } = cliContract(readText(root, "src/cli/connect-gpt.ts"));
   if (commands.size === 0) {
     failures.push("CLI command-path extraction found no commands");
     return;
@@ -287,6 +306,16 @@ export function checkCliReferences(root, failures) {
       }
     } else if (!commands.has(token)) {
       failures.push(`skill references unknown CLI command ${token}`);
+    }
+  }
+  const { cliInvocations: invocations } = skillReferences(root);
+  for (const invocation of invocations) {
+    if (invocation.command !== "add") {
+      for (const flag of invocation.flags) {
+        if (addFlags.has(flag)) {
+          failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
+        }
+      }
     }
   }
 }

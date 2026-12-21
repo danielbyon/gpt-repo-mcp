@@ -437,11 +437,40 @@ def update_package_metadata(
         if package.get("version") != old_version:
             raise ReleaseError("Root package version does not match the development version")
         package_text = files[package_path].decode("utf-8")
-        package_field = re.compile(
-            r'(?m)^(\s*"version"\s*:\s*)"' + re.escape(old_version) + r'"(\s*,?\r?)$')
-        package_text, replacements = package_field.subn(
-            r'\g<1>"' + str(version) + r'"\2', package_text)
-        if replacements != 1:
+        decoder = json.JSONDecoder()
+        depth = 0
+        index = 0
+        replaced = False
+        while index < len(package_text):
+            character = package_text[index]
+            if character == '"':
+                key, end = decoder.raw_decode(package_text, index)
+                if depth == 1 and key == "version":
+                    colon = end
+                    while colon < len(package_text) and package_text[colon].isspace():
+                        colon += 1
+                    if colon < len(package_text) and package_text[colon] == ":":
+                        value_start = colon + 1
+                        while value_start < len(package_text) and package_text[value_start].isspace():
+                            value_start += 1
+                        value, value_end = decoder.raw_decode(package_text, value_start)
+                        if value != old_version:
+                            raise ReleaseError("Root package version field has an unexpected value")
+                        package_text = (
+                            package_text[:value_start]
+                            + json.dumps(str(version), ensure_ascii=False)
+                            + package_text[value_end:]
+                        )
+                        replaced = True
+                        break
+                index = end
+                continue
+            if character == "{":
+                depth += 1
+            elif character == "}":
+                depth -= 1
+            index += 1
+        if not replaced:
             raise ReleaseError("Root package version field is missing or duplicated")
         result[package_path] = package_text.encode("utf-8")
 

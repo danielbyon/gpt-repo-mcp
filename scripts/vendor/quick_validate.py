@@ -139,7 +139,9 @@ def validate_skill(skill_path):
             prefix = line[:opening.start(2)]
             absolute_indent = len(prefix.expandtabs(4))
             relative_indent = absolute_indent - container_indent
-            if 0 <= relative_indent <= 3:
+            # A backtick in the suffix makes this inline code, not a valid fence opener.
+            valid_fence_suffix = marker[0] != "`" or "`" not in line[opening.end(2):]
+            if valid_fence_suffix and 0 <= relative_indent <= 3:
                 fence_container_indent = container_indent
                 fence_marker = marker[0]
                 fence_length = len(marker)

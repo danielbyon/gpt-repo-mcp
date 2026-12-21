@@ -117,6 +117,9 @@ class NativePluginTests(unittest.TestCase):
                 ('- item\n\n  ```\n  [TODO: example]\n\n  content\n  ```\n', True),
                 ('- outer\n  - inner\n\n    ```\n    [TODO: example]\n    ```\n', True),
                 ('```\ncode\n\n[TODO: example]\n', True),
+                ('```text\n[TODO: fenced example]\n```\n', True),
+                ('```[TODO: inline example]```\n[TODO: real]\n', False),
+                ('`[TODO: inline example]`\n', True),
             )
             for body, accepted in cases:
                 with self.subTest(body=body):

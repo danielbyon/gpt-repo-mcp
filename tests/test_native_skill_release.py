@@ -205,6 +205,41 @@ class VersionAndMetadataTests(unittest.TestCase):
         # Unrelated files are never touched.
         self.assertNotIn("unrelated.txt", transformed)
 
+    def test_metadata_transform_updates_only_root_package_version_preserving_crlf(self):
+        newline = b"\r\n"
+        package_before = newline.join((
+            b'{',
+            b'  "name": "gpt-repo-mcp",',
+            b'  "config": {"version": "1.0.0", "keep": true},',
+            b'  "description": "keep this metadata",',
+            b'  "version" :  "1.0.0"',
+            b'}',
+            b'',
+        ))
+        files = {
+            f"{release.PACKAGE}/plugin.json": (
+                b'{\n  "name": "gpt-repo-mcp",\n  "version": "1.0.0"\n}\n'
+            ),
+            "package.json": package_before,
+        }
+        for name in release.SKILLS:
+            files[f"{release.PACKAGE}/skills/{name}/SKILL.md"] = (
+                b"---\nname: gpt-repo-mcp\ndescription: A useful Skill description\n---\n"
+                b"Release SemVer: 1.0.0\n"
+                b"Canonical documentation: https://github.com/danielbyon/gpt-repo-mcp/blob/v1.0.0/docs/\n"
+            )
+
+        transformed = release.update_package_metadata(
+            files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+        )
+
+        expected_package = package_before.replace(
+            b'"version" :  "1.0.0"', b'"version" :  "1.1.0"',
+        )
+        self.assertEqual(transformed["package.json"], expected_package)
+        self.assertIn(b'"config": {"version": "1.0.0", "keep": true}', expected_package)
+        self.assertEqual(expected_package.count(newline), package_before.count(newline))
+
     def test_package_metadata_requires_a_nonblank_skill_description(self):
         manifest_path = f"{release.PACKAGE}/plugin.json"
         skill_path = f"{release.PACKAGE}/skills/{release.SKILLS[0]}/SKILL.md"
