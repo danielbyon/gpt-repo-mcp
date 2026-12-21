@@ -2298,11 +2298,12 @@ class WorkflowBoundaryTests(unittest.TestCase):
 
 @patch.dict(os.environ, {"RELEASE_APP_ID": "19", "RELEASE_APP_SLUG": "release-app", "OPERATION": "draft"})
 class RecoveryAndPromotionTests(unittest.TestCase):
-    def _record_body(self, version_text="1.1.0", previous_tag="v1.0.0"):
-        prepared = release.PreparedRevision(
-            "a" * 40, "b" * 40, "c" * 40, "d" * 40,
-            "e" * 40, "f" * 40, "1" * 40, "2" * 40, previous_tag,
-        )
+    def _record_body(self, version_text="1.1.0", previous_tag="v1.0.0", *, prepared=None):
+        if prepared is None:
+            prepared = release.PreparedRevision(
+                "a" * 40, "b" * 40, "c" * 40, "d" * 40,
+                "e" * 40, "f" * 40, "1" * 40, "2" * 40, previous_tag,
+            )
         version = release.Version.parse(version_text)
         run = {"id": 44, "run_attempt": 1,
                "actor": {"id": release.OWNER_ID},
@@ -2328,7 +2329,10 @@ class RecoveryAndPromotionTests(unittest.TestCase):
         ):
             fixture = GitFixture(directory)
             controller = release.ReleaseController(fixture.root, "danielbyon/gpt-repo-mcp")
-            prepared, body, record = self._record_body()
+            candidate = release.prepare_revisions(
+                fixture.git, fixture.initial, fixture.main, "1.1.0", controller.repository,
+            )
+            prepared, body, record = self._record_body(prepared=candidate)
             pr = {"number": 50, "title": "chore(release): prepare v1.1.0",
                   "state": "open", "merged_at": None, "body": body,
                   "user": {"login": "release-app[bot]"},
@@ -2348,6 +2352,9 @@ class RecoveryAndPromotionTests(unittest.TestCase):
             controller._create_or_resume_draft = Mock(return_value={"id": 72, "draft": True})
             pr_reads = 0
             def api(path, **kwargs):
+                if path == f"/repos/{controller.repository}":
+                    self.assertEqual(kwargs.get("token"), "github")
+                    return {"full_name": controller.repository, "default_branch": "main"}
                 if path.endswith("/branches/main"):
                     return {"commit": {"sha": record["base_sha"]}}
                 nonlocal pr_reads
@@ -2798,11 +2805,18 @@ class CatalogPromotionCITests(unittest.TestCase):
             git(fixture.root, "update-ref", "refs/remotes/origin/main", current)
             git(fixture.root, "remote", "add", "origin", str(fixture.root))
             controller = release.ReleaseController(fixture.root, "danielbyon/gpt-repo-mcp")
-            controller.github.api = Mock(return_value={"commit": {"sha": current}})
+            def api(path, *, token):
+                self.assertEqual(token, "github")
+                if path == "/repos/danielbyon/gpt-repo-mcp":
+                    return {"full_name": "danielbyon/gpt-repo-mcp", "default_branch": "main"}
+                self.assertEqual(path, "/repos/danielbyon/gpt-repo-mcp/branches/main")
+                return {"commit": {"sha": current}}
+
+            controller.github.api = Mock(side_effect=api)
             controller.github.list_releases = Mock(return_value=[])
             controller.github.close_pull_request = Mock()
 
-            prepared = Mock(source_sha=fixture.initial)
+            prepared = Mock(source_sha=fixture.initial, candidate_sha=fixture.initial)
 
             with self.assertRaisesRegex(release.ReleaseError, "no longer newer than current v2.0.0"):
                 controller._refresh_preparation_base(
@@ -3687,6 +3701,7 @@ class ControlledGitHub(release.GitHub):
         self.root = root
         self.git = release.GitRepository(root)
         self.prs, self.releases, self.native, self.checks = {}, {}, {}, {}
+        self.default_branch = "main"
         self.protected_checks = {}
         self.issued_check_run_ids = set()
         self.rule_suite_summaries = []
@@ -3912,6 +3927,9 @@ class ControlledGitHub(release.GitHub):
             assert token == "github" and method == "GET", (method, path, token)
         if self.read_only:
             assert token in ("github", "app") and method == "GET", (method, path, token)
+        if path == f"/repos/{self.repository}":
+            assert token == "github" and method == "GET"
+            return {"full_name": self.repository, "default_branch": self.default_branch}
         key = path.removeprefix(f"/repos/{self.repository}/").split("?")[0]
         if self.read_only and (key == "rulesets" or key.startswith("rulesets/")):
             assert token == "app", ("ruleset reads must use the App token", key, token)
@@ -4087,6 +4105,91 @@ class LifecycleTests(unittest.TestCase):
         )
         baseline_lookup.start()
         self.addCleanup(baseline_lookup.stop)
+
+    def _advance_workflow_tree(self):
+        hub = self.hub
+        current = hub.git.resolve("main")
+        tree = hub.git.write_tree(current, {".github/workflows/example.yml": b"name: Changed workflow\n"})
+        advanced = hub.git.commit_tree(tree, [current], "Advance workflow tree")
+        git(self.root, "update-ref", "refs/heads/main", advanced)
+        return advanced
+
+    def test_workflow_parity_preserves_historical_sources_with_an_identical_workflow_tree(self):
+        hub = self.hub
+        source_with_workflow = self._advance_workflow_tree()
+        tree = hub.git.write_tree(source_with_workflow, {"readme-fixture.md": b"Updated docs\n"})
+        newer_main = hub.git.commit_tree(tree, [source_with_workflow], "Only docs advance")
+        self.assertNotEqual(source_with_workflow, newer_main)
+        self.controller._require_workflow_parity(source_with_workflow, newer_main)
+
+    def test_workflow_parity_fails_closed_for_unreadable_or_non_tree_entries(self):
+        hub = self.hub
+        with self.assertRaisesRegex(release.ReleaseError, "Could not read workflow tree"):
+            self.controller._require_workflow_parity("0" * 40, hub.source)
+        tree = hub.git.write_tree(hub.source, {".github/workflows": b"not a directory\n"})
+        not_a_tree = hub.git.commit_tree(tree, [hub.source], "Unexpected workflows file")
+        with self.assertRaisesRegex(release.ReleaseError, "Malformed workflow tree entry"):
+            self.controller._require_workflow_parity(not_a_tree, not_a_tree)
+
+    def test_workflow_parity_blocks_historical_source_before_writes(self):
+        hub = self.hub
+        self._advance_workflow_tree()
+        hub.start(44, "draft")
+        with patch.object(hub, "read_only", True):
+            with self.assertRaisesRegex(release.ReleaseError, "workflow tree does not match"):
+                self.controller.prepare("1.1.0", hub.source, "draft")
+        self.assertEqual(list(hub.prs), [1])
+        self.assertEqual(list(hub.releases), [1])
+        self.assertEqual(hub.git.run("for-each-ref", "refs/heads/skill-release"), "")
+
+    def test_workflow_parity_requires_authenticated_default_main_before_writes(self):
+        hub = self.hub
+        hub.default_branch = "different"
+        hub.start(44, "publish")
+        with patch.object(hub, "read_only", True):
+            with self.assertRaisesRegex(release.ReleaseError, "authenticated repository default branch"):
+                self.controller.prepare("1.1.0", None, "publish")
+        self.assertEqual(list(hub.prs), [1])
+        self.assertEqual(list(hub.releases), [1])
+
+    def test_workflow_parity_rechecks_after_generating_draft_notes(self):
+        hub = self.hub
+        hub.start(44, "draft")
+        api = hub.api
+
+        def advance_after_notes(path, **kwargs):
+            result = api(path, **kwargs)
+            if path.endswith("/releases/generate-notes") and kwargs.get("method") == "POST":
+                self._advance_workflow_tree()
+            return result
+
+        with patch.object(hub, "api", side_effect=advance_after_notes) as calls:
+            with self.assertRaisesRegex(release.ReleaseError, "workflow tree does not match"):
+                self.controller.prepare("1.1.0", None, "draft")
+        self.assertEqual(list(hub.releases), [1])
+        self.assertFalse(any(c.args[0].endswith("/releases") and c.kwargs.get("method") == "POST"
+                             for c in calls.call_args_list))
+
+    def test_workflow_parity_rechecks_publish_after_authorization_receipt(self):
+        hub = self.hub
+        hub.start(44, "draft")
+        draft = self.controller.prepare("1.1.0", None, "draft")
+        hub.start(45, "publish")
+        api = hub.api
+
+        def advance_after_receipt(path, **kwargs):
+            result = api(path, **kwargs)
+            if (path.endswith("/check-runs") and kwargs.get("method") == "POST"
+                    and kwargs.get("body", {}).get("name") == release.PUBLICATION_CHECK):
+                self._advance_workflow_tree()
+            return result
+
+        with patch.object(hub, "api", side_effect=advance_after_receipt) as calls:
+            with self.assertRaisesRegex(release.ReleaseError, "workflow tree does not match"):
+                self.controller.prepare("1.1.0", hub.source, "publish")
+        self.assertTrue(hub.releases[draft["id"]]["draft"])
+        self.assertFalse(any("/releases/" in c.args[0] and c.kwargs.get("method") == "PATCH"
+                             for c in calls.call_args_list))
 
     def _protected_source(self):
         previously_read_only = self.hub.read_only

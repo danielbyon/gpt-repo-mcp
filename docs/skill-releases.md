@@ -166,6 +166,13 @@ the selected source history to GitHub's native notes generator. For an initial
 release with no applicable predecessor, it omits that input and GitHub uses
 its default. `.github/release.yml` excludes the mechanical administration labels.
 
+GitHub's Releases API restricts creating a tag with the workflow token when the
+target's workflow files differ from the default branch. Automated preparation,
+draft creation, and publication require the candidate's exact `.github/workflows`
+tree to match authenticated default `main`. Historical sources with the same
+workflow tree remain eligible; this check does not apply to verification and
+promotion of already-published releases.
+
 For `draft`, the workflow creates a native draft against the exact candidate and
 stops. For `publish`, the workflow publishes that draft, then uses the shared
 verifier to require the exact release ID, tag, target, a final non-prerelease

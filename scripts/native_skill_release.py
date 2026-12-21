@@ -3288,6 +3288,31 @@ class ReleaseController:
         self.github.app_permissions()
         return main_sha, required
 
+    def _require_workflow_parity(self, candidate_sha: str, main_sha: str) -> None:
+        """Reject automated release mutations unsupported by the workflow token."""
+        repository = self.github.api(f"/repos/{self.repository}", token="github")
+        if (not isinstance(repository, dict) or repository.get("full_name") != self.repository
+                or repository.get("default_branch") != "main"):
+            raise ReleaseError("The authenticated repository default branch must be main")
+
+        def workflow_entry(commit: str) -> str:
+            if not SHA.fullmatch(commit):
+                raise ReleaseError("Workflow parity requires an exact resolved commit")
+            result = self.git.runner.run(
+                ["git", "ls-tree", "--full-tree", "-z", commit, "--", ".github/workflows"],
+                cwd=self.git.root, check=False,
+            )
+            if result.returncode:
+                raise ReleaseError("Could not read workflow tree for release qualification")
+            entry = result.stdout
+            if not isinstance(entry, str) or (
+                    entry != "" and not re.fullmatch(r"040000 tree [0-9a-f]{40}\t\.github/workflows\x00", entry)):
+                raise ReleaseError("Malformed workflow tree entry for release qualification")
+            return entry
+
+        if workflow_entry(candidate_sha) != workflow_entry(main_sha):
+            raise ReleaseError("Selected release workflow tree does not match the authenticated default main")
+
     def _refresh_preparation_base(self, prepared: PreparedRevision, version: Version,
                                   qualification_mode: str,
                                   stale_pr: dict[str, Any]) -> tuple[str, str | None]:
@@ -3300,6 +3325,7 @@ class ReleaseController:
         if self.git.resolve("refs/remotes/origin/main") != main_sha:
             self.github.close_pull_request(stale_pr["number"])
             raise ReleaseError("Protected main advanced while refreshing the preparation base")
+        self._require_workflow_parity(prepared.candidate_sha, main_sha)
         floor = _version_floor(
             self.git, self.github, prepared.source_sha, main_sha,
             _load_catalog(self.git, main_sha),
@@ -3337,11 +3363,14 @@ class ReleaseController:
         tag = f"v{version}"
 
         existing = self._release_by_tag(tag)
+        if existing is not None and existing.get("draft") is False:
+            if operation != "publish" or source_ref != source_sha:
+                raise ReleaseError("Published recovery requires the original full source SHA and publish request")
+            return self._resume_publication(existing, source_sha, tag, required, run)
+
+        # Preparation transforms no workflow files; check the selected source before any recovery writes.
+        self._require_workflow_parity(source_sha, main_sha)
         if existing is not None:
-            if existing.get("draft") is False:
-                if operation != "publish" or source_ref != source_sha:
-                    raise ReleaseError("Published recovery requires the original full source SHA and publish request")
-                return self._resume_publication(existing, source_sha, tag, required, run)
             try:
                 record = parse_release_record(existing.get("body", ""))
             except ReleaseError:
@@ -3404,6 +3433,7 @@ class ReleaseController:
         current = self.github.api(f"/repos/{self.repository}/branches/main", token="github")
         if current.get("commit", {}).get("sha") != main_sha:
             raise ReleaseError("Protected main advanced during preparation; retry from a new Owner dispatch")
+        self._require_workflow_parity(prepared.candidate_sha, main_sha)
         source_check_links = [item["link"] for item in source_checks
                               if isinstance(item.get("link"), str)]
         source_provenance = None
@@ -3506,6 +3536,7 @@ class ReleaseController:
             if current.get("commit", {}).get("sha") != record["base_sha"]:
                 self.github.close_pull_request(pr["number"])
                 return None
+            self._require_workflow_parity(record["candidate_sha"], record["base_sha"])
             latest_pr = self.github.api(
                 f"/repos/{self.repository}/pulls/{pr['number']}", token="github",
             )
@@ -3554,6 +3585,11 @@ class ReleaseController:
         """Recheck live authority after our own merge, including resumed operations."""
         self.git.run("fetch", "origin", "+refs/heads/main:refs/remotes/origin/main", "--tags")
         main = self.git.resolve("refs/remotes/origin/main")
+        current = self.github.api(f"/repos/{self.repository}/branches/main", token="github")
+        branch_commit = current.get("commit") if isinstance(current, dict) else None
+        if not isinstance(branch_commit, dict) or branch_commit.get("sha") != main:
+            raise ReleaseError("Protected main advanced before release mutation")
+        self._require_workflow_parity(record["candidate_sha"], main)
         if (not self.git.first_parent_contains(os.environ["GITHUB_WORKFLOW_SHA"], main)
                 or self.git.run("diff", "--name-only", os.environ["GITHUB_WORKFLOW_SHA"], main,
                                 "--", ".github/workflows", "scripts", ".github/release.yml")):
