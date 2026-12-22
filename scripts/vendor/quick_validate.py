@@ -129,14 +129,18 @@ def validate_skill(skill_path):
                 while list_content_indents and break_indent < list_content_indents[-1]:
                     list_content_indents.pop()
                 continue
-            list_item = re.match(r"^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+", line)
+            list_item = re.match(r"^([ \t]*)([-+*]|\d+[.)])([ \t]+)", line)
             if list_item:
                 marker_indent = len(list_item.group(1).expandtabs(4))
+                marker = list_item.group(2)
+                padding = len(list_item.group(0).expandtabs(4)) - marker_indent - len(marker)
+                # CommonMark uses one padding space when the marker has five or more.
+                content_indent = marker_indent + len(marker) + (1 if padding > 4 else padding)
                 while list_content_indents and list_content_indents[-1] > marker_indent:
                     list_content_indents.pop()
                 parent_indent = list_content_indents[-1] if list_content_indents else 0
                 if 0 <= marker_indent - parent_indent <= 3:
-                    list_content_indents.append(len(list_item.group(0).expandtabs(4)))
+                    list_content_indents.append(content_indent)
             else:
                 indentation = len(re.match(r"^[ \t]*", line).group(0).expandtabs(4))
                 while list_content_indents and indentation < list_content_indents[-1]:

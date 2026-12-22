@@ -205,8 +205,10 @@ describe("skill consistency command and tool extraction", () => {
   });
 
   it.each([
-    ["supported command", "Use connect-gpt --config ./repo.yaml doctor.\n", false],
-    ["misspelled command", "Use connect-gpt --config ./repo.yaml doctro.\n", true],
+    ["space-form supported command", "Use connect-gpt --config ./repo.yaml doctor.\n", false],
+    ["space-form misspelled command", "Use connect-gpt --config ./repo.yaml doctro.\n", true],
+    ["equals-form supported command", "Use connect-gpt --config=./repo.yaml doctor.\n", false],
+    ["equals-form misspelled command", "Use connect-gpt --config=./repo.yaml doctro.\n", true],
   ])("checks a command after a leading global option (%s)", async (_label, skillText, invalid) => {
     const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
     const root = await makeRoot(skillText, { cliSource });

@@ -170,7 +170,7 @@ function skillReferences(root) {
     }
     const text = readText(root, file);
     for (const line of text.split(/\r?\n/)) {
-      for (const match of line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:--config[ \t]+\S+[ \t]+)?((?:config\s+)?[a-z][a-z0-9-]*)([^\n]*)/g)) {
+      for (const match of line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:--config(?:[ \t]+|=)\S+[ \t]+)?((?:config\s+)?[a-z][a-z0-9-]*)([^\n]*)/g)) {
       const nextInvocation = match[2].search(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:config\s+)?[a-z][a-z0-9-]*/);
       const args = nextInvocation < 0 ? match[2] : match[2].slice(0, nextInvocation);
         cliInvocations.push({
@@ -197,7 +197,7 @@ function skillReferences(root) {
       }
       toolNames.add(name);
     }
-    for (const match of text.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config[ \t]+\S+[ \t]+)?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
+    for (const match of text.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)\S+[ \t]+)?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
       const [, command, separator, reference] = match;
       if (/\r?\n[ \t]*\r?\n/.test(separator)) {
         malformedCliParagraphBreaks.add(command);
