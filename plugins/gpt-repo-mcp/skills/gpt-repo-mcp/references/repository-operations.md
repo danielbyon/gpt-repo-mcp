@@ -31,7 +31,9 @@ rather than calling tools by name. The groups are:
 | External-agent coordination | `repo_prepare_codex_task`, `repo_write_codex_task`, `repo_agent_runs` |
 
 Read-only tools stay available regardless of write or operations opt-in.
-Mutating tools enforce repository policy and default to disabled.
+Repository mutations enforce repository policy and default to disabled. `repo_code_index`
+uses its configured provider and does not require repository write or operations
+opt-in. Starting an index still requires explicit user approval.
 
 ## Boundaries
 

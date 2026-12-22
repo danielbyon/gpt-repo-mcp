@@ -4114,6 +4114,7 @@ class ControlledGitHub(release.GitHub):
                 assert body.get("tag_name") == self.releases[n]["tag_name"]
                 target_sha = body.get("target_commitish")
                 assert target_sha == self.releases[n]["target_commitish"]
+                self.releases[n].update(body)
                 self.publish_fixture(n, target_sha)
             return self.releases[n].copy()
         if key.startswith(("actions/", "check-runs/")):
@@ -6157,6 +6158,24 @@ class LifecycleTests(unittest.TestCase):
             self.controller._publish_and_promote(draft, "v1.1.0", record, required,
                                                  hub.native["actions/runs/45"])
         self.assertTrue(hub.releases[2]["draft"])
+
+    def test_publish_patch_restores_checked_body_after_draft_edit_race(self):
+        hub = self.hub
+        hub.start(44, "draft")
+        draft = self.controller.prepare("1.1.0", None, "draft")
+        checked_body = draft["body"]
+        hub.start(45, "publish")
+        original_publish = hub.publish
+
+        def edit_then_publish(release_id, tag, target_sha, body):
+            hub.releases[release_id]["body"] = "concurrent UI edit"
+            return original_publish(release_id, tag, target_sha, body)
+
+        with patch.object(hub, "publish", side_effect=edit_then_publish):
+            published = self.controller.prepare("1.1.0", hub.source, "publish")
+
+        self.assertEqual(published["body"], checked_body)
+        self.assertEqual(hub.releases[2]["body"], checked_body)
 
 
     def test_focus_requires_all_affected_host_paths(self):

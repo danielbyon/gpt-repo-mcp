@@ -2297,12 +2297,14 @@ class GitHub:
             raise ReleaseError("Native draft did not preserve generated notes and evidence")
         return draft
 
-    def publish(self, release_id: int, tag: str, target_sha: str) -> dict[str, Any]:
-        # Bind both validated inputs rather than relying on mutable draft metadata.
+    def publish(self, release_id: int, tag: str, target_sha: str,
+                checked_body: str) -> dict[str, Any]:
+        # Restore the exact body checked before PATCH if a UI edit races publication.
         return self.api(f"/repos/{self.repository}/releases/{release_id}", method="PATCH",
                         token="github", body={
                             "draft": False, "prerelease": False,
                             "tag_name": tag, "target_commitish": target_sha,
+                            "body": checked_body,
                         })
 
     def release(self, release_id: int) -> dict[str, Any]:
@@ -3703,7 +3705,8 @@ class ReleaseController:
                  "run_attempt": run["run_attempt"]}
         _publication_evidence(self.github, {**data, "publication": actor}, retained=False, created=True)
         self._before_release(record, required, draft)
-        published = self.github.publish(release_id, record["version"], record["candidate_sha"])
+        published = self.github.publish(
+            release_id, record["version"], record["candidate_sha"], draft["body"])
         if published.get("id") != release_id or published.get("draft") is not False:
             raise ReleaseError("Publication outcome uncertain. Reconcile the exact release ID")
         verified = self.verify_published(
