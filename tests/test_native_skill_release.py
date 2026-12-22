@@ -4110,6 +4110,7 @@ class ControlledGitHub(release.GitHub):
                 # The publish PATCH carries the validated candidate target so the
                 # published tag cannot depend on a draft target edited later.
                 assert token == "github" and body.get("draft") is False
+                assert body.get("prerelease") is False
                 assert body.get("tag_name") == self.releases[n]["tag_name"]
                 target_sha = body.get("target_commitish")
                 assert target_sha == self.releases[n]["target_commitish"]
@@ -4126,7 +4127,8 @@ class ControlledGitHub(release.GitHub):
         target_sha = target_sha or item["target_commitish"]
         item["target_commitish"] = target_sha
         git(self.root, "tag", item["tag_name"], target_sha)
-        item.update(immutable=True, draft=False, published_at="2026-01-04T00:00:00Z")
+        item.update(immutable=True, draft=False, prerelease=False,
+                    published_at="2026-01-04T00:00:00Z")
 
 
     def catalog_ci(self, base, integration):

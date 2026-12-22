@@ -194,6 +194,29 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toEqual([]);
   });
 
+  it("normalizes whitespace in command-specific flag lookup", async () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = await makeRoot("Use connect-gpt config   remove --instance 7.\n", { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it.each([
+    ["supported command", "Use connect-gpt --config ./repo.yaml doctor.\n", false],
+    ["misspelled command", "Use connect-gpt --config ./repo.yaml doctro.\n", true],
+  ])("checks a command after a leading global option (%s)", async (_label, skillText, invalid) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = await makeRoot(skillText, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures.some((failure) => failure.includes("unknown CLI command"))).toBe(invalid);
+  });
+
   it.each([
     ["top-level command", "Use connect-gpt doctor2.\n", "doctor2"],
     ["nested command", "Use connect-gpt config reload2.\n", "config reload2"],

@@ -2301,7 +2301,8 @@ class GitHub:
         # Bind both validated inputs rather than relying on mutable draft metadata.
         return self.api(f"/repos/{self.repository}/releases/{release_id}", method="PATCH",
                         token="github", body={
-                            "draft": False, "tag_name": tag, "target_commitish": target_sha,
+                            "draft": False, "prerelease": False,
+                            "tag_name": tag, "target_commitish": target_sha,
                         })
 
     def release(self, release_id: int) -> dict[str, Any]:

@@ -170,7 +170,7 @@ function skillReferences(root) {
     }
     const text = readText(root, file);
     for (const line of text.split(/\r?\n/)) {
-      for (const match of line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+((?:config\s+)?[a-z][a-z0-9-]*)([^\n]*)/g)) {
+      for (const match of line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:--config[ \t]+\S+[ \t]+)?((?:config\s+)?[a-z][a-z0-9-]*)([^\n]*)/g)) {
       const nextInvocation = match[2].search(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:config\s+)?[a-z][a-z0-9-]*/);
       const args = nextInvocation < 0 ? match[2] : match[2].slice(0, nextInvocation);
         cliInvocations.push({
@@ -197,7 +197,7 @@ function skillReferences(root) {
       }
       toolNames.add(name);
     }
-    for (const match of text.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
+    for (const match of text.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config[ \t]+\S+[ \t]+)?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
       const [, command, separator, reference] = match;
       if (/\r?\n[ \t]*\r?\n/.test(separator)) {
         malformedCliParagraphBreaks.add(command);
@@ -307,6 +307,7 @@ export function checkCliReferences(root, failures) {
   const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
   const addCommands = new Set(["add", "config add"]);
   const instanceCommands = new Set(["add", "config add", "remove", "config remove", "config status", "config reload"]);
+  const normalizeCommandPath = (command) => command.replace(/\s+/g, " ").trim();
   const { cliTokens, malformedCliParagraphBreaks } = skillReferences(root);
   for (const command of malformedCliParagraphBreaks) {
     failures.push(`skill separates ${command} from a CLI command with a paragraph break`);
@@ -323,9 +324,10 @@ export function checkCliReferences(root, failures) {
   const { cliInvocations: invocations } = skillReferences(root);
   for (const invocation of invocations) {
     for (const flag of invocation.flags) {
-      if (flag === "--instance" && !instanceCommands.has(invocation.command)) {
+      const command = normalizeCommandPath(invocation.command);
+      if (flag === "--instance" && !instanceCommands.has(command)) {
         failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
-      } else if (addOnlyFlags.has(flag) && !addCommands.has(invocation.command)) {
+      } else if (addOnlyFlags.has(flag) && !addCommands.has(command)) {
         failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
       }
     }
