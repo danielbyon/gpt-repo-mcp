@@ -398,8 +398,9 @@ def update_package_metadata(
         raise ReleaseError("Plugin manifest identity or version is invalid")
     Version.parse(old_version)
     manifest_text = files[manifest_path].decode("utf-8")
+    object_start = len(manifest_text) - len(manifest_text.lstrip())
     version_start, version_end, source_version = _json_object_member_span(
-        manifest_text, 0, "version", "Plugin manifest"
+        manifest_text, object_start, "version", "Plugin manifest"
     )
     if source_version != old_version:
         raise ReleaseError("Plugin manifest root version does not match its parsed value")

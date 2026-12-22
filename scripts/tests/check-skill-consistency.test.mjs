@@ -168,7 +168,7 @@ describe("skill consistency command and tool extraction", () => {
 
   it("accepts --instance only for commands that support it", async () => {
     const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
-    for (const command of ["add", "config add", "remove", "config status", "config reload"]) {
+    for (const command of ["add", "config add", "remove", "config remove", "config status", "config reload"]) {
       const root = await makeRoot(`Use connect-gpt ${command} --instance 7.\n`, { cliSource });
       const failures = [];
 

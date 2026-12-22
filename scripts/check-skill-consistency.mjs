@@ -306,7 +306,7 @@ export function checkCliReferences(root, failures) {
   }
   const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
   const addCommands = new Set(["add", "config add"]);
-  const instanceCommands = new Set(["add", "config add", "remove", "config status", "config reload"]);
+  const instanceCommands = new Set(["add", "config add", "remove", "config remove", "config status", "config reload"]);
   const { cliTokens, malformedCliParagraphBreaks } = skillReferences(root);
   for (const command of malformedCliParagraphBreaks) {
     failures.push(`skill separates ${command} from a CLI command with a paragraph break`);

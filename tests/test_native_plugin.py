@@ -125,6 +125,14 @@ class NativePluginTests(unittest.TestCase):
                 "- - -\n\n   ```\n   example\n   ```\n[TODO: real]\n",
                 False,
             ),
+            (
+                "- item\n\n  - - -\n\n    ```\n    [TODO: example]\n    ```\n",
+                True,
+            ),
+            (
+                "- outer\n  - inner\n  - - -\n\n    ```\n    [TODO: example]\n    ```\n",
+                True,
+            ),
             )
             for body, accepted in cases:
                 with self.subTest(body=body):

@@ -240,6 +240,25 @@ class VersionAndMetadataTests(unittest.TestCase):
         self.assertIn(b'"config": {"version": "1.0.0", "keep": true}', expected_package)
         self.assertEqual(expected_package.count(newline), package_before.count(newline))
 
+        leading_space_plugin = b' \t {"name":"gpt-repo-mcp","version":"1.0.0","keep":true}'
+        files[f"{release.PACKAGE}/plugin.json"] = leading_space_plugin
+        leading_space_result = release.update_package_metadata(
+            files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+        )
+        self.assertEqual(
+            leading_space_result[f"{release.PACKAGE}/plugin.json"],
+            leading_space_plugin.replace(b'"version":"1.0.0"', b'"version":"1.1.0"', 1),
+        )
+
+        leading_space_package = b' \t {"name":"gpt-repo-mcp","version":"1.0.0","keep":true}'
+        files["package.json"] = leading_space_package
+        leading_space_result = release.update_package_metadata(
+            files, release.Version.parse("1.1.0"), "danielbyon/gpt-repo-mcp",
+        )
+        self.assertEqual(
+            leading_space_result["package.json"],
+            leading_space_package.replace(b'"version":"1.0.0"', b'"version":"1.1.0"', 1),
+        )
 
         compact_package = (
             b'{"name":"gpt-repo-mcp","version":"1.0.0",'

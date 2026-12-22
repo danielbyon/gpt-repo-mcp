@@ -125,7 +125,9 @@ def validate_skill(skill_path):
                 line,
             )
             if thematic_break:
-                list_content_indents.clear()
+                break_indent = len(re.match(r"^[ \t]*", line).group(0).expandtabs(4))
+                while list_content_indents and break_indent < list_content_indents[-1]:
+                    list_content_indents.pop()
                 continue
             list_item = re.match(r"^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+", line)
             if list_item:
