@@ -138,6 +138,11 @@ function cliContract(source) {
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
+
+
+  if (source.includes('args[0] === "config"') && source.includes('command.name === "add"')) {
+    commands.add("config add");
+  }
   const addArgs = source.match(/function parseAddArgs\b[\s\S]*?(?=\nfunction |\nexport function |$)/);
   for (const match of addArgs?.[0].matchAll(/--[a-z][a-z0-9-]*/g) ?? []) {
     addFlags.add(match[0]);
@@ -166,9 +171,11 @@ function skillReferences(root) {
     const text = readText(root, file);
     for (const line of text.split(/\r?\n/)) {
       for (const match of line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+((?:config\s+)?[a-z][a-z0-9-]*)([^\n]*)/g)) {
+      const nextInvocation = match[2].search(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:config\s+)?[a-z][a-z0-9-]*/);
+      const args = nextInvocation < 0 ? match[2] : match[2].slice(0, nextInvocation);
         cliInvocations.push({
           command: match[1],
-          flags: [...match[2].matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => `--${flag[0].slice(2)}`)
+          flags: [...args.matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => `--${flag[0].slice(2)}`)
         });
       }
     }
@@ -298,6 +305,8 @@ export function checkCliReferences(root, failures) {
     return;
   }
   const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
+  const addCommands = new Set(["add", "config add"]);
+  const instanceCommands = new Set(["add", "config add", "remove", "config status", "config reload"]);
   const { cliTokens, malformedCliParagraphBreaks } = skillReferences(root);
   for (const command of malformedCliParagraphBreaks) {
     failures.push(`skill separates ${command} from a CLI command with a paragraph break`);
@@ -313,11 +322,11 @@ export function checkCliReferences(root, failures) {
   }
   const { cliInvocations: invocations } = skillReferences(root);
   for (const invocation of invocations) {
-    if (invocation.command !== "add") {
-      for (const flag of invocation.flags) {
-        if (addOnlyFlags.has(flag)) {
-          failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
-        }
+    for (const flag of invocation.flags) {
+      if (flag === "--instance" && !instanceCommands.has(invocation.command)) {
+        failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
+      } else if (addOnlyFlags.has(flag) && !addCommands.has(invocation.command)) {
+        failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
       }
     }
   }

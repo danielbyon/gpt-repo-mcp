@@ -119,6 +119,14 @@ def validate_skill(skill_path):
             fence_marker = None
 
         if line.strip():
+            # CommonMark resolves thematic breaks before list item markers.
+            thematic_break = re.fullmatch(
+                r" {0,3}(?:\*(?:[ \t]*\*){2,}[ \t]*|-(?:[ \t]*-){2,}[ \t]*|_(?:[ \t]*_){2,}[ \t]*)",
+                line,
+            )
+            if thematic_break:
+                list_content_indents.clear()
+                continue
             list_item = re.match(r"^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+", line)
             if list_item:
                 marker_indent = len(list_item.group(1).expandtabs(4))

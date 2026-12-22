@@ -120,6 +120,11 @@ class NativePluginTests(unittest.TestCase):
                 ('```text\n[TODO: fenced example]\n```\n', True),
                 ('```[TODO: inline example]```\n[TODO: real]\n', False),
                 ('`[TODO: inline example]`\n', True),
+
+            (
+                "- - -\n\n   ```\n   example\n   ```\n[TODO: real]\n",
+                False,
+            ),
             )
             for body, accepted in cases:
                 with self.subTest(body=body):

@@ -155,6 +155,35 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toContain("skill references unknown CLI command reload");
   });
 
+  it("accepts config add and separates adjacent command flags", async () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = await makeRoot("Use connect-gpt list; connect-gpt config add --instance 7.\n", { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it("accepts --instance only for commands that support it", async () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    for (const command of ["add", "config add", "remove", "config status", "config reload"]) {
+      const root = await makeRoot(`Use connect-gpt ${command} --instance 7.\n`, { cliSource });
+      const failures = [];
+
+      checkCliReferences(root, failures);
+
+      expect(failures).toEqual([]);
+    }
+
+    const root = await makeRoot("Use connect-gpt doctor --instance 7.\n", { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures.join("\n")).toContain("CLI flag --instance is not valid for doctor");
+  });
+
   it("accepts an exact documented config command path", () => {
     const root = makeRoot("Use connect-gpt config reload.\n");
     const failures = [];

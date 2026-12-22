@@ -240,6 +240,22 @@ class VersionAndMetadataTests(unittest.TestCase):
         self.assertIn(b'"config": {"version": "1.0.0", "keep": true}', expected_package)
         self.assertEqual(expected_package.count(newline), package_before.count(newline))
 
+
+        compact_package = (
+            b'{"name":"gpt-repo-mcp","version":"1.0.0",'
+            b'"config":{"version":"keep"},"description":"keep"}'
+        )
+        files["package.json"] = compact_package
+        compact_transformed = release.update_package_metadata(
+            files,
+            release.Version.parse("1.1.1"),
+            "danielbyon/gpt-repo-mcp",
+        )
+        self.assertEqual(
+            compact_transformed["package.json"],
+            compact_package.replace(b'"version":"1.0.0"', b'"version":"1.1.1"', 1),
+        )
+
     def test_package_metadata_requires_a_nonblank_skill_description(self):
         manifest_path = f"{release.PACKAGE}/plugin.json"
         skill_path = f"{release.PACKAGE}/skills/{release.SKILLS[0]}/SKILL.md"
