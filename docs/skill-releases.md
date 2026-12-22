@@ -295,7 +295,10 @@ change affects package discovery, installation, source selection, or another
 relevant host integration contract, or concrete evidence contradicts it. Routine
 releases rely on reviewed source, applicable automated checks, and verification
 that the published tag and catalog reference the intended tested revision. Repeat
-live checks only for the affected integration.
+live checks only for the affected integration. Compare each candidate's host
+contracts with the first verified release baseline. When a host contract changes,
+the focused result must name that host and bind to the candidate's exact source
+tree. A result for an earlier source tree does not carry forward automatically.
 
 | Change | Required verification |
 | --- | --- |
