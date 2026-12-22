@@ -181,6 +181,14 @@ and a successful native release attestation. GitHub suppresses a new release-eve
 workflow when the controller uses `GITHUB_TOKEN`, so the same trusted job calls
 the verifier and promotion path directly after publication.
 
+Finish editing the draft notes before starting `publish`, and do not edit them
+until that run finishes. The controller validates the draft and sends the exact
+checked body in the publication request, then reads back and verifies the
+published release. GitHub documents no conditional update or lock for this
+release operation, so this is an operating rule rather than technical mutual
+exclusion. An edit after the final draft check but before the request can still
+be overwritten by the checked body.
+
 Promotion changes only `.agents/plugins/marketplace.json`.
 `.claude-plugin/marketplace.json` remains byte-for-byte unchanged. The
 controller opens a catalog PR, waits for the same required checks, and
