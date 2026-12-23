@@ -1,8 +1,20 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-export function syncReleaseVersions({ rootPackage, lockfile, version = rootPackage.version }) {
-  const validVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value);
-  if (!validVersion(rootPackage.version) || !validVersion(version)) {
+const FINAL_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+/** Validate the package and lockfile version identities without changing either object. */
+export function validateReleaseVersions({ rootPackage, lockfile }) {
+  const validVersion = value => typeof value === 'string' && FINAL_SEMVER.test(value);
+  if (!rootPackage || typeof rootPackage !== 'object' || Array.isArray(rootPackage)
+      || !lockfile || typeof lockfile !== 'object' || Array.isArray(lockfile)) {
+    throw new Error('Root package and lockfile must be JSON objects');
+  }
+  if (typeof rootPackage.name !== 'string' || rootPackage.name.trim() === '') {
+    throw new Error('Root package name must be a non-empty string');
+  }
+  if (!validVersion(rootPackage.version)) {
     throw new Error('Root package version must be a final SemVer');
   }
   if (!validVersion(lockfile.version) || !validVersion(lockfile.packages?.['']?.version)
@@ -13,16 +25,73 @@ export function syncReleaseVersions({ rootPackage, lockfile, version = rootPacka
   if (lockfile.name !== rootPackage.name || lockfile.packages?.['']?.name !== rootPackage.name) {
     throw new Error('Root package and lockfile names must match');
   }
+  return { name: rootPackage.name, version: rootPackage.version };
+}
+
+/** Set the same final version in the package and both lockfile root records. */
+export function syncReleaseVersions({ rootPackage, lockfile, version = rootPackage?.version }) {
+  validateReleaseVersions({ rootPackage, lockfile });
+  if (typeof version !== 'string' || !FINAL_SEMVER.test(version)) {
+    throw new Error('Requested version must be a final SemVer');
+  }
   lockfile.version = version;
   lockfile.packages[''].version = version;
   rootPackage.version = version;
   return { rootPackage, lockfile };
 }
 
-if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
-  const rootPackage = JSON.parse(readFileSync('package.json', 'utf8'));
-  const lockfile = JSON.parse(readFileSync('package-lock.json', 'utf8'));
-  const result = syncReleaseVersions({ rootPackage, lockfile });
-  writeFileSync('package.json', `${JSON.stringify(result.rootPackage, null, 2)}\n`);
-  writeFileSync('package-lock.json', `${JSON.stringify(result.lockfile, null, 2)}\n`);
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    throw new Error(`Cannot read valid JSON from ${path}`, { cause: error });
+  }
+}
+
+export function runSyncReleaseVersion(args = process.argv.slice(2), cwd = process.cwd()) {
+  if (args.length > 1 || (args.length === 1 && !['--check', '--dry-run'].includes(args[0]))) {
+    throw new Error('Usage: sync-release-version.mjs [--check|--dry-run]');
+  }
+  const mode = args[0] ?? 'write';
+  const packagePath = join(cwd, 'package.json');
+  const lockPath = join(cwd, 'package-lock.json');
+  const rootPackage = readJson(packagePath);
+  const lockfile = readJson(lockPath);
+  const identity = validateReleaseVersions({ rootPackage, lockfile });
+
+  if (mode === '--check') {
+    process.stdout.write(`Release versions are synchronized: ${identity.version}\n`);
+    return;
+  }
+
+  const result = syncReleaseVersions({
+    rootPackage: structuredClone(rootPackage),
+    lockfile: structuredClone(lockfile),
+  });
+  const proposed = [
+    [packagePath, `${JSON.stringify(result.rootPackage, null, 2)}\n`],
+    [lockPath, `${JSON.stringify(result.lockfile, null, 2)}\n`],
+  ];
+  const changed = proposed.filter(([path, contents]) => readFileSync(path, 'utf8') !== contents);
+  if (mode === '--dry-run') {
+    if (changed.length === 0) {
+      process.stdout.write(`Release versions are synchronized: ${identity.version}; no files would change\n`);
+      return;
+    }
+    for (const [path, contents] of changed) {
+      process.stdout.write(`Would write ${relative(cwd, path)} with these exact bytes:\n${contents}`);
+    }
+    return;
+  }
+
+  for (const [path, contents] of proposed) writeFileSync(path, contents);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    runSyncReleaseVersion();
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  }
 }
