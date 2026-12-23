@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +53,7 @@ export function runSyncReleaseVersion(args = process.argv.slice(2), cwd = proces
   if (args.length > 1 || (args.length === 1 && !['--check', '--dry-run'].includes(args[0]))) {
     throw new Error('Usage: sync-release-version.mjs [--check|--dry-run]');
   }
-  const mode = args[0] ?? 'write';
+  const mode = args[0] ?? '--check';
   const packagePath = join(cwd, 'package.json');
   const lockPath = join(cwd, 'package-lock.json');
   const rootPackage = readJson(packagePath);
@@ -74,18 +74,13 @@ export function runSyncReleaseVersion(args = process.argv.slice(2), cwd = proces
     [lockPath, `${JSON.stringify(result.lockfile, null, 2)}\n`],
   ];
   const changed = proposed.filter(([path, contents]) => readFileSync(path, 'utf8') !== contents);
-  if (mode === '--dry-run') {
-    if (changed.length === 0) {
-      process.stdout.write(`Release versions are synchronized: ${identity.version}; no files would change\n`);
-      return;
-    }
-    for (const [path, contents] of changed) {
-      process.stdout.write(`Would write ${relative(cwd, path)} with these exact bytes:\n${contents}`);
-    }
+  if (changed.length === 0) {
+    process.stdout.write(`Release versions are synchronized: ${identity.version}; no files would change\n`);
     return;
   }
-
-  for (const [path, contents] of proposed) writeFileSync(path, contents);
+  for (const [path, contents] of changed) {
+    process.stdout.write(`Would write ${relative(cwd, path)} with these exact bytes:\n${contents}`);
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

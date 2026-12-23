@@ -76,15 +76,17 @@ test('rejects non-canonical final SemVer components', () => {
   }
 });
 
-test('version check validates CRLF JSON without changing its bytes', () => {
-  withFixture(({ root, packageBytes, lockBytes }) => {
-    const result = spawnSync(process.execPath, [SCRIPT, '--check'], { cwd: root, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /0\.2\.0/);
-    assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), packageBytes);
-    assert.equal(readFileSync(join(root, 'package-lock.json'), 'utf8'), lockBytes);
+for (const args of [[], ['--check']]) {
+  test(`version check (${args[0] ?? 'default'}) validates CRLF JSON without changing its bytes`, () => {
+    withFixture(({ root, packageBytes, lockBytes }) => {
+      const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: root, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /0\.2\.0/);
+      assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), packageBytes);
+      assert.equal(readFileSync(join(root, 'package-lock.json'), 'utf8'), lockBytes);
+    });
   });
-});
+}
 
 test('dry run prints the exact byte changes without writing either file', () => {
   withFixture(({ root, packageBytes, lockBytes }) => {
@@ -103,10 +105,12 @@ test('failed read-only version check leaves invalid bytes untouched', () => {
   withFixture(({ root, packageBytes, lockBytes }) => {
     const invalidLockBytes = lockBytes.replace('"version": "0.2.0"', '"version": "0.1.0"');
     writeFileSync(join(root, 'package-lock.json'), invalidLockBytes);
-    const result = spawnSync(process.execPath, [SCRIPT, '--check'], { cwd: root, encoding: 'utf8' });
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /both lockfile versions/);
-    assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), packageBytes);
-    assert.equal(readFileSync(join(root, 'package-lock.json'), 'utf8'), invalidLockBytes);
+    for (const args of [[], ['--check'], ['--dry-run']]) {
+      const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: root, encoding: 'utf8' });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /both lockfile versions/);
+      assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), packageBytes);
+      assert.equal(readFileSync(join(root, 'package-lock.json'), 'utf8'), invalidLockBytes);
+    }
   });
 });

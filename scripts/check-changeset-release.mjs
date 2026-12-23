@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import {
+  lstatSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -246,6 +247,10 @@ export function checkChangesetRelease({
   validateChangesetsPin(rootPackage, lockfile);
   validateChangesetConfig(readJson(join(resolvedRoot, '.changeset', 'config.json')), rootPackage);
 
+  // Changesets status can migrate legacy prerelease state while reading it.
+  if (lstatSync(join(resolvedRoot, '.changeset', 'pre.json'), { throwIfNoEntry: false })) {
+    throw new Error('Stable release validation does not support .changeset/pre.json');
+  }
   const expectedChangesets = collectChangesetFiles(resolvedRoot);
   const expectedIds = expectedChangesets.map(file => file.id);
   if (expectedIds.length > 0) {
