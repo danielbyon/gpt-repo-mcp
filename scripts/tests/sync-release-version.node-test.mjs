@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import process from 'node:process';
+import { fileURLToPath, URL } from 'node:url';
 import { syncReleaseVersions } from '../sync-release-version.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../sync-release-version.mjs', import.meta.url));
@@ -47,8 +48,8 @@ test('rejects either missing, invalid, or mismatched lockfile root version witho
       const lockfile = { name: 'gpt-repo-mcp', version: '0.2.0', packages: { '': { name: 'gpt-repo-mcp', version: '0.2.0' } } };
       if (location === 'version') lockfile.version = bad;
       else lockfile.packages[''].version = bad;
-      const beforePackage = structuredClone(rootPackage);
-      const beforeLock = structuredClone(lockfile);
+      const beforePackage = globalThis.structuredClone(rootPackage);
+      const beforeLock = globalThis.structuredClone(lockfile);
       assert.throws(() => syncReleaseVersions({ rootPackage, lockfile, version: '0.3.0' }), /both lockfile versions/);
       assert.deepEqual(rootPackage, beforePackage);
       assert.deepEqual(lockfile, beforeLock);

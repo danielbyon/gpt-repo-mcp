@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const FINAL_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -65,8 +66,8 @@ export function runSyncReleaseVersion(args = process.argv.slice(2), cwd = proces
   }
 
   const result = syncReleaseVersions({
-    rootPackage: structuredClone(rootPackage),
-    lockfile: structuredClone(lockfile),
+    rootPackage: globalThis.structuredClone(rootPackage),
+    lockfile: globalThis.structuredClone(lockfile),
   });
   const proposed = [
     [packagePath, `${JSON.stringify(result.rootPackage, null, 2)}\n`],
