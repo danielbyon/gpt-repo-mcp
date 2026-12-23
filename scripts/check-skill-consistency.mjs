@@ -1,0 +1,487 @@
+import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import process from "node:process";
+import { fileURLToPath, URL } from "node:url";
+import ts from "typescript";
+
+const PLUGIN_ROOT = "plugins/gpt-repo-mcp";
+const SKILL_DIR = `${PLUGIN_ROOT}/skills/gpt-repo-mcp`;
+const CODEX_MARKETPLACE_NAME = "danielbyon-gpt-repo-mcp";
+const CODEX_MARKETPLACE_DISPLAY_NAME = "GPT Repo MCP";
+const REFERENCE_FILES = [
+  "references/discovery-and-identity.md",
+  "references/registration.md",
+  "references/activation-and-recovery.md",
+  "references/repository-operations.md",
+  "references/troubleshooting.md"
+];
+
+function parseTypeScript(source, fileName) {
+  const sourceFile = ts.createSourceFile(
+    fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS,
+  );
+  return sourceFile.parseDiagnostics.length === 0 ? sourceFile : null;
+}
+
+function findVariable(sourceFile, name) {
+  const matches = [];
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)
+        && node.name.text === name) {
+      matches.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function unwrapExpression(node) {
+  while (node && (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)
+      || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node))) {
+    node = node.expression;
+  }
+  return node;
+}
+
+function stringArray(node) {
+  const array = unwrapExpression(node);
+  if (!array || !ts.isArrayLiteralExpression(array)
+      || !array.elements.every(ts.isStringLiteral)) {
+    return null;
+  }
+  return array.elements.map((element) => element.text);
+}
+
+/** Extracts canonical MCP tool names from actual string members in the registry. */
+function canonicalToolNames(source) {
+  const sourceFile = parseTypeScript(source, "registry.ts");
+  if (!sourceFile) {
+    return null;
+  }
+  const declaration = findVariable(sourceFile, "CANONICAL_TOOL_ORDER");
+  return declaration ? stringArray(declaration.initializer) : null;
+}
+
+function usageStrings(sourceFile) {
+  const declaration = findVariable(sourceFile, "usage");
+  const initializer = unwrapExpression(declaration?.initializer);
+  if (!initializer || !ts.isCallExpression(initializer)
+      || initializer.arguments.length !== 1
+      || !ts.isPropertyAccessExpression(initializer.expression)
+      || initializer.expression.name.text !== "join") {
+    return null;
+  }
+  return stringArray(initializer.expression.expression);
+}
+
+function isProperty(node, objectName, propertyName) {
+  return ts.isPropertyAccessExpression(node)
+    && ts.isIdentifier(node.expression) && node.expression.text === objectName
+    && node.name.text === propertyName;
+}
+
+function isArgumentAt(node, index) {
+  return ts.isElementAccessExpression(node)
+    && ts.isIdentifier(node.expression) && node.expression.text === "args"
+    && node.argumentExpression && ts.isNumericLiteral(node.argumentExpression)
+    && node.argumentExpression.text === String(index);
+}
+
+/** Extracts CLI paths and flags from actual TypeScript expressions and usage strings. */
+function cliContract(source) {
+  const commands = new Set();
+  const flags = new Set();
+  const addFlags = new Set();
+  const sourceFile = parseTypeScript(source, "connect-gpt.ts");
+  if (!sourceFile) {
+    return { commands, flags };
+  }
+
+  const usage = usageStrings(sourceFile);
+  if (!usage) {
+    return { commands, flags };
+  }
+  for (const line of usage) {
+    for (const match of line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo) ([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)?)/g)) {
+      commands.add(match[1]);
+    }
+    for (const match of line.matchAll(/--([a-z][a-z0-9-]*)/g)) {
+      flags.add(`--${match[1]}`);
+    }
+  }
+
+  const visit = (node) => {
+    if (ts.isBinaryExpression(node)
+        && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+        && ts.isStringLiteral(node.right)) {
+      if (isProperty(node.left, "command", "name")
+          && /^[a-z][a-z0-9-]*$/.test(node.right.text)) {
+        commands.add(node.right.text);
+      }
+      if (isArgumentAt(node.left, 1) && /^[a-z][a-z0-9-]*$/.test(node.right.text)) {
+        commands.add(`config ${node.right.text}`);
+      }
+      if (ts.isIdentifier(node.left) && node.left.text === "arg"
+          && /^--[a-z][a-z0-9-]*$/.test(node.right.text)) {
+        flags.add(node.right.text);
+      }
+    }
+    if (ts.isCallExpression(node) && node.arguments.length === 1
+        && isProperty(node.expression, "arg", "startsWith")
+        && ts.isStringLiteral(node.arguments[0])) {
+      const match = node.arguments[0].text.match(/^(--[a-z][a-z0-9-]*)=/);
+      if (match) {
+        flags.add(match[1]);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+
+  if (source.includes('args[0] === "config"') && source.includes('command.name === "add"')) {
+    commands.add("config add");
+  }
+  const addArgs = source.match(/function parseAddArgs\b[\s\S]*?(?=\nfunction |\nexport function |$)/);
+  for (const match of addArgs?.[0].matchAll(/--[a-z][a-z0-9-]*/g) ?? []) {
+    addFlags.add(match[0]);
+  }
+  return { commands, flags, addFlags };
+}
+
+function readText(root, relativePath) {
+  return readFileSync(join(root, relativePath), "utf8");
+}
+
+/** Collects MCP tool names and CLI references mentioned in skill markdown. */
+function skillReferences(root) {
+  const files = [
+    `${SKILL_DIR}/SKILL.md`,
+    ...REFERENCE_FILES.map((reference) => `${SKILL_DIR}/${reference}`)
+  ];
+  const toolNames = new Set();
+  const cliTokens = new Set();
+  const malformedCliParagraphBreaks = new Set();
+  const cliInvocations = [];
+  for (const file of files) {
+    if (!existsSync(join(root, file))) {
+      continue;
+    }
+    const text = readText(root, file);
+    for (const line of text.split(/\r?\n/)) {
+      const commands = [...line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:--config(?:[ \t]+|=)\S+[ \t]+)?((?:config\s+)?[a-z][a-z0-9-]*)/g)];
+      for (const [index, match] of commands.entries()) {
+        const args = line.slice(match.index + match[0].length, commands[index + 1]?.index);
+        cliInvocations.push({
+          command: match[1],
+          flags: [...args.matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => `--${flag[0].slice(2)}`)
+        });
+      }
+    }
+    for (const match of text.matchAll(/`([a-z_][a-z0-9_]*)`/g)) {
+      const [token, name] = match;
+      // The agent-runs schema uses this exact field for both input and result.
+      // Classify the occurrence, not the name, so a tool reference still fails.
+      if (name === "repo_id") {
+        const before = text.slice(0, match.index);
+        const after = text.slice(match.index + token.length);
+        if (
+          /\b(?:field|parameter|argument|property)[ \t]+(?:named[ \t]+)?$/i.test(before) ||
+          /^[ \t]+(?:field|parameter|argument|property)\b/i.test(after) ||
+          (/\b(?:the|a)[ \t]+returned[ \t]+$/i.test(before) &&
+            /^[ \t]*(?:[.,;!?]|\r?\n|$)/.test(after))
+        ) {
+          continue;
+        }
+      }
+      toolNames.add(name);
+    }
+    for (const match of text.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)\S+[ \t]+)?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
+      const [, command, separator, reference] = match;
+      if (/\r?\n[ \t]*\r?\n/.test(separator)) {
+        malformedCliParagraphBreaks.add(command);
+        continue;
+      }
+      const normalized = /\r?\n[ \t]*\r?\n/.test(reference)
+        ? reference
+        : reference.trim().replace(/[ \t]*\r?\n[ \t]*/g, " ").replace(/[ \t]+/g, " ");
+      cliTokens.add(normalized);
+    }
+    // Require at least one letter after the dashes so YAML frontmatter and
+    // markdown horizontal rules (---) are not mistaken for CLI flags.
+    for (const match of text.matchAll(/--([a-z][a-z0-9-]*)/g)) {
+      cliTokens.add("--" + match[1]);
+    }
+  }
+  return { files, toolNames, cliTokens, malformedCliParagraphBreaks, cliInvocations };
+}
+
+function checkSkillStructure(root, failures) {
+  const skillPath = join(root, `${SKILL_DIR}/SKILL.md`);
+  if (!existsSync(skillPath)) {
+    failures.push(`missing skill entry point at ${SKILL_DIR}/SKILL.md`);
+    return;
+  }
+  const text = readText(root, `${SKILL_DIR}/SKILL.md`);
+  if (!text.startsWith("---")) {
+    failures.push("SKILL.md is missing YAML frontmatter");
+  }
+  if (!text.includes("name: gpt-repo-mcp")) {
+    failures.push("SKILL.md frontmatter is missing the gpt-repo-mcp name");
+  }
+  if (!text.includes("description:")) {
+    failures.push("SKILL.md frontmatter is missing a description");
+  }
+  if (!text.includes("<!-- activated-policy-identity -->")) {
+    failures.push("SKILL.md is missing the release identity markers");
+  }
+  for (const reference of REFERENCE_FILES) {
+    if (!existsSync(join(root, `${SKILL_DIR}/${reference}`))) {
+      failures.push(`missing skill reference ${reference}`);
+    }
+  }
+  const openaiYaml = join(root, `${SKILL_DIR}/agents/openai.yaml`);
+  if (!existsSync(openaiYaml)) {
+    failures.push("missing agents/openai.yaml");
+  } else {
+    const yaml = readText(root, `${SKILL_DIR}/agents/openai.yaml`);
+    if (!yaml.includes("display_name:") || !yaml.includes("short_description:")) {
+      failures.push("agents/openai.yaml is missing interface display_name or short_description");
+    }
+  }
+}
+
+export function checkReferenceLinks(root, failures) {
+  const skillPath = join(root, `${SKILL_DIR}/SKILL.md`);
+  if (!existsSync(skillPath)) {
+    return;
+  }
+  const text = readText(root, `${SKILL_DIR}/SKILL.md`);
+  const referencesRoot = resolve(root, SKILL_DIR, "references");
+  for (const match of text.matchAll(/\((references\/[^)]+)\)/g)) {
+    const referencePath = match[1].split("#", 1)[0];
+    const target = resolve(root, SKILL_DIR, referencePath);
+    const relativeTarget = relative(referencesRoot, target);
+    const staysInReferences = relativeTarget !== "" && relativeTarget !== ".."
+      && !relativeTarget.startsWith(`..${sep}`) && !isAbsolute(relativeTarget);
+    if (!staysInReferences) {
+      failures.push(`SKILL.md links outside references ${match[1]}`);
+    } else if (!existsSync(target)) {
+      failures.push(`SKILL.md links to a missing reference ${match[1]}`);
+    }
+  }
+}
+
+export function checkToolNames(root, failures) {
+  const registryPath = join(root, "src/tools/registry.ts");
+  if (!existsSync(registryPath)) {
+    failures.push("canonical MCP tool registry is missing; skill references were not checked");
+    return;
+  }
+  const names = canonicalToolNames(readText(root, "src/tools/registry.ts"));
+  if (!Array.isArray(names) || names.length === 0) {
+    failures.push("canonical MCP tool names could not be extracted; skill references were not checked");
+    return;
+  }
+  const canonical = new Set(names);
+  const { toolNames } = skillReferences(root);
+  for (const name of toolNames) {
+    if (name.startsWith("repo_") && !canonical.has(name)) {
+      failures.push(`skill references unknown MCP tool ${name}`);
+    }
+  }
+}
+
+export function checkCliReferences(root, failures) {
+  const cliPath = join(root, "src/cli/connect-gpt.ts");
+  if (!existsSync(cliPath)) {
+    failures.push("CLI source is missing; skill command references were not checked");
+    return;
+  }
+  const { commands, flags, addFlags } = cliContract(readText(root, "src/cli/connect-gpt.ts"));
+  if (commands.size === 0) {
+    failures.push("CLI command-path extraction found no commands");
+    return;
+  }
+  const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
+  const addCommands = new Set(["add", "config add"]);
+  const instanceCommands = new Set(["add", "config add", "remove", "config remove", "config status", "config reload"]);
+  const normalizeCommandPath = (command) => command.replace(/\s+/g, " ").trim();
+  const { cliTokens, malformedCliParagraphBreaks } = skillReferences(root);
+  for (const command of malformedCliParagraphBreaks) {
+    failures.push(`skill separates ${command} from a CLI command with a paragraph break`);
+  }
+  for (const token of cliTokens) {
+    if (token.startsWith("--")) {
+      if (!flags.has(token)) {
+        failures.push(`skill references unknown CLI flag ${token}`);
+      }
+    } else if (!commands.has(token)) {
+      failures.push(`skill references unknown CLI command ${token}`);
+    }
+  }
+  const { cliInvocations: invocations } = skillReferences(root);
+  for (const invocation of invocations) {
+    for (const flag of invocation.flags) {
+      const command = normalizeCommandPath(invocation.command);
+      if (flag === "--instance" && !instanceCommands.has(command)) {
+        failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
+      } else if (addOnlyFlags.has(flag) && !addCommands.has(command)) {
+        failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
+      }
+    }
+  }
+}
+
+function checkVersionParity(root, failures) {
+  const manifestPath = join(root, `${PLUGIN_ROOT}/plugin.json`);
+  const packagePath = join(root, "package.json");
+  const skillPath = join(root, `${SKILL_DIR}/SKILL.md`);
+  const manifestExists = existsSync(manifestPath);
+  const packageExists = existsSync(packagePath);
+  const skillExists = existsSync(skillPath);
+  if (!manifestExists) {
+    failures.push("plugin manifest is missing; version parity was not checked");
+  }
+  if (!packageExists) {
+    failures.push("root package.json is missing; version parity was not checked");
+  }
+
+  const markerLines = skillExists
+    ? readText(root, `${SKILL_DIR}/SKILL.md`)
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("Release SemVer"))
+    : [];
+  let skillVersion;
+  if (markerLines.length !== 1) {
+    failures.push("Skill must contain exactly one Release SemVer marker");
+  } else {
+    const marker = /^Release SemVer: ((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?: \(unreleased[^)\r\n]*\))?$/.exec(markerLines[0]);
+    if (!marker) {
+      failures.push("Skill Release SemVer marker is malformed; expected X.Y.Z with an optional unreleased annotation");
+    } else {
+      skillVersion = marker[1];
+    }
+  }
+
+  if (!manifestExists || !packageExists) {
+    return;
+  }
+  const manifest = JSON.parse(readText(root, `${PLUGIN_ROOT}/plugin.json`));
+  const pkg = JSON.parse(readText(root, "package.json"));
+  if (manifest.version !== pkg.version) {
+    failures.push(
+      `plugin version ${manifest.version} does not match package version ${pkg.version}`
+    );
+  }
+  if (manifest.name !== pkg.name) {
+    failures.push(`plugin name ${manifest.name} does not match package name ${pkg.name}`);
+  }
+  if (skillVersion !== undefined
+      && (skillVersion !== manifest.version || skillVersion !== pkg.version)) {
+    failures.push(
+      `Skill Release SemVer ${skillVersion} does not match package/plugin versions ${pkg.version}/${manifest.version}`
+    );
+  }
+}
+
+/** Allows identified empty bootstrap catalogs and checks the unique package release entry. */
+function checkCatalog(root, failures) {
+  const catalogPath = join(root, ".agents/plugins/marketplace.json");
+  if (!existsSync(catalogPath)) {
+    failures.push("Codex catalog is missing at .agents/plugins/marketplace.json");
+    return;
+  }
+  let catalog;
+  try {
+    catalog = JSON.parse(readText(root, ".agents/plugins/marketplace.json"));
+  } catch {
+    failures.push("Codex catalog could not be read as JSON");
+    return;
+  }
+  if (catalog === null || typeof catalog !== "object" || Array.isArray(catalog)
+      || !Array.isArray(catalog.plugins)) {
+    failures.push("Codex catalog must be an object with a plugins array");
+    return;
+  }
+  if (catalog.name !== CODEX_MARKETPLACE_NAME
+      || catalog.interface?.displayName !== CODEX_MARKETPLACE_DISPLAY_NAME) {
+    failures.push("Codex catalog has the wrong stable marketplace name or display name");
+    return;
+  }
+  if (catalog.plugins.length === 0) {
+    return;
+  }
+  if (!catalog.plugins.every((plugin) => plugin !== null && typeof plugin === "object"
+      && !Array.isArray(plugin) && typeof plugin.name === "string" && plugin.name.length > 0)) {
+    failures.push("Codex catalog plugins must be objects with nonempty string names");
+    return;
+  }
+  const entries = catalog.plugins.filter((plugin) => plugin.name === "gpt-repo-mcp");
+  if (entries.length !== 1) {
+    failures.push("nonempty Codex catalog must contain exactly one gpt-repo-mcp entry");
+    return;
+  }
+  const ref = entries[0].source?.ref;
+  const match = typeof ref === "string"
+    ? /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.exec(ref)
+    : null;
+  if (!match || match[0] !== ref) {
+    failures.push("catalog entry for gpt-repo-mcp does not use a final vX.Y.Z release tag");
+  }
+}
+
+function checkPackageInventory(root, failures) {
+  const skillRoot = join(root, SKILL_DIR);
+  if (!existsSync(skillRoot)) {
+    return;
+  }
+  const allowed = new Set([
+    "SKILL.md",
+    "agents/openai.yaml",
+    ...REFERENCE_FILES.map((reference) => reference)
+  ]);
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        failures.push(`symbolic link in skill package: ${relative}`);
+      } else if (entry.isDirectory()) {
+        walk(join(dir, entry.name), relative);
+      } else if (!allowed.has(relative)) {
+        failures.push(`unexpected file in skill package: ${relative}`);
+      }
+    }
+  };
+  walk(SKILL_DIR, "");
+}
+
+export function checkSkillConsistency(root) {
+  const failures = [];
+  checkSkillStructure(root, failures);
+  checkReferenceLinks(root, failures);
+  checkToolNames(root, failures);
+  checkCliReferences(root, failures);
+  checkVersionParity(root, failures);
+  checkCatalog(root, failures);
+  checkPackageInventory(root, failures);
+  return failures;
+}
+
+function main() {
+  const root = resolve(process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)));
+  const failures = checkSkillConsistency(root);
+  if (failures.length > 0) {
+    process.stderr.write("Skill consistency check failed:\n");
+    for (const failure of failures) {
+      process.stderr.write(`- ${failure}\n`);
+    }
+    process.exit(1);
+  }
+  process.stdout.write("Skill consistency check passed.\n");
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

@@ -1,9 +1,17 @@
 # Release Checklist
 
-This checklist is for maintainers preparing a public GitHub release or npm
-package from GPT Repo MCP.
+Use this checklist before a separately authorized release. The current
+[Changesets checks](skill-releases.md) only validate candidates. Keep the
+package private and leave publication and marketplace promotion disabled.
 
 ## Release Content
+
+- Confirm the PR review records the Skill impact of changes to architecture,
+  tools, CLI flags, configuration, permissions, activation and recovery.
+  Check affected instructions and tests together.
+- Run the shared version checks. Compare the generated tree with the current
+  protected base, including consumed changesets, changelog, both lockfile
+  versions, plugin and Skill marker. Reject unrelated dependency changes.
 
 - Confirm the version and release date are correct in `package.json` and
   `CHANGELOG.md`.
