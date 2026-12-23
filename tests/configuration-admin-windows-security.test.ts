@@ -3,6 +3,7 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_pr
 import { once } from "node:events";
 import { access, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { describe, expect, test, vi } from "vitest";
@@ -910,6 +911,30 @@ describe.skipIf(process.platform !== "win32")("Windows configuration pipe identi
       });
 
       const serverPort = await waitForServer(server, () => serverOutput, () => serverSpawnError);
+      const httpChild = server;
+      let lastHealthy = performance.now();
+      const checkHealth = async (phase: "initial-owner-reload" | "second-owner-reload" | "helper-exit") => {
+        const start = performance.now();
+        const label = `SID_HEALTH phase=${phase}`;
+        console.info(`${label} start gapMs=${Math.round(start - lastHealthy)}`);
+        let outcome = "fetch-error";
+        try {
+          const response = await fetch(`http://127.0.0.1:${serverPort}/health`);
+          outcome = `status=${response.status}`;
+          if (response.ok) lastHealthy = performance.now();
+          return response.ok;
+        } catch (error) {
+          const cause = typeof error === "object" && error !== null && "cause" in error ? error.cause : undefined;
+          if (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ECONNRESET") {
+            outcome = "code=ECONNRESET" + ("syscall" in cause && cause.syscall === "read" ? " syscall=read" : "");
+          }
+          throw error;
+        } finally {
+          const elapsedMs = Math.round(performance.now() - start);
+          const exitObserved = httpChild.exitCode !== null || httpChild.signalCode !== null;
+          console.info(`${label} finish elapsedMs=${elapsedMs} exitObserved=${exitObserved} ${outcome}`);
+        }
+      };
       const ownerRecord = await waitForOwnerRecord(ownerLocalAppData, () => serverOutput);
       const helperCreationTime = ownerRecord.helper_creation_time;
 
@@ -935,7 +960,7 @@ describe.skipIf(process.platform !== "win32")("Windows configuration pipe identi
       const initialOwnerReload = runCli(builtCli, repoRoot, serverEnv, ownerRecord.server_pid);
       expect(initialOwnerReload.status, initialOwnerReload.stderr).toBe(0);
       expect(initialOwnerReload.stdout).toContain("Reloaded configuration");
-      expect(await fetch(`http://127.0.0.1:${serverPort}/health`).then((response) => response.ok)).toBe(true);
+      expect(await checkHealth("initial-owner-reload")).toBe(true);
 
       runAsWindowsUser(userName, password, launcherPath, fixturePath, stdoutPath, stderrPath);
       const result = JSON.parse(await readFile(stdoutPath, "utf8")) as {
@@ -961,10 +986,10 @@ describe.skipIf(process.platform !== "win32")("Windows configuration pipe identi
       const ownerReload = runCli(builtCli, repoRoot, serverEnv, ownerRecord.server_pid);
       expect(ownerReload.status, ownerReload.stderr).toBe(0);
       expect(ownerReload.stdout).toContain("Reloaded configuration");
-      expect(await fetch(`http://127.0.0.1:${serverPort}/health`).then((response) => response.ok)).toBe(true);
+      expect(await checkHealth("second-owner-reload")).toBe(true);
 
       terminateHelperProcess(ownerRecord.helper_pid, helperCreationTime, productionHelper);
-      expect(await fetch(`http://127.0.0.1:${serverPort}/health`).then((response) => response.ok)).toBe(true);
+      expect(await checkHealth("helper-exit")).toBe(true);
       const staleRecordPath = join(
         ownerLocalAppData,
         "GPTRepoMCP",
