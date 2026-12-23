@@ -1,0 +1,5 @@
+/CHANGELOG.md whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+/package-lock.json whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+/package.json whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+/plugins/gpt-repo-mcp/plugin.json whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+/plugins/gpt-repo-mcp/skills/gpt-repo-mcp/SKILL.md whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

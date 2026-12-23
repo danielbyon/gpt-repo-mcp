@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { chmod, cp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { ValidationService } from "../src/services/validation-service.js";
@@ -264,39 +265,48 @@ describe("ValidationService", () => {
       if (!managedNodeHome) throw new Error("The managed Node runtime fixture was not staged.");
       expect(process.versions.node).toMatch(/^26\./);
       const version = "24.23.0";
-      const root = await fixtureRepo({ scripts: { test: "node runtime.cjs" }, nodeVersion: version });
-      await writeFile(join(root, "runtime.cjs"), [
-        'const { createHash } = require("node:crypto");',
-        'const { realpathSync } = require("node:fs");',
-        'const fingerprint = (path) => createHash("sha256").update(realpathSync(path)).digest("hex");',
-        "console.log(JSON.stringify({",
-        "  version: process.versions.node,",
-        "  executableSha256: fingerprint(process.execPath),",
-        "  npmCliSha256: fingerprint(process.env.npm_execpath)",
-        "}));"
-      ].join("\n"));
-
-      await initializeGitFixture(root);
-      const executable = await realpath(join(managedNodeHome, `v${version}`, "node.exe"));
-      const npmCli = await realpath(join(dirname(executable), "node_modules", "npm", "bin", "npm-cli.js"));
-      const result = await service(root, {}, {
-        home: managedNodeHome,
-        env: { NVM_HOME: managedNodeHome, SystemRoot: process.env.SystemRoot }
-      }).validate({ repo_id: "fixture", profile: "test" });
       const runtime = { name: "node", version, source: ".node-version" };
-      expect(result).toMatchObject({ status: "passed", commands: [{ executable, runtime, exit_code: 0 }] });
-      expect(lastJsonLine(result.commands[0]?.stdout_tail)).toEqual({
-        version,
-        executableSha256: createHash("sha256").update(executable).digest("hex"),
-        npmCliSha256: createHash("sha256").update(npmCli).digest("hex")
+      const root = await measureManagedNodeReceiptPhase("fixture", async () => {
+        const fixtureRoot = await fixtureRepo({ scripts: { test: "node runtime.cjs" }, nodeVersion: version });
+        await writeFile(join(fixtureRoot, "runtime.cjs"), [
+          'const { createHash } = require("node:crypto");',
+          'const { realpathSync } = require("node:fs");',
+          'const fingerprint = (path) => createHash("sha256").update(realpathSync(path)).digest("hex");',
+          "console.log(JSON.stringify({",
+          "  version: process.versions.node,",
+          "  executableSha256: fingerprint(process.execPath),",
+          "  npmCliSha256: fingerprint(process.env.npm_execpath)",
+          "}));"
+        ].join("\n"));
+        return fixtureRoot;
       });
 
-      const receipt = ValidationReceiptV2Schema.parse(
-        JSON.parse(await readFile(join(root, result.validation_artifact!.path), "utf8"))
-      );
-      expect(receipt.commands).toMatchObject([{ executable, runtime }]);
-      expect(receipt.runner_post_state).toMatchObject([{ executable, runtime, status: "verified" }]);
-      expect(receipt.eligibility).toEqual({ status: "eligible", reasons: [] });
+      await measureManagedNodeReceiptPhase("git-init", () => initializeGitFixture(root));
+      const { executable, npmCli } = await measureManagedNodeReceiptPhase("runtime-paths", async () => {
+        const resolvedExecutable = await realpath(join(managedNodeHome, `v${version}`, "node.exe"));
+        const resolvedNpmCli = await realpath(join(dirname(resolvedExecutable), "node_modules", "npm", "bin", "npm-cli.js"));
+        return { executable: resolvedExecutable, npmCli: resolvedNpmCli };
+      });
+      const result = await measureManagedNodeReceiptPhase("validate", () => service(root, {}, {
+        home: managedNodeHome,
+        env: { NVM_HOME: managedNodeHome, SystemRoot: process.env.SystemRoot }
+      }).validate({ repo_id: "fixture", profile: "test" }));
+
+      await measureManagedNodeReceiptPhase("receipt", async () => {
+        expect(result).toMatchObject({ status: "passed", commands: [{ executable, runtime, exit_code: 0 }] });
+        expect(lastJsonLine(result.commands[0]?.stdout_tail)).toEqual({
+          version,
+          executableSha256: createHash("sha256").update(executable).digest("hex"),
+          npmCliSha256: createHash("sha256").update(npmCli).digest("hex")
+        });
+
+        const receipt = ValidationReceiptV2Schema.parse(
+          JSON.parse(await readFile(join(root, result.validation_artifact!.path), "utf8"))
+        );
+        expect(receipt.commands).toMatchObject([{ executable, runtime }]);
+        expect(receipt.runner_post_state).toMatchObject([{ executable, runtime, status: "verified" }]);
+        expect(receipt.eligibility).toEqual({ status: "eligible", reasons: [] });
+      });
     }, 15_000
   );
 
@@ -741,47 +751,82 @@ describe("ValidationService", () => {
     }
   });
 
+  test("waitForFile can observe an empty PID file before its contents are written", async () => {
+    const root = await createTempDir("validation-pid-readiness-");
+    const pidPath = join(root, "child.pid");
+    const observedContents = waitForFile(pidPath, 2_000);
+
+    await writeFile(pidPath, "");
+    const prematureContents = await observedContents;
+    expect(prematureContents).toBe("");
+    expect(() => parseFixtureProcessId(prematureContents, "child")).toThrow(
+      "child PID readiness file must contain one positive integer."
+    );
+
+    await writeFile(pidPath, "123\n");
+    expect(parseFixtureProcessId(await readFile(pidPath, "utf8"), "child")).toBe(123);
+  });
+
   test("cancels an npm validation tree without writing a receipt", async () => {
     const root = await fixtureRepo({ scripts: { smoke: "node fixture.cjs" } });
     const parentPidPath = join(root, "parent.pid");
     const childReadyPath = join(root, "child.ready");
     const cleanupPath = join(root, "cleanup");
+    const fixtureReadyTimeoutMs = 2_000;
+    const validationTimeoutMs = 10_000;
     await writeFile(cleanupPath, "wait");
     const childScript = [
-      "const { readFileSync, watch, writeFileSync } = require('node:fs');",
+      "const { readFileSync, renameSync, watch, writeFileSync } = require('node:fs');",
       `const cleanupWatcher = watch(${JSON.stringify(cleanupPath)}, () => { cleanupWatcher.close(); process.exit(0); });`,
       `if (readFileSync(${JSON.stringify(cleanupPath)}, 'utf8') === 'stop') process.exit(0);`,
       "process.on('SIGTERM', () => {});",
-      `writeFileSync(${JSON.stringify(childReadyPath)}, String(process.pid));`,
+      `writeFileSync(${JSON.stringify(`${childReadyPath}.tmp`)}, String(process.pid));`,
+      `renameSync(${JSON.stringify(`${childReadyPath}.tmp`)}, ${JSON.stringify(childReadyPath)});`,
       "setInterval(() => {}, 1_000);"
     ].join("\n");
     const fixtureScript = [
       "const { spawn } = require('node:child_process');",
-      "const { readFileSync, watch, writeFileSync } = require('node:fs');",
+      "const { readFileSync, renameSync, watch, writeFileSync } = require('node:fs');",
       `const cleanupWatcher = watch(${JSON.stringify(cleanupPath)}, () => { cleanupWatcher.close(); process.exit(0); });`,
       `if (readFileSync(${JSON.stringify(cleanupPath)}, 'utf8') === 'stop') process.exit(0);`,
       "process.on('SIGTERM', () => {});",
       `spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: 'ignore' });`,
-      `writeFileSync(${JSON.stringify(parentPidPath)}, String(process.pid));`,
+      `writeFileSync(${JSON.stringify(`${parentPidPath}.tmp`)}, String(process.pid));`,
+      `renameSync(${JSON.stringify(`${parentPidPath}.tmp`)}, ${JSON.stringify(parentPidPath)});`,
       "setInterval(() => {}, 1_000);"
     ].join("\n");
     await writeFile(join(root, "fixture.cjs"), fixtureScript);
 
     const controller = new AbortController();
+    const validationStartedAt = performance.now();
     const validationPromise = service(root).validate({
       repo_id: "fixture",
       profile: "smoke",
-      timeout_ms: 1_500
+      // Keep the service deadline beyond fixture readiness so this test exercises explicit abort.
+      timeout_ms: validationTimeoutMs
     }, { signal: controller.signal });
 
     try {
-      const childPid = Number(await waitForFile(childReadyPath));
-      const parentPid = Number(await waitForFile(parentPidPath));
+      const childPid = parseFixtureProcessId(
+        await waitForFile(childReadyPath, fixtureReadyTimeoutMs),
+        "child"
+      );
+      const parentPid = parseFixtureProcessId(
+        await waitForFile(parentPidPath, fixtureReadyTimeoutMs),
+        "parent"
+      );
       expect(isProcessAlive(parentPid)).toBe(true);
       expect(isProcessAlive(childPid)).toBe(true);
       const pids = [parentPid, childPid];
       const originalIdentities = process.platform === "linux" ? pids.map(readLinuxProcessIdentity) : undefined;
-      originalIdentities?.forEach((identity) => expect(identity).toBeDefined());
+      const identityCaptureElapsedMs = Math.round(performance.now() - validationStartedAt);
+      originalIdentities?.forEach((identity, index) => {
+        const processName = index === 0 ? "parent" : "child";
+        expect(
+          identity,
+          `${processName} process disappeared before explicit abort after ${identityCaptureElapsedMs} ms`
+        ).toBeDefined();
+      });
       controller.abort();
 
       await expect(validationPromise).rejects.toMatchObject({ name: "AbortError" });
@@ -804,7 +849,7 @@ describe("ValidationService", () => {
       await writeFile(cleanupPath, "stop");
       await validationPromise.catch(() => undefined);
     }
-  }, 5_000);
+  }, 15_000);
 
   test("records Windows launch_failed as a failed validation artifact rather than supervision success", async () => {
     // Build a valid native terminal frame, then exercise the real host adapter
@@ -2048,6 +2093,18 @@ describe("ValidationService", () => {
   });
 });
 
+function parseFixtureProcessId(contents: string, processName: string): number {
+  const value = contents.trim();
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new Error(`${processName} PID readiness file must contain one positive integer.`);
+  }
+  const pid = Number(value);
+  if (!Number.isSafeInteger(pid)) {
+    throw new Error(`${processName} PID readiness file is outside the safe integer range.`);
+  }
+  return pid;
+}
+
 function readLinuxProcessIdentity(pid: number) {
   let stat: string;
   try {
@@ -2127,6 +2184,28 @@ function restoreEnv(original: Record<string, string | undefined>): void {
     } else {
       process.env[key] = value;
     }
+  }
+}
+
+type ManagedNodeReceiptPhase = "fixture" | "git-init" | "runtime-paths" | "validate" | "receipt";
+
+async function measureManagedNodeReceiptPhase<T>(
+  phase: ManagedNodeReceiptPhase,
+  operation: () => Promise<T>
+): Promise<T> {
+  const startedAt = performance.now();
+  console.info(`[managed-node-receipt] phase=${phase} event=start`);
+  try {
+    const result = await operation();
+    console.info(
+      `[managed-node-receipt] phase=${phase} event=finish status=ok elapsed_ms=${Math.round(performance.now() - startedAt)}`
+    );
+    return result;
+  } catch (error) {
+    console.info(
+      `[managed-node-receipt] phase=${phase} event=finish status=error elapsed_ms=${Math.round(performance.now() - startedAt)}`
+    );
+    throw error;
   }
 }
 

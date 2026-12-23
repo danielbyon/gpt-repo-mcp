@@ -372,3 +372,97 @@ jobs:
           tests/failure-diagnose-service.test.ts tests/semantic-review-service.test.ts tests/integration-review-service.test.ts
           --reporter=verbose
           --testTimeout=15000
+
+  release-validation:
+    name: Node 26.x / Release candidate validation
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      attestations: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Skill consistency
+        run: npm run check:skill-consistency
+
+      - name: Setup Python release validators
+        run: python3 -m pip install --disable-pip-version-check "pyyaml==6.0.3" "jsonschema==4.25.1"
+
+      - name: Verify revision and check committed diff
+        if: github.event_name == 'pull_request'
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.sha }}"
+          git diff --check "${{ github.event.pull_request.base.sha }}" HEAD
+
+      - name: Validate exact release candidate
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'skill-release/prepare-')
+        run: python3 -I scripts/native_skill_release.py validate-candidate --base-sha "${{ github.event.pull_request.base.sha }}" --bridge "${{ github.event.pull_request.head.sha }}"
+
+      - name: Validate catalog change
+        if: github.event_name == 'pull_request'
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+          RELEASE_COMPATIBILITY_HOLD: ${{ vars.RELEASE_COMPATIBILITY_HOLD }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The base catalog decides which validator applies. An absent base
+          # catalog is the first introduction; a present base catalog is a
+          # forward-only promotion. Require the base revision to resolve and the
+          # catalog listing to succeed, so an invalid base revision fails closed
+          # instead of selecting the wrong validator.
+          set -o pipefail
+          BASE="${{ github.event.pull_request.base.sha }}"
+          CATALOG_PATH=.agents/plugins/marketplace.json
+          git rev-parse --verify --end-of-options "${BASE}^{commit}" >/dev/null || {
+            echo "::error::Base revision ${BASE} does not resolve" >&2
+            exit 1
+          }
+          if git ls-tree -r --name-only "${BASE}" -- "${CATALOG_PATH}" | rg -q .; then
+            python3 -I scripts/native_skill_release.py validate-catalog-promotion --base-sha "${BASE}" --integration-sha "${{ github.sha }}"
+          elif git ls-tree -r --name-only "${BASE}" >/dev/null; then
+            python3 -I scripts/native_skill_release.py validate-catalog-introduction --base-sha "${BASE}" --integration-sha "${{ github.sha }}"
+          else
+            echo "::error::Unable to list the base tree at ${BASE}" >&2
+            exit 1
+          fi
+
+      - name: Public hygiene
+        run: npm run check:public
+
+  skill-release-controller:
+    name: Node 26.x / Skill release controller
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+
+      - name: Setup Python release validators
+        run: python3 -m pip install --disable-pip-version-check "pyyaml==6.0.3" "jsonschema==4.25.1"
+
+      - name: Native Skill release controller contracts
+        run: python3 -m unittest discover -s tests -p 'test_native_skill_release.py' -v
+
+      - name: Portable plugin and catalog contract checks
+        run: python3 -m unittest discover -s tests -p 'test_native_plugin.py' -v
