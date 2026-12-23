@@ -50,6 +50,9 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "check:public": "node scripts/check-public.mjs",
+    "check:release-version": "node scripts/sync-release-version.mjs --check",
+    "check:changeset-release": "node scripts/check-changeset-release.mjs",
+    "test:release-tools": "node --test scripts/tests/sync-release-version.node-test.mjs scripts/tests/check-changeset-release.node-test.mjs",
     "security:scan": "node scripts/oss-security-scan.mjs",
     "test": "vitest run",
     "test:configuration-admin:coverage": "vitest run tests/configuration-source-identity.test.ts tests/configuration-admin-protocol.test.ts tests/configuration-admin-client.test.ts tests/configuration-admin-controller.test.ts tests/configuration-admin-cli.test.ts --coverage.enabled --coverage.provider=v8 --coverage.include=src/config/config-source-identity.ts --coverage.include=src/runtime/configuration-admin-protocol.ts --coverage.include=src/runtime/configuration-admin-client.ts --coverage.include=src/runtime/configuration-admin-controller.ts --coverage.thresholds.lines=90 --coverage.thresholds.statements=90 --coverage.thresholds.branches=90 --coverage.thresholds.functions=90 --coverage.thresholds.perFile=true",
@@ -68,6 +71,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@changesets/cli": "3.2.0",
     "@eslint/js": "^9.39.1",
     "@types/express": "^5.0.5",
     "@types/node": "^26.6.11",
