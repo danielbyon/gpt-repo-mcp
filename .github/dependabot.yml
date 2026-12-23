@@ -8,3 +8,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Upgrade the CLI and the exact pin in scripts/check-changeset-release.mjs together.
+      # Limit this rule to version updates so security updates remain eligible.
+      - dependency-name: "@changesets/cli"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
