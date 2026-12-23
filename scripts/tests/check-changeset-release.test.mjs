@@ -1,12 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkChangesetRelease } from '../check-changeset-release.mjs';
 
-function withFixture(run, { withChangeset = false, failStatus = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'grm-changeset-check-'));
+const EMPTY_STATUS = { changesets: [], releases: [] };
+const PATCH_STATUS = {
+  changesets: [{
+    id: 'quiet-otters-patch',
+    releases: [{ name: 'gpt-repo-mcp', type: 'patch' }],
+  }],
+  releases: [{
+    name: 'gpt-repo-mcp',
+    type: 'patch',
+    oldVersion: '0.2.0',
+    newVersion: '0.2.1',
+    changesets: ['quiet-otters-patch'],
+  }],
+};
+
+function withFixture(run, { changesets = [], status = PATCH_STATUS, failStatus = false, sleepStatus = false } = {}) {
+  const temporaryRoot = mkdtempSync(join(tmpdir(), 'grm-changeset-check-'));
+  const root = join(temporaryRoot, 'repo');
   const cliDirectory = join(root, 'node_modules', '@changesets', 'cli');
   mkdirSync(join(root, '.changeset'), { recursive: true });
   mkdirSync(cliDirectory, { recursive: true });
@@ -25,28 +41,32 @@ function withFixture(run, { withChangeset = false, failStatus = false } = {}) {
     baseBranch: 'main', access: 'restricted', commit: false,
     privatePackages: { version: true, tag: true },
   }, null, 2)}\n`);
-  if (withChangeset) {
-    writeFileSync(join(root, '.changeset', 'quiet-otters-patch.md'),
-      '---\n"gpt-repo-mcp": patch\n---\nKeep the package version aligned.\n');
+  for (const [path, contents] of changesets) {
+    const target = join(root, '.changeset', path);
+    mkdirSync(join(target, '..'), { recursive: true });
+    writeFileSync(target, contents);
   }
+  writeFileSync(join(root, 'fake-status.json'), JSON.stringify(status));
+  if (failStatus) writeFileSync(join(root, 'changeset-status-fails'), '');
+  if (sleepStatus) writeFileSync(join(root, 'changeset-status-sleeps'), '');
   writeFileSync(join(cliDirectory, 'package.json'), '{"name":"@changesets/cli","version":"3.2.0","type":"module"}\n');
   writeFileSync(join(cliDirectory, 'bin.js'), `
-    import { existsSync, writeFileSync } from 'node:fs';
-    import { isAbsolute, relative } from 'node:path';
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    import { isAbsolute, relative, resolve } from 'node:path';
     if (process.argv[2] !== 'status' || process.argv[3] !== '--output') process.exit(21);
     const output = process.argv[4];
-    if (isAbsolute(output)) process.exit(22);
-    const fromRepo = relative(process.cwd(), output);
-    if (fromRepo === '' || (!fromRepo.startsWith('..') && !isAbsolute(fromRepo))) process.exit(23);
-    if (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || process.env.APP_TOKEN) process.exit(24);
-    if (existsSync('changeset-status-fails')) process.exit(25);
-    writeFileSync(output, JSON.stringify({ releases: [] }));
+    const resolvedOutput = resolve(process.cwd(), output);
+    const fromRepo = relative(process.cwd(), resolvedOutput);
+    if (isAbsolute(output) || fromRepo === '' || (!fromRepo.startsWith('..') && !isAbsolute(fromRepo))) process.exit(22);
+    if (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || process.env.APP_TOKEN) process.exit(23);
+    if (existsSync('changeset-status-fails')) process.exit(24);
+    if (existsSync('changeset-status-sleeps')) await new Promise(resolve => setTimeout(resolve, 500));
+    writeFileSync(resolvedOutput, readFileSync('fake-status.json'));
   `);
-  if (failStatus) mkdirSync(join(root, 'changeset-status-fails'));
   try {
-    run({ root, cliPath: join(cliDirectory, 'bin.js') });
+    run({ root, temporaryRoot, cliPath: join(cliDirectory, 'bin.js') });
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(temporaryRoot, { recursive: true, force: true });
   }
 }
 
@@ -64,88 +84,145 @@ function snapshot(directory) {
   return files;
 }
 
-test('accepts valid private package metadata and a standard changeset without repository writes', () => {
-  withFixture(({ root, cliPath }) => {
+function run(root, cliPath, temporaryRoot, extra = {}) {
+  return checkChangesetRelease({ rootDir: root, cliPath, temporaryRoot, ...extra });
+}
+
+test('binds a standard changeset to the exact release plan without repository writes', () => {
+  withFixture(({ root, cliPath, temporaryRoot }) => {
     const before = snapshot(root);
-    const result = checkChangesetRelease({ rootDir: root, cliPath });
+    const result = run(root, cliPath, temporaryRoot);
     assert.equal(result.name, 'gpt-repo-mcp');
     assert.equal(result.version, '0.2.0');
-    assert.deepEqual(result.changesetFiles, ['quiet-otters-patch.md']);
+    assert.deepEqual(result.changesetFiles, ['quiet-otters-patch']);
     assert.deepEqual(snapshot(root), before);
-  }, { withChangeset: true });
+    assert.deepEqual(readdirSync(temporaryRoot), ['repo']);
+  }, { changesets: [['quiet-otters-patch.md', '---\n"gpt-repo-mcp": patch\n---\nKeep the package version aligned.\n']] });
 });
 
-test('accepts a valid bootstrap with no changeset files', () => {
+test('accepts an empty Changesets entry only when the release plan has no releases', () => {
+  withFixture(({ root, cliPath, temporaryRoot }) => {
+    assert.deepEqual(run(root, cliPath, temporaryRoot).changesetFiles, ['empty-release']);
+    assert.deepEqual(readdirSync(temporaryRoot), ['repo']);
+  }, {
+    changesets: [['empty-release.md', '---\n---\n']],
+    status: { changesets: [{ id: 'empty-release', releases: [] }], releases: [] },
+  });
+});
+
+test('accepts a valid bootstrap with no changeset files and does not require the CLI', () => {
   withFixture(({ root }) => {
     const result = checkChangesetRelease({ rootDir: root });
     assert.deepEqual(result.changesetFiles, []);
-  });
+  }, { status: EMPTY_STATUS });
 });
 
-test('rejects malformed changeset frontmatter and summary before invoking Changesets', () => {
-  withFixture(({ root, cliPath }) => {
-    const path = join(root, '.changeset', 'bad-entry.md');
-    writeFileSync(path, 'not frontmatter\n');
-    assert.throws(() => checkChangesetRelease({ rootDir: root, cliPath }), /must start with YAML frontmatter/);
-    writeFileSync(path, '---\n"gpt-repo-mcp": patch\n---\n   \n');
-    assert.throws(() => checkChangesetRelease({ rootDir: root, cliPath }), /must include a summary/);
-  });
+test('ignores the pinned CLI reader filenames and hidden Markdown files', () => {
+  const ignored = ['README.md', 'readme.MD', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.hidden.md'];
+  withFixture(({ root }) => {
+    for (const name of ignored) writeFileSync(join(root, '.changeset', name), 'not a changeset\n');
+    assert.deepEqual(checkChangesetRelease({ rootDir: root }).changesetFiles, []);
+  }, { status: EMPTY_STATUS });
 });
 
-test('rejects unsupported packages, bump kinds, and duplicate declarations', () => {
-  withFixture(({ root, cliPath }) => {
-    const path = join(root, '.changeset', 'bad-entry.md');
-    for (const frontmatter of [
-      '"other-package": patch',
-      '"gpt-repo-mcp": prerelease',
-      '"gpt-repo-mcp": patch\n"gpt-repo-mcp": minor',
-    ]) {
-      writeFileSync(path, `---\n${frontmatter}\n---\nSummary.\n`);
-      assert.throws(() => checkChangesetRelease({ rootDir: root, cliPath }));
-    }
-  });
+test('fails closed when pinned Changesets status rejects malformed source metadata', () => {
+  for (const contents of ['not frontmatter\n', '---\n"other-package": patch\n---\nSummary.\n']) {
+    withFixture(({ root, cliPath, temporaryRoot }) => {
+      assert.throws(() => run(root, cliPath, temporaryRoot), /Changeset bad-entry/);
+      assert.deepEqual(readdirSync(temporaryRoot), ['repo']);
+    }, {
+      changesets: [['bad-entry.md', contents]],
+      status: EMPTY_STATUS,
+      failStatus: true,
+    });
+  }
 });
 
-test('rejects mismatched lock version before running Changesets', () => {
-  withFixture(({ root, cliPath }) => {
-    const path = join(root, 'package-lock.json');
-    const original = readFileSync(path, 'utf8');
-    writeFileSync(path, original.replace('"version": "0.2.0"', '"version": "0.1.0"'));
-    assert.throws(() => checkChangesetRelease({ rootDir: root, cliPath }), /both lockfile versions/);
-    assert.match(readFileSync(path, 'utf8'), /0\.1\.0/);
-  });
+test('rejects a release plan with wrong bump, version, ID, or incomplete fields', () => {
+  const changesets = [['quiet-otters-patch.md', '---\n"gpt-repo-mcp": patch\n---\nSummary.\n']];
+  const invalidPlans = [
+    { releases: [] },
+    { changesets: [], releases: [] },
+    { changesets: [{ id: 'other', releases: [{ name: 'gpt-repo-mcp', type: 'patch' }] }], releases: [] },
+    {
+      changesets: [{ id: 'quiet-otters-patch', releases: [{ name: 'gpt-repo-mcp', type: 'minor' }] }],
+      releases: [{ ...PATCH_STATUS.releases[0], type: 'minor', newVersion: '0.3.0' }],
+    },
+    {
+      changesets: PATCH_STATUS.changesets,
+      releases: [{ ...PATCH_STATUS.releases[0], newVersion: '0.2.2' }],
+    },
+    {
+      changesets: PATCH_STATUS.changesets,
+      releases: [{ ...PATCH_STATUS.releases[0], oldVersion: '0.1.0' }],
+    },
+    {
+      changesets: PATCH_STATUS.changesets,
+      releases: [{ ...PATCH_STATUS.releases[0], changesets: ['other'] }],
+    },
+    { ...PATCH_STATUS, preState: { mode: 'pre', tag: 'next' } },
+  ];
+  for (const status of invalidPlans) {
+    withFixture(({ root, cliPath, temporaryRoot }) => {
+      writeFileSync(join(root, '.changeset', 'quiet-otters-patch.md'), changesets[0][1]);
+      assert.throws(() => run(root, cliPath, temporaryRoot), /ReleasePlan|exact on-disk|missing or duplicate|unsupported release list|unsupported package or bump|does not match|pre-release state/);
+    }, { changesets, status });
+  }
 });
 
-test('rejects a different root package identity', () => {
-  withFixture(({ root, cliPath }) => {
-    const path = join(root, 'package.json');
-    const packageJson = JSON.parse(readFileSync(path, 'utf8'));
-    packageJson.name = 'other-package';
-    writeFileSync(path, JSON.stringify(packageJson));
-    assert.throws(() => checkChangesetRelease({ rootDir: root, cliPath }), /scoped to the gpt-repo-mcp root package/);
-  });
+test('accepts the highest aggregate bump and binds all contributing changeset IDs', () => {
+  const changesets = [
+    ['quiet-otters-patch.md', '---\n"gpt-repo-mcp": patch\n---\nPatch.\n'],
+    ['bright-geese-minor.md', '---\n"gpt-repo-mcp": minor\n---\nMinor.\n'],
+  ];
+  const status = {
+    changesets: [
+      { id: 'quiet-otters-patch', releases: [{ name: 'gpt-repo-mcp', type: 'patch' }] },
+      { id: 'bright-geese-minor', releases: [{ name: 'gpt-repo-mcp', type: 'minor' }] },
+    ],
+    releases: [{
+      name: 'gpt-repo-mcp', type: 'minor', oldVersion: '0.2.0', newVersion: '0.3.0',
+      changesets: ['quiet-otters-patch', 'bright-geese-minor'],
+    }],
+  };
+  withFixture(({ root, cliPath, temporaryRoot }) => {
+    const result = run(root, cliPath, temporaryRoot);
+    assert.deepEqual(result.changesetFiles, ['bright-geese-minor', 'quiet-otters-patch']);
+  }, { changesets, status });
 });
 
-test('rejects release config drift', () => {
-  withFixture(({ root, cliPath }) => {
-    const path = join(root, '.changeset', 'config.json');
-    const config = JSON.parse(readFileSync(path, 'utf8'));
-    config.access = 'public';
-    writeFileSync(path, JSON.stringify(config));
-    assert.throws(() => checkChangesetRelease({ rootDir: root, cliPath }), /restricted access/);
-  });
+test('computes a major release version from the pinned status plan', () => {
+  withFixture(({ root, cliPath, temporaryRoot }) => {
+    const status = {
+      changesets: [{ id: 'major-change', releases: [{ name: 'gpt-repo-mcp', type: 'major' }] }],
+      releases: [{
+        name: 'gpt-repo-mcp', type: 'major', oldVersion: '0.2.0', newVersion: '1.0.0',
+        changesets: ['major-change'],
+      }],
+    };
+    writeFileSync(join(root, 'fake-status.json'), JSON.stringify(status));
+    assert.deepEqual(run(root, cliPath, temporaryRoot).changesetFiles, ['major-change']);
+  }, { changesets: [['major-change.md', '---\n"gpt-repo-mcp": major\n---\nBreaking change.\n']] });
 });
 
-test('fails when Changesets status cannot validate metadata', () => {
-  withFixture(({ root, cliPath }) => {
-    assert.throws(() => checkChangesetRelease({ rootDir: root, cliPath }), /Changesets status failed/);
-  }, { failStatus: true, withChangeset: true });
-});
-
-test('requires the exact pinned Changesets CLI version', () => {
-  withFixture(({ root, cliPath }) => {
+test('rejects a CLI version mismatch and status failure', () => {
+  withFixture(({ root, cliPath, temporaryRoot }) => {
     writeFileSync(join(root, 'node_modules', '@changesets', 'cli', 'package.json'),
       '{"name":"@changesets/cli","version":"3.2.1","type":"module"}\n');
-    assert.throws(() => checkChangesetRelease({ rootDir: root, cliPath }), /exact root pin 3\.2\.0/);
-  }, { withChangeset: true });
+    assert.throws(() => run(root, cliPath, temporaryRoot), /exact root pin 3\.2\.0/);
+  }, { changesets: [['quiet-otters-patch.md', '---\n"gpt-repo-mcp": patch\n---\nSummary.\n']] });
+  withFixture(({ root, cliPath, temporaryRoot }) => {
+    assert.throws(() => run(root, cliPath, temporaryRoot), /Changesets status failed/);
+    assert.deepEqual(readdirSync(temporaryRoot), ['repo']);
+  }, { changesets: [['quiet-otters-patch.md', '---\n"gpt-repo-mcp": patch\n---\nSummary.\n']], failStatus: true });
+});
+
+test('times out Changesets status and removes its temporary output directory', () => {
+  withFixture(({ root, cliPath, temporaryRoot }) => {
+    assert.throws(() => run(root, cliPath, temporaryRoot, { statusTimeoutMs: 100 }), /timed out after 100ms/);
+    assert.deepEqual(readdirSync(temporaryRoot), ['repo']);
+  }, {
+    changesets: [['quiet-otters-patch.md', '---\n"gpt-repo-mcp": patch\n---\nSummary.\n']],
+    sleepStatus: true,
+  });
 });

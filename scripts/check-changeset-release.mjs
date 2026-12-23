@@ -13,6 +13,9 @@ import { fileURLToPath } from 'node:url';
 import { validateReleaseVersions } from './sync-release-version.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const DEFAULT_STATUS_TIMEOUT_MS = 30_000;
+const IGNORED_CHANGESET_NAMES = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']);
+const BUMP_RANK = { patch: 1, minor: 2, major: 3 };
 
 function readJson(path) {
   try {
@@ -45,27 +48,118 @@ function validateChangesetsPin(rootPackage, lockfile) {
   }
 }
 
-/** Accept the single-package Changesets format used by this private root package. */
-function validateChangesetFiles(rootDir, packageName) {
+function isChangesetName(name) {
+  return name.endsWith('.md')
+    && !name.startsWith('.')
+    && !/^README\.md$/i.test(name)
+    && !IGNORED_CHANGESET_NAMES.has(name);
+}
+
+function readChangesetDeclaration(path, id, packageName) {
+  const lines = readFileSync(path, 'utf8').split(/\r?\n/);
+  if (lines[0] !== '---') throw new Error(`Changeset ${id} must start with YAML frontmatter`);
+  const closing = lines.indexOf('---', 1);
+  if (closing < 0) throw new Error(`Changeset ${id} has no closing frontmatter delimiter`);
+  const declarations = lines.slice(1, closing).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  if (declarations.length === 0) return null;
+  if (declarations.length !== 1) throw new Error(`Changeset ${id} must declare exactly one package`);
+  const match = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9@._/-]+)):\s*(patch|minor|major)$/.exec(declarations[0]);
+  if (!match) throw new Error(`Changeset ${id} must use a package name and patch, minor, or major bump`);
+  const declaredPackage = match[1] ?? match[2] ?? match[3];
+  if (declaredPackage !== packageName) throw new Error(`Changeset ${id} names unsupported package ${declaredPackage}`);
+  if (!lines.slice(closing + 1).join('\n').trim()) throw new Error(`Changeset ${id} must include a summary`);
+  return match[4];
+}
+
+function collectChangesetFiles(rootDir) {
   const directory = join(rootDir, '.changeset');
-  const files = readdirSync(directory, { withFileTypes: true })
-    .filter(entry => entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'README.md')
-    .map(entry => entry.name)
-    .sort();
-  for (const file of files) {
-    const lines = readFileSync(join(directory, file), 'utf8').split(/\r?\n/);
-    if (lines[0] !== '---') throw new Error(`Changeset ${file} must start with YAML frontmatter`);
-    const closing = lines.indexOf('---', 1);
-    if (closing < 0) throw new Error(`Changeset ${file} has no closing frontmatter delimiter`);
-    const declarations = lines.slice(1, closing).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
-    if (declarations.length !== 1) throw new Error(`Changeset ${file} must declare exactly one package`);
-    const match = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9@._/-]+)):\s*(patch|minor|major)$/.exec(declarations[0]);
-    if (!match) throw new Error(`Changeset ${file} must use a package name and patch, minor, or major bump`);
-    const declaredPackage = match[1] ?? match[2] ?? match[3];
-    if (declaredPackage !== packageName) throw new Error(`Changeset ${file} names unsupported package ${declaredPackage}`);
-    if (!lines.slice(closing + 1).join('\n').trim()) throw new Error(`Changeset ${file} must include a summary`);
+  const entries = readdirSync(directory, { withFileTypes: true });
+  const files = entries.filter(entry => isChangesetName(entry.name)).map(entry => ({
+    path: join(directory, entry.name),
+    id: entry.name.slice(0, -3),
+  }));
+  const preDirectory = join(directory, 'pre');
+  const preDirectoryStat = statSync(preDirectory, { throwIfNoEntry: false });
+  const preEntries = preDirectoryStat?.isDirectory()
+    ? readdirSync(preDirectory, { withFileTypes: true, encoding: 'utf8' })
+    : [];
+  for (const entry of preEntries) {
+    if (isChangesetName(entry.name)) {
+      files.push({ path: join(preDirectory, entry.name), id: `pre/${entry.name.slice(0, -3)}` });
+    }
   }
-  return files;
+  for (const file of files) {
+    if (!statSync(file.path, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Changeset ${file.id} must be a regular file`);
+    }
+    file.type = readChangesetDeclaration(file.path, file.id, 'gpt-repo-mcp');
+  }
+  return files.sort((left, right) => left.id.localeCompare(right.id));
+}
+
+function bumpVersion(version, bump) {
+  const [major, minor, patch] = version.split('.').map(BigInt);
+  if (bump === 'major') return `${major + 1n}.0.0`;
+  if (bump === 'minor') return `${major}.${minor + 1n}.0`;
+  return `${major}.${minor}.${patch + 1n}`;
+}
+
+function sorted(values) {
+  return [...values].sort((left, right) => left.localeCompare(right));
+}
+
+function validateReleasePlan(status, identity, expectedChangesets) {
+  if (!status || typeof status !== 'object' || Array.isArray(status)
+      || !Array.isArray(status.changesets) || !Array.isArray(status.releases)) {
+    throw new Error('Changesets status must return a ReleasePlan with changesets and releases arrays');
+  }
+  if (status.preState != null) {
+    throw new Error('Changesets pre-release state is not supported by the stable version check');
+  }
+  if (status.changesets.length !== expectedChangesets.length) {
+    throw new Error('Changesets status did not return the exact on-disk changeset set');
+  }
+  const expectedById = new Map(expectedChangesets.map(changeset => [changeset.id, changeset.type]));
+  const seenIds = new Set();
+  for (const actual of status.changesets) {
+    if (!actual || typeof actual.id !== 'string' || !expectedById.has(actual.id) || seenIds.has(actual.id)) {
+      throw new Error('Changesets status returned a missing or duplicate changeset ID');
+    }
+    seenIds.add(actual.id);
+    if (!Array.isArray(actual.releases) || actual.releases.length > 1) {
+      throw new Error(`Changesets status returned an unsupported release list for ${actual.id}`);
+    }
+    const expectedType = expectedById.get(actual.id);
+    if (expectedType === null
+      ? actual.releases.length !== 0
+      : actual.releases.length !== 1 || actual.releases[0]?.name !== identity.name || actual.releases[0]?.type !== expectedType) {
+      throw new Error(`Changesets status does not match on-disk frontmatter for ${actual.id}`);
+    }
+    for (const release of actual.releases) {
+      if (release?.name !== identity.name || !Object.hasOwn(BUMP_RANK, release.type)) {
+        throw new Error(`Changesets status returned an unsupported package or bump for ${actual.id}`);
+      }
+    }
+  }
+
+  const rootBumps = status.changesets.flatMap(changeset => changeset.releases.map(release => release.type));
+  const expectedBump = rootBumps.sort((left, right) => BUMP_RANK[right] - BUMP_RANK[left])[0];
+  const releaseIds = sorted(status.changesets
+    .filter(changeset => changeset.releases.length > 0)
+    .map(changeset => changeset.id));
+  if (!expectedBump) {
+    if (status.releases.length !== 0) throw new Error('Empty changesets must not produce a package release');
+    return;
+  }
+  if (status.releases.length !== 1) throw new Error('Changesets status must contain exactly one root package release');
+  const release = status.releases[0];
+  const expectedVersion = bumpVersion(identity.version, expectedBump);
+  if (release?.name !== identity.name || release.type !== expectedBump
+      || release.oldVersion !== identity.version || release.newVersion !== expectedVersion
+      || !Array.isArray(release.changesets)
+      || JSON.stringify(sorted(release.changesets)) !== JSON.stringify(releaseIds)) {
+    throw new Error('Changesets status release does not match the expected root version and bump');
+  }
 }
 
 function changesetsCliPath(rootDir, rootPackage, override) {
@@ -73,17 +167,16 @@ function changesetsCliPath(rootDir, rootPackage, override) {
   if (!isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) {
     throw new Error('Pinned local @changesets/cli is not installed at node_modules/@changesets/cli/bin.js');
   }
-  const cliPackagePath = join(dirname(path), 'package.json');
-  const cliPackage = readJson(cliPackagePath);
+  const cliPackage = readJson(join(dirname(path), 'package.json'));
   if (rootPackage.devDependencies?.['@changesets/cli'] !== '3.2.0' || cliPackage.version !== '3.2.0') {
     throw new Error('Installed @changesets/cli must match the exact root pin 3.2.0');
   }
   return path;
 }
 
-function safeTemporaryDirectory(rootDir) {
+function safeTemporaryDirectory(rootDir, requestedTempRoot) {
   const rootReal = realpathSync(rootDir);
-  const tempRoot = realpathSync(tmpdir());
+  const tempRoot = realpathSync(requestedTempRoot ?? tmpdir());
   const tempRelative = relative(rootReal, tempRoot);
   if (tempRelative === '' || (!tempRelative.startsWith(`..${sep}`) && tempRelative !== '..' && !isAbsolute(tempRelative))) {
     throw new Error('System temporary directory must be outside the repository');
@@ -91,9 +184,9 @@ function safeTemporaryDirectory(rootDir) {
   return mkdtempSync(join(tempRoot, 'grm-changesets-status-'));
 }
 
-/** Run Changesets status with output isolated from the repository checkout. */
-function runChangesetsStatus(rootDir, cliPath) {
-  const temporaryDirectory = safeTemporaryDirectory(rootDir);
+/** Run Changesets status with its output outside the repository and a fixed timeout. */
+function runChangesetsStatus(rootDir, cliPath, expectedChangesets, identity, { timeoutMs, temporaryRoot }) {
+  const temporaryDirectory = safeTemporaryDirectory(rootDir, temporaryRoot);
   const outputPath = join(temporaryDirectory, 'status.json');
   const outputArgument = relative(realpathSync(rootDir), outputPath);
   try {
@@ -112,28 +205,37 @@ function runChangesetsStatus(rootDir, cliPath) {
         CI: 'true',
       },
       maxBuffer: 1024 * 1024,
+      timeout: timeoutMs,
+      killSignal: 'SIGTERM',
     });
-    if (result.error) throw new Error(`Cannot run Changesets status: ${result.error.message}`);
-    if (result.status !== 0) {
-      throw new Error(`Changesets status failed with exit code ${result.status}`);
+    if (result.error?.code === 'ETIMEDOUT') {
+      throw new Error(`Changesets status timed out after ${timeoutMs}ms`);
     }
+    if (result.error) throw new Error(`Cannot run Changesets status: ${result.error.message}`);
+    if (result.status !== 0) throw new Error(`Changesets status failed with exit code ${result.status}`);
     let status;
     try {
       status = JSON.parse(readFileSync(outputPath, 'utf8'));
     } catch (error) {
       throw new Error('Changesets status did not produce valid JSON outside the repository', { cause: error });
     }
-    if (!status || typeof status !== 'object' || Array.isArray(status)) {
-      throw new Error('Changesets status output must be a JSON object');
-    }
+    validateReleasePlan(status, identity, expectedChangesets);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
 }
 
 /** Validate root release metadata without changing files or claiming plugin-manifest coverage. */
-export function checkChangesetRelease({ rootDir = process.cwd(), cliPath } = {}) {
-  const resolvedRoot = resolve(rootDir);
+export function checkChangesetRelease({
+  rootDir = process.cwd(),
+  cliPath,
+  statusTimeoutMs = DEFAULT_STATUS_TIMEOUT_MS,
+  temporaryRoot,
+} = {}) {
+  if (!Number.isSafeInteger(statusTimeoutMs) || statusTimeoutMs <= 0 || statusTimeoutMs > DEFAULT_STATUS_TIMEOUT_MS) {
+    throw new Error(`Changesets status timeout must be between 1 and ${DEFAULT_STATUS_TIMEOUT_MS}ms`);
+  }
+  const resolvedRoot = realpathSync(resolve(rootDir));
   const rootPackage = readJson(join(resolvedRoot, 'package.json'));
   const lockfile = readJson(join(resolvedRoot, 'package-lock.json'));
   if (rootPackage.name !== 'gpt-repo-mcp') {
@@ -143,11 +245,18 @@ export function checkChangesetRelease({ rootDir = process.cwd(), cliPath } = {})
   validateChangesetsPin(rootPackage, lockfile);
   validateChangesetConfig(readJson(join(resolvedRoot, '.changeset', 'config.json')), rootPackage);
 
-  const changeFiles = validateChangesetFiles(resolvedRoot, rootPackage.name);
-  if (changeFiles.length > 0) {
-    runChangesetsStatus(resolvedRoot, changesetsCliPath(resolvedRoot, rootPackage, cliPath));
+  const expectedChangesets = collectChangesetFiles(resolvedRoot);
+  const expectedIds = expectedChangesets.map(file => file.id);
+  if (expectedIds.length > 0) {
+    runChangesetsStatus(
+      resolvedRoot,
+      changesetsCliPath(resolvedRoot, rootPackage, cliPath),
+      expectedChangesets,
+      identity,
+      { timeoutMs: statusTimeoutMs, temporaryRoot },
+    );
   }
-  return { ...identity, changesetFiles: changeFiles };
+  return { ...identity, changesetFiles: expectedIds };
 }
 
 if (process.argv[1] && SCRIPT_PATH === process.argv[1]) {
