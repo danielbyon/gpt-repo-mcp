@@ -7,8 +7,11 @@ import type {
   SavedSourceObservation
 } from "../services/configuration-revision-store.js";
 import {
+  MAX_CONFIGURATION_ADMIN_FRAME_BYTES,
   parseAdminRequest,
   parseAdminResponse,
+  type RegistryMutation,
+  type RegistryMutationResult,
   type ConfigurationAdminResponse
 } from "./configuration-admin-protocol.js";
 
@@ -22,6 +25,10 @@ export function createConfigurationAdminController(options: {
   instanceId: string;
   sourceIdentity: ConfigurationSourceIdentity;
   revisionStore: AdminRevisionStore;
+  writer?: {
+    available: () => boolean;
+    mutate: (intent: RegistryMutation, generation: number) => Promise<RegistryMutationResult>;
+  };
   isShuttingDown?: () => boolean;
 }): Readonly<{ handle: (value: unknown) => Promise<ConfigurationAdminResponse> }> {
   const retainedIdentity = Object.freeze({ ...options.sourceIdentity });
@@ -32,6 +39,7 @@ export function createConfigurationAdminController(options: {
       return parseAdminResponse({
         ...responseIdentity(request.request_id),
         operation: "probe_result",
+        ...(request.include_registry_writer === true ? { registry_writer: options.writer?.available() ?? false } : {}),
         ...stateFields(options.revisionStore.getState())
       });
     }
@@ -68,6 +76,32 @@ export function createConfigurationAdminController(options: {
         pending_restart_fields: pendingRestartFieldNames(state),
         last_reload_outcome: state.lastReloadOutcome
       });
+    }
+
+    if (request.operation === "mutate") {
+      const writer = options.writer;
+      const verified = request.expected_server_pid === options.serverPid
+        && request.expected_instance_id === options.instanceId
+        && configurationSourcesMatch(request.expected_source_identity, retainedIdentity)
+        && !options.isShuttingDown?.();
+      const envelope = { ...responseIdentity(request.request_id), operation: "mutate_result" };
+      // Reserve space for both fingerprints, generation and outcome before
+      // dispatch. Registration details can exceed the frame even for a short
+      // remove request, because existing display names have no length limit.
+      const budget = MAX_CONFIGURATION_ADMIN_FRAME_BYTES - Buffer.byteLength(JSON.stringify({ ...envelope, result: null }));
+      const result: RegistryMutationResult = budget < 512
+        ? { outcome: "conflict", reason: "Configuration source exceeds the mutation response budget." }
+        : verified && writer?.available()
+          ? await writer.mutate(request.intent, request.observed_generation)
+          : { outcome: "conflict", reason: "Not the active writer for this configuration." };
+      if (Buffer.byteLength(JSON.stringify(result)) <= budget) return parseAdminResponse({ ...envelope, result });
+      const compact: RegistryMutationResult = result.outcome === "saved"
+        ? {
+            outcome: "saved", saved_sha256: result.saved_sha256, activation: result.activation,
+            ...(result.warning ? { warning: "Staging cleanup incomplete." } : {})
+          }
+        : { outcome: result.outcome, reason: "Registry edit failed. Inspect the saved configuration." };
+      return parseAdminResponse({ ...envelope, result: compact });
     }
 
     if (retainedIdentity.status !== "available") {

@@ -15,6 +15,9 @@
 #endif
 
 #include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#include "../configuration-publisher/session.h"
 #include <aclapi.h>
 #include <bcrypt.h>
 #include <rpc.h>
@@ -597,7 +600,7 @@ bool prepareParent(const std::wstring &path, bool createMissing, Handle &parent,
   }
   for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
     const std::wstring next = childPath(canonical, *it);
-    if (!CreateDirectoryW(next.c_str(), nullptr)) return false;
+    if (!CreateDirectoryW(next.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     Handle created;
     created.value = CreateFileW(next.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
@@ -763,7 +766,7 @@ int emit(const Result &result) {
   return 3;
 }
 
-Result publish(const std::wstring &inputPath, bool validateOnly) {
+Result publish(const std::wstring &inputPath, bool validateOnly, const std::string *frame = nullptr) {
   std::wstring parentPath, name;
   if (!eligiblePath(inputPath, parentPath, name))
     return {Outcome::notPublished, "Expected an absolute local drive path without aliases"};
@@ -871,7 +874,13 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
   const char *stagingFailure = "Cannot inspect staged file identity";
   BYTE buffer[65536];
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-  while (prepared) {
+  if (prepared && frame) {
+    DWORD written = 0;
+    const DWORD count = static_cast<DWORD>(frame->size());
+    prepared = WriteFile(stage.value, frame->data(), count, &written, nullptr) && written == count;
+    if (!prepared) stagingFailure = "Cannot stage the complete configuration";
+  }
+  while (prepared && !frame) {
     DWORD received = 0;
     if (!ReadFile(input, buffer, sizeof(buffer), &received, nullptr)) {
       // Closing the parent's anonymous-pipe writer signals EOF as ERROR_BROKEN_PIPE.
@@ -1087,6 +1096,48 @@ Result publish(const std::wstring &inputPath, bool validateOnly) {
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
+  const bool offline = argc == 3 && std::wcscmp(argv[1], L"--offline") == 0;
+  if (offline || (argc == 3 && std::wcscmp(argv[1], L"--own") == 0)) {
+    std::wstring directory, name, canonical;
+    Handle parent;
+    bool exists = false;
+    if (!eligiblePath(argv[2], directory, name) ||
+        !prepareParent(directory, true, parent, canonical, exists) ||
+        _setmode(_fileno(stdin), _O_BINARY) == -1)
+      return emit({Outcome::notPublished, "Cannot establish local registry ownership"});
+    const auto target = childPath(canonical, name);
+    Handle lock;
+    lock.value = CreateFileW((target + L".gpt-repo.lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!lock.valid() || !regularNonReparse(lock.value) ||
+        !GetFileInformationByHandle(lock.value, &info) || info.nNumberOfLinks != 1 ||
+        info.nFileSizeLow != 0 || info.nFileSizeHigh != 0)
+      return emit({Outcome::notPublished, "Cannot open the registry ownership file"});
+    OVERLAPPED offset{};
+    // A server reserves byte zero exclusively. Offline editors share that
+    // reservation and queue on byte one before reading the registry.
+    const DWORD flags = LOCKFILE_FAIL_IMMEDIATELY | (offline ? 0u : LOCKFILE_EXCLUSIVE_LOCK);
+    if (!LockFileEx(lock.value, flags, 0, 1, 0, &offset)) {
+      if (GetLastError() != ERROR_LOCK_VIOLATION)
+        return emit({Outcome::notPublished, "Cannot lock the registry"});
+      std::puts("{\"outcome\":\"busy\"}");
+      return 2;
+    }
+    offset.Offset = 1;
+    if (offline && !LockFileEx(lock.value, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &offset))
+      return emit({Outcome::notPublished, "Cannot acquire exclusive offline ownership"});
+    return servePublisher([&](const std::string &bytes) {
+      Handle current;
+      std::wstring resolved;
+      bool present = false;
+      if (!prepareParent(directory, false, current, resolved, present) || !present || resolved != canonical) {
+        emit({Outcome::notPublished, "The registry ownership path changed"});
+        return;
+      }
+      emit(publish(argv[2], false, &bytes));
+    });
+  }
   if (argc != 3 || (std::wcscmp(argv[1], L"--validate") != 0 &&
                     std::wcscmp(argv[1], L"--publish") != 0))
     return emit({Outcome::notPublished, "Expected --validate or --publish and one absolute path"});

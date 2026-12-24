@@ -25,6 +25,46 @@ describe("configuration admin protocol", () => {
   expect(() => protocol.decodeAdminFrame(Buffer.from([0, 0, 0, 2, 0x7b, 0x7d, 0]))).toThrow();
   });
 
+  test("bounds mutation JSON payloads at 64 KiB while preserving 16 KiB ordinary frames", async () => {
+    const protocol = await import("../src/runtime/configuration-admin-protocol.js");
+    const mutation = {
+      protocol_version: 1, request_id: "11111111-1111-4111-8111-111111111111",
+      operation: "mutate", expected_server_pid: 42,
+      expected_instance_id: "22222222-2222-4222-8222-222222222222",
+      expected_source_identity: { status: "available", platform: "posix", path: "/registry.json" },
+      observed_generation: 3,
+      intent: { action: "add", repo_id: "demo", root: "/repo", display_name: "界".repeat(6_000),
+        mode: "read", allow_non_git: true }
+    };
+    const below = { ...mutation, intent: { ...mutation.intent, display_name: "x".repeat(65_000) } };
+    const belowFrame = protocol.encodeAdminFrame(below);
+    expect(belowFrame.readUInt32BE()).toBeLessThan(protocol.MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES);
+    expect(protocol.decodeAdminFrame(belowFrame)).toEqual(below);
+
+    const exact = { ...mutation, intent: { ...mutation.intent, display_name: "" } };
+    const exactBytes = Buffer.byteLength(JSON.stringify(exact));
+    exact.intent.display_name = "x".repeat(protocol.MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES - exactBytes);
+    expect(Buffer.byteLength(JSON.stringify(exact))).toBe(protocol.MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES);
+    const exactFrame = protocol.encodeAdminFrame(exact);
+    expect(exactFrame.readUInt32BE()).toBe(protocol.MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES);
+    expect(protocol.decodeAdminFrame(exactFrame)).toEqual(exact);
+
+    const above = { ...exact, intent: { ...exact.intent, display_name: exact.intent.display_name + "x" } };
+    expect(() => protocol.encodeAdminFrame(above)).toThrow();
+    const forgedFrame = Buffer.alloc(4 + protocol.MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES + 1);
+    forgedFrame.writeUInt32BE(protocol.MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES + 1, 0);
+    Buffer.from(JSON.stringify(above)).copy(forgedFrame, 4, 0, protocol.MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES + 1);
+    expect(() => protocol.decodeAdminFrame(forgedFrame)).toThrow();
+
+    const ordinary = { operation: "status", value: "x".repeat(16_385) };
+    expect(() => protocol.encodeAdminFrame(ordinary)).toThrow();
+    const ordinaryPayload = Buffer.from(JSON.stringify(ordinary));
+    const oversizedOrdinaryFrame = Buffer.alloc(4 + ordinaryPayload.byteLength);
+    oversizedOrdinaryFrame.writeUInt32BE(ordinaryPayload.byteLength, 0);
+    ordinaryPayload.copy(oversizedOrdinaryFrame, 4);
+    expect(() => protocol.decodeAdminFrame(oversizedOrdinaryFrame)).toThrow();
+  });
+
   test("accepts correlated reload requests and rejects source paths or unknown fields", async () => {
     const protocol = await import("../src/runtime/configuration-admin-protocol.js");
     const request = {
@@ -240,4 +280,23 @@ test("accepts intentional no-source status identity but rejects unavailable sour
     }
   })).toThrow();
 });
+});
+
+test("keeps ordinary probe replies compatible and opts in to writer role explicitly", async () => {
+  const protocol = await import("../src/runtime/configuration-admin-protocol.js");
+  const oldProbe = {
+    protocol_version: 1,
+    request_id: "11111111-1111-4111-8111-111111111111",
+    operation: "probe_result",
+    server_pid: 42,
+    instance_id: "22222222-2222-4222-8222-222222222222",
+    source_identity: { status: "available", platform: "posix", path: "/registry.json" },
+    effective_generation: 1,
+    accepted_source_sha256: "a".repeat(64),
+    pending_restart: false
+  };
+  expect(protocol.parseAdminResponse(oldProbe)).not.toHaveProperty("registry_writer");
+  expect(protocol.parseAdminRequest({
+    protocol_version: 1, request_id: oldProbe.request_id, operation: "probe", include_registry_writer: true
+  })).toMatchObject({ include_registry_writer: true });
 });

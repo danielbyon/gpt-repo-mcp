@@ -1,6 +1,8 @@
+import { acquireRegistryOwner } from "../src/runtime/configuration-publisher-process.js";
+import { editRegistry } from "../src/config/registry-mutation.js";
 import { execFile, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -128,66 +130,115 @@ test("built add and remove activate automatically through an empty registry and 
   await expectRead(session, "first", "first marker\n");
 }, timeout);
 
-test("built CLI reports ambiguity and targets add, remove, status and reload by PID", async () => {
+test("one writer handles independent CLI edits while readers retain targeted status and reload", async () => {
   const f = fixture = await createFixture();
   await save(f.config, []);
-  const first = await f.start();
-  const second = await f.start();
-  expect(first.pid).not.toBe(second.pid);
-  const root = await createRoot(f.directory, "added", "ambiguous add marker\n");
-  const finalRoot = await createRoot(f.directory, "final", "targeted add marker\n");
+  const writer = await f.start();
+  const reader = await f.start();
+  const alpha = await createRoot(f.directory, "alpha", "a");
+  const beta = await createRoot(f.directory, "beta", "b");
 
-  const ambiguousAdd = await f.cli(add(root, "added"));
-  expectFailure(ambiguousAdd, "Configuration was saved", "activation was not attempted",
-    "multiple reachable servers match", "--instance", "--config", f.config);
-  expectReportedPids(ambiguousAdd, [first.pid, second.pid]);
-  expect(await savedIds(f.config)).toEqual(["added"]);
-  const savedHash = await fingerprint(f.config);
   for (const operation of ["status", "reload"]) {
     const result = await f.cli(["config", operation]);
     expectFailure(result, "Several reachable servers", "--instance");
-    expectReportedPids(result, [first.pid, second.pid]);
+    expectReportedPids(result, [writer.pid, reader.pid]);
   }
-  for (const server of [first, second]) {
-    await expectRoots(server.session, []);
-    expectOutput(await f.cli(["config", "status", ...instance(server.pid)]),
-      `Server PID: ${server.pid}`, `Saved file: valid sha256=${savedHash} matches_accepted=false`,
-      "generation=1 repositories=0");
-  }
+  expectFailure(await f.cli([...add(alpha, "alpha"), ...instance(reader.pid)]), "reader");
+  expect(await savedIds(f.config)).toEqual([]);
 
-  expectOutput(await f.cli(["config", "reload", ...instance(first.pid)]),
-    `Reloaded configuration in server PID ${first.pid}`, `generation=2, source_sha256=${savedHash}`);
-  await expectRead(first.session, "added", "ambiguous add marker\n");
+  const adds = await Promise.all([f.cli(add(alpha, "alpha")), f.cli(["config", ...add(beta, "beta")])]);
+  for (const result of adds) expectOutput(result, "Configuration accepted by server PID " + writer.pid);
+  expect((await savedIds(f.config)).sort()).toEqual(["alpha", "beta"]);
+  expectOutput(await f.cli(["config", "status", ...instance(writer.pid)]), "Registry role: writer", "matches_accepted=true", "generation=3");
+  await expectRoots(reader.session, []);
+  expectOutput(await f.cli(["config", "status", ...instance(reader.pid)]), "Registry role: reader", "matches_accepted=false");
+  expectOutput(await f.cli(["config", "reload", ...instance(reader.pid)]), "generation=2");
+  await expectRead(reader.session, "alpha", "a");
+
+  expectFailure(await f.cli(["remove", "alpha", ...instance(reader.pid)]), "reader");
+  expectFailure(await f.cli(add(beta, "alpha")), "Duplicate repo_id");
+  expectFailure(await f.cli(add(alpha, "different")), "Duplicate root");
+  for (const result of await Promise.all([f.cli(["remove", "alpha"]), f.cli(["remove", "beta"])])) {
+    expectOutput(result, "Removed repo_id=");
+  }
+  expect(await savedIds(f.config)).toEqual([]);
+  await expectRoots(writer.session, []);
+  await expectRead(reader.session, "alpha", "a");
+  expectOutput(await f.cli(["config", "reload", ...instance(reader.pid)]), "generation=3");
+  await expectRoots(reader.session, []);
+}, timeout);
+
+test("offline edits after writer exit leave both readers on their own revision", async () => {
+  const f = fixture = await createFixture();
+  const root = await createRoot(f.directory, "added", "saved");
+  await save(f.config, []);
+  const writer = await f.start();
+  const first = await f.start();
+  const second = await f.start();
+  await writer.stop();
+  const result = await f.cli(add(root, "added"));
+  expectOutput(result, "exclusive offline ownership", "activation is unconfirmed", "Readers may still serve",
+    "config status --instance", "config reload --instance", "<PID>");
+  expect(result.stdout).not.toContain("no matching endpoint");
+  expect(await savedIds(f.config)).toEqual(["added"]);
+  for (const reader of [first, second]) {
+    await expectRoots(reader.session, []);
+    expectOutput(await f.cli(["config", "status", ...instance(reader.pid)]), "Registry role: reader", "matches_accepted=false");
+  }
+  expectOutput(await f.cli(["config", "reload", ...instance(first.pid)]), "generation=2");
+  await expectRead(first.session, "added", "saved");
   await expectRoots(second.session, []);
+}, timeout);
 
-  await expectActivation(f.config, await f.cli([...add(finalRoot, "final"), ...instance(second.pid)]), second.pid, 2);
-  await expectRoots(second.session, [["added", root], ["final", finalRoot]]);
-  await expectRoots(first.session, [["added", root]]);
+test("a long UTF-8 display name cannot suppress a confirmed removal acknowledgement", async () => {
+  const f = fixture = await createFixture();
+  const root = await createRoot(f.directory, "long", "saved");
+  await save(f.config, [{ ...registration("long", root), display_name: "界".repeat(6_000) }]);
+  const writer = await f.start();
+  const removed = await f.cli(["remove", "long"]);
+  expectOutput(removed, "Removed the registration matching long", "Saved fingerprint=",
+    "Configuration accepted by server PID " + writer.pid);
+  expect(await savedIds(f.config)).toEqual([]);
+  await expectRoots(writer.session, []);
+}, timeout);
 
-  const ambiguousRemove = await f.cli(["remove", "added"]);
-  expectFailure(ambiguousRemove, "Configuration was saved", "activation was not attempted",
-    "multiple reachable servers match", "Replace <PID> with one of the listed PIDs");
-  expect(ambiguousRemove.stderr).toMatch(/^gpt-repo config reload --instance .*<PID>.* --config /m);
-  expectReportedPids(ambiguousRemove, [first.pid, second.pid]);
-  expect(await savedIds(f.config)).toEqual(["final"]);
-  const removalHash = await fingerprint(f.config);
-  for (const [server, activeCount] of [[first, 1], [second, 2]] as const) {
-    await expectRead(server.session, "added", "ambiguous add marker\n");
-    await expectError(server.session, "repo_write_file", {
-      repo_id: "added", path: marker, content: "denied"
-    }, "WRITE_DISABLED");
-    expectOutput(await f.cli(["config", "status", ...instance(server.pid)]),
-      `Saved file: valid sha256=${removalHash} matches_accepted=false`, `generation=2 repositories=${activeCount}`);
+test("independent offline editors wait for exclusive access before reading", async () => {
+  const f = fixture = await createFixture();
+  const alpha = await createRoot(f.directory, "alpha", "a");
+  const beta = await createRoot(f.directory, "beta", "b");
+  const results = await Promise.all([f.cli(add(alpha, "alpha")), f.cli(add(beta, "beta"))]);
+  for (const result of results) expectOutput(result, "activation is unconfirmed");
+  expect((await savedIds(f.config)).sort()).toEqual(["alpha", "beta"]);
+}, timeout);
+
+test("an offline owner excludes competing startup across parent aliases and replacement", async () => {
+  const f = fixture = await createFixture();
+  const root = await createRoot(f.directory, "added", "a");
+  const directory = join(f.directory, "physical");
+  const alias = join(f.directory, "alias");
+  await mkdir(directory);
+  await symlink(directory, alias, windows ? "junction" : "dir");
+  const path = join(directory, "config.json");
+  const linked = join(alias, "config.json");
+  await save(path, []);
+  const owner = await acquireRegistryOwner(path, "offline");
+  if (!owner) throw new Error("Expected an offline owner.");
+  try {
+    const reader = await f.start({ config: linked });
+    expectFailure(await f.cli([...add(root, "added"), ...instance(reader.pid)], { config: linked }), "reader");
+    expect(await acquireRegistryOwner(linked, "server")).toBeUndefined();
+    expect(await editRegistry(path, owner, {
+      action: "add", repo_id: "added", display_name: "Added", mode: "read", root, allow_non_git: true
+    })).toMatchObject({ outcome: "saved" });
+    expect(await acquireRegistryOwner(linked, "server")).toBeUndefined();
+    await expectRoots(reader.session, []);
+    await reader.stop();
+  } finally {
+    await owner.close();
   }
-  expectOutput(await f.cli(["config", "reload", ...instance(first.pid)]),
-    `Reloaded configuration in server PID ${first.pid}`, `generation=3, source_sha256=${removalHash}`);
-  await expectRoots(first.session, [["final", finalRoot]]);
-  await expectRead(second.session, "added", "ambiguous add marker\n");
-  await expectActivation(f.config, await f.cli(["remove", "final", ...instance(first.pid)]), first.pid, 4);
-  await expectRoots(first.session, []);
-  await expectRoots(second.session, [["added", root], ["final", finalRoot]]);
-  expectOutput(await f.cli(["config", "status", ...instance(second.pid)]),
-    `Server PID: ${second.pid}`, "matches_accepted=false", "generation=2 repositories=2");
+  const next = await f.start({ config: linked });
+  await expectRoots(next.session, [["added", root]]);
+  expectOutput(await f.cli(["remove", "added", ...instance(next.pid)], { config: linked }), "Removed repo_id=added");
 }, timeout);
 
 test("built CLI rejects a PID bound to a different source without falling back", async () => {
@@ -204,10 +255,10 @@ test("built CLI rejects a PID bound to a different source without falling back",
   const wrongTarget = instance(other.pid);
   const sourceError = `Server PID ${other.pid} uses a different configuration source`;
 
-  expectFailure(await f.cli([...add(extra, "extra"), ...wrongTarget]), "Configuration was saved", sourceError);
-  expect(await savedIds(f.config)).toEqual(["original", "extra"]);
-  expectFailure(await f.cli(["remove", "original", ...wrongTarget]), "Configuration was saved", sourceError);
-  expect(await savedIds(f.config)).toEqual(["extra"]);
+  expectFailure(await f.cli([...add(extra, "extra"), ...wrongTarget]), "not dispatched", sourceError);
+  expect(await savedIds(f.config)).toEqual(["original"]);
+  expectFailure(await f.cli(["remove", "original", ...wrongTarget]), "not dispatched", sourceError);
+  expect(await savedIds(f.config)).toEqual(["original"]);
   expectFailure(await f.cli(["config", "status", ...wrongTarget]), sourceError);
   expectFailure(await f.cli(["config", "reload", ...wrongTarget]), sourceError);
 
@@ -215,7 +266,7 @@ test("built CLI rejects a PID bound to a different source without falling back",
   await expectRoots(selected.session, [["original", original]]);
   await expectRoots(other.session, [["other", otherRoot]]);
   expectOutput(await f.cli(["config", "status", ...instance(selected.pid)]),
-    "matches_accepted=false", "generation=1 repositories=1");
+    "matches_accepted=true", "generation=1 repositories=1");
   expectOutput(await f.cli(["config", "status", ...wrongTarget], { config: otherConfig }),
     "matches_accepted=true", "generation=1 repositories=1");
 }, timeout);
@@ -258,7 +309,6 @@ test.each(["empty", "obstructed"] as const)(
     await save(f.config, [registration("original", original)]);
     const { session } = await f.start({ blockedEnv });
     const discoveryFailure = windows ? "The local administrative helper failed." : "ENOTDIR";
-    const blockedActivation = windows ? "activation was not dispatched." : "activation failed.";
 
     async function expectRetainedRegistry() {
       await expectRoots(session, [["original", original]]);
@@ -266,35 +316,14 @@ test.each(["empty", "obstructed"] as const)(
       await expectError(session, "repo_fetch_file", { repo_id: "added", path: marker }, "UNKNOWN_REPO");
     }
 
-    function expectSavedEdit(result: CommandResult, edit: string) {
-      expect(result.stdout).toContain(edit);
-      expect(result.stdout).not.toContain("Configuration accepted by server PID");
-      if (discovery === "empty") {
-        expectOutput(result, `Configuration saved to ${f.config}; activation is unconfirmed because no matching endpoint is reachable.`,
-          "Reload the saved configuration when the intended server is available:");
-        const recoveryLines = result.stdout.split(/\r?\n/).filter((line) => line.startsWith("gpt-repo "));
-        expect(recoveryLines).toHaveLength(1);
-        expect(recoveryLines[0]).toMatch(/^gpt-repo config reload --config /);
-        expect(recoveryLines[0]).toContain("registry.json");
-        expect(result.stderr).toBe("");
-      } else {
-        expectFailure(result, `Configuration was saved, but ${blockedActivation}`, discoveryFailure);
-        expect(result.stdout).not.toContain("no matching endpoint is reachable");
-        expect(result.stdout + result.stderr).not.toContain("gpt-repo config reload --config");
-      }
+    await expectRetainedRegistry();
+    for (const command of [add(added, "added"), ["remove", "original"]]) {
+      const result = await f.cli(command, cliOptions);
+      expectFailure(result, discovery === "empty" ? "ownership is held" : discoveryFailure);
+      expect(result.stdout).toBe("");
+      expect(await savedIds(f.config)).toEqual(["original"]);
+      await expectRetainedRegistry();
     }
-
-    await expectRetainedRegistry();
-    expectSavedEdit(await f.cli(add(added, "added"), cliOptions), "Added repo_id=added");
-    expect(await savedIds(f.config)).toEqual(["original", "added"]);
-    expectOutput(await f.cli(["check"]), "PASS 2 repo(s) validated.");
-    await expectRetainedRegistry();
-
-    expectSavedEdit(await f.cli(["remove", "original"], cliOptions), "Removed repo_id=original");
-    expect(await savedIds(f.config)).toEqual(["added"]);
-    expectOutput(await f.cli(["check"]), "PASS 1 repo(s) validated.");
-    await expectRetainedRegistry();
-
     const saved = await readFile(f.config);
     for (const operation of ["reload", "status"]) {
       const result = await f.cli(["config", operation], cliOptions);
@@ -459,7 +488,7 @@ test("built CLI privately publishes and edits a registry under POSIX umask 0022"
   await expect(lstat(config)).rejects.toMatchObject({ code: "ENOENT" });
 
   expectOutput(await f.cli(add(root, "published"), options),
-    "Added repo_id=published", "activation is unconfirmed because no matching endpoint is reachable");
+    "Added repo_id=published", "under exclusive offline ownership. Server activation is unconfirmed");
   const owner = await expectPrivateRegistry(config);
   expect(await savedIds(config)).toEqual(["published"]);
 
@@ -469,7 +498,7 @@ test("built CLI privately publishes and edits a registry under POSIX umask 0022"
   expectOutput(await f.cli(["remove", "second"], options), "Removed repo_id=second");
   expect(await expectPrivateRegistry(config)).toEqual(owner);
   expect(await savedIds(config)).toEqual(["published"]);
-  expect(await readdir(destination)).toEqual(["registry.json"]);
+  expect((await readdir(destination)).sort()).toEqual(["registry.json", "registry.json.gpt-repo.lock"]);
   expectOutput(await f.cli(["check"], { config }), "PASS 1 repo(s) validated.");
   expectOutput(await f.cli(["list"], { config }), `published\trepo\t${root}`);
 }, timeout);

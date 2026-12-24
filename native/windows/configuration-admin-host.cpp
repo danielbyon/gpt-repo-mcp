@@ -34,9 +34,12 @@
 
 namespace {
 
-constexpr DWORD kMaximumFrameBytes = 16'384;
+// The native host accepts bounded mutation frames while TypeScript keeps ordinary messages smaller.
+constexpr DWORD kMaximumFrameBytes = 65'536;
 constexpr DWORD kMaximumInputBytes = kMaximumFrameBytes + 4;
-constexpr DWORD kMaximumControlLineBytes = 32'768;
+constexpr DWORD kMaximumControlLineBytes =
+    static_cast<DWORD>(sizeof("REQUEST\t4294967295-18446744073709551615\t") - 1) +
+    4 * ((kMaximumInputBytes + 2) / 3) + 1;
 constexpr DWORD kConnectionTimeoutMs = 2'000;
 constexpr DWORD kProbeTimeoutMs = 2'000;
 constexpr DWORD kOperationResponseTimeoutMs = 30'000;
@@ -923,7 +926,8 @@ bool hasJsonStringField(const std::string &json, const char *name, const char *e
 bool usesOperationResponseTimeout(const std::vector<BYTE> &request) {
   if (request.size() < 4) return false;
   const std::string json(reinterpret_cast<const char *>(request.data() + 4), request.size() - 4);
-  return hasJsonStringField(json, "operation", "reload") ||
+  return hasJsonStringField(json, "operation", "mutate") ||
+         hasJsonStringField(json, "operation", "reload") ||
       hasJsonStringField(json, "operation", "status");
 }
 
@@ -937,7 +941,8 @@ bool validClientTimeout(const std::vector<BYTE> &request, DWORD timeoutMs) {
   if (request.size() < 4) return false;
   const std::string json(reinterpret_cast<const char *>(request.data() + 4), request.size() - 4);
   if (hasJsonStringField(json, "operation", "probe")) return timeoutMs == kProbeTimeoutMs;
-  if (hasJsonStringField(json, "operation", "reload")) return timeoutMs == kOperationResponseTimeoutMs;
+  if (hasJsonStringField(json, "operation", "reload") ||
+      hasJsonStringField(json, "operation", "mutate")) return timeoutMs == kOperationResponseTimeoutMs;
   if (hasJsonStringField(json, "operation", "status")) {
     return timeoutMs > 0 && timeoutMs <= kOperationResponseTimeoutMs;
   }

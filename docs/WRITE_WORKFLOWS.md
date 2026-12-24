@@ -47,7 +47,7 @@ caller-supplied shell text, arbitrary executable selection, or free-form runner
 arguments. No mode provides push, pull, reset, checkout, switch, rebase, merge,
 stash, clean, force, or branch deletion tools.
 
-Manual config remains supported. The following is a full policy-shape example for documentation; replace `/absolute/path/to/repo` with a real local repository path before using it.
+Manual config remains supported with [exclusive coordination](MIGRATION.md#add-and-remove-activation). The following is a full policy-shape example for documentation; replace `/absolute/path/to/repo` with a real local repository path before using it.
 
 The five limits below are upper bounds for each admitted request. Tool arguments can lower a limit but cannot raise it. `max_bytes_per_file` applies to both `repo_fetch_file` and each `repo_read_many` item. `max_total_bytes` counts the `size_bytes` of returned files. `max_tree_entries` and `max_depth` apply to `repo_tree` and the tree walks used by search, symbol context, task inventory, decision log, context map, change planning, project brief, and batch glob expansion. Some tools keep additional, smaller limits for their own work.
 

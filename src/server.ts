@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createConfigurationSourceIdentity } from "./config/config-source-identity.js";
+import { acquireRegistryOwner } from "./runtime/configuration-publisher-process.js";
+import { createRegistryWriter } from "./config/registry-mutation.js";
 import { selectServerConfigPath } from "./config/store.js";
 import { createCodebaseMemoryClientFactory } from "./services/codebase-memory-client.js";
 import { CodeIntelligenceService } from "./services/code-intelligence-service.js";
@@ -19,6 +21,13 @@ const publicPathToken = process.env.GPT_REPO_PUBLIC_PATH_TOKEN ?? process.env.RE
 const maxSessions = readBoundedInteger("GPT_REPO_MAX_SESSIONS", 100, 1, 1_000);
 const sessionIdleTtlMs = readBoundedInteger("GPT_REPO_SESSION_IDLE_TTL_MS", 30 * 60_000, 1_000, 24 * 60 * 60_000);
 
+// Ownership is independent of endpoint discovery. A failed IPC startup must
+// leave the registry reserved while the writer continues serving MCP reads.
+const registryPath = configurationSourceIdentity.status === "available" ? configurationSourceIdentity.path : undefined;
+const owner = registryPath ? await acquireRegistryOwner(registryPath, "server").catch(() => {
+  console.error("Registry writer unavailable. Serving read-only configuration administration.");
+  return undefined;
+}) : undefined;
 const initialBytes = configPath === undefined
   ? Buffer.from(JSON.stringify({ repos: [], limits: {} }))
   : await readFile(configPath);
@@ -54,6 +63,7 @@ const adminController = createConfigurationAdminController({
   instanceId: configurationInstanceId,
   sourceIdentity: configurationSourceIdentity,
   revisionStore,
+  writer: owner && registryPath ? createRegistryWriter(registryPath, owner, revisionStore, () => shuttingDown) : undefined,
   isShuttingDown: () => shuttingDown
 });
 
@@ -94,6 +104,8 @@ async function shutdown(): Promise<void> {
     }
     adminHost = undefined;
   }
+  await revisionStore.drain();
+  if (owner && !await owner.close()) console.error("Registry publisher shutdown could not be confirmed.");
   await dispose();
   await new Promise<void>((resolve) => {
     httpServer.close(() => resolve());

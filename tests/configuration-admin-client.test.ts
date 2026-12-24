@@ -345,7 +345,10 @@ describe("configuration admin target selection", () => {
     const target = record(41, "11111111-1111-4111-8111-111111111111");
     vi.mocked(readConfigurationAdminRecords).mockResolvedValue([target]);
     vi.mocked(sendConfigurationAdminRequest).mockImplementation(async (entry, request) => {
-      if (request.operation === "probe") return probe(entry, { status: "none" }, request.request_id);
+      if (request.operation === "probe") return {
+        ...probe(entry, { status: "none" }, request.request_id),
+        ...(request.include_registry_writer ? { registry_writer: true } : {})
+      };
       if (request.operation !== "status") throw new Error("Expected a status request.");
       return statusResponse(entry, request, { status: "none" });
     });
@@ -363,7 +366,10 @@ describe("configuration admin target selection", () => {
     });
     expect(Object.hasOwn(response.accepted_candidate, "source_sha256")).toBe(false);
     expect(response.saved_source).toStrictEqual({ status: "no-source" });
-    expect(sendConfigurationAdminRequest).toHaveBeenLastCalledWith(target, expect.objectContaining({
+    expect(sendConfigurationAdminRequest).toHaveBeenCalledWith(target, expect.objectContaining({
+      operation: "probe", include_registry_writer: true
+    }));
+    expect(sendConfigurationAdminRequest).toHaveBeenCalledWith(target, expect.objectContaining({
       operation: "status",
       expected_server_pid: target.server_pid,
       expected_instance_id: target.instance_id,
@@ -566,3 +572,126 @@ function statusResponse(
   if (response.operation !== "status_result") throw new Error("Expected a status response.");
   return response;
 }
+
+describe("registry mutation routing", () => {
+  const edit = { action: "remove", repo_id: "existing" } as const;
+  const writer = record(42, "22222222-2222-4222-8222-222222222222");
+  const reader = record(41, "11111111-1111-4111-8111-111111111111");
+
+  test("only a verified writer receives the intent with its original observed generation", async () => {
+    const { mutateConfigurationAdmin } = await import("../src/runtime/configuration-admin-client.js");
+    vi.mocked(readConfigurationAdminRecords).mockReset().mockResolvedValue([reader, writer]);
+    const send = vi.mocked(sendConfigurationAdminRequest).mockReset().mockImplementation(async (target, request) => {
+      if (request.operation === "probe") return {
+        ...probe(target, sourceA, request.request_id),
+        effective_generation: request.include_registry_writer ? 5 : 3,
+        ...(request.include_registry_writer ? { registry_writer: target === writer } : {})
+      };
+      expect(target).toBe(writer);
+      expect(request).toMatchObject({ operation: "mutate", observed_generation: 3, intent: edit });
+      return {
+        protocol_version: 1, operation: "mutate_result", request_id: request.request_id,
+        server_pid: writer.server_pid, instance_id: writer.instance_id, helper_pid: writer.helper_pid,
+        source_identity: sourceA, result: { outcome: "conflict", reason: "Already removed" }
+      };
+    });
+    await expect(mutateConfigurationAdmin(sourceA, reader.server_pid, edit)).rejects.toThrow("reader");
+    await expect(mutateConfigurationAdmin(sourceA, undefined, edit)).resolves.toMatchObject({
+      serverPid: 42, result: { outcome: "conflict" }
+    });
+    expect(send.mock.calls.filter(([, request]) => request.operation === "mutate")).toHaveLength(1);
+  });
+
+  test("does not fall back offline after a reachable endpoint returns a different identity", async () => {
+    const { mutateConfigurationAdmin } = await import("../src/runtime/configuration-admin-client.js");
+    vi.mocked(readConfigurationAdminRecords).mockReset().mockResolvedValue([writer]);
+    const send = vi.mocked(sendConfigurationAdminRequest).mockReset().mockImplementation(async (target, request) => ({
+      ...probe(target, sourceA, request.request_id),
+      instance_id: "replacement-instance"
+    }));
+
+    await expect(mutateConfigurationAdmin(sourceA, undefined, edit)).rejects.toMatchObject({
+      code: "IPC_IDENTITY_CHANGED",
+      phase: "pre-dispatch"
+    });
+    expect(send.mock.calls.filter(([, request]) => request.operation === "mutate")).toHaveLength(0);
+  });
+
+  test.each(["IPC_BAD_RESPONSE", "WINDOWS_HELPER_BAD_RESPONSE"] as const)(
+    "does not fall back offline after an uncorrelated %s probe response",
+    async (errorCode) => {
+      const { mutateConfigurationAdmin } = await import("../src/runtime/configuration-admin-client.js");
+      vi.mocked(readConfigurationAdminRecords).mockReset().mockResolvedValue([writer]);
+      const send = vi.mocked(sendConfigurationAdminRequest).mockReset().mockImplementation(async () => {
+        throw new ConfigurationAdminIpcError(errorCode, "pre-dispatch", "Uncorrelated probe response.");
+      });
+
+      await expect(mutateConfigurationAdmin(sourceA, undefined, edit)).rejects.toMatchObject({
+        code: errorCode,
+        phase: "pre-dispatch"
+      });
+      expect(send.mock.calls.filter(([, request]) => request.operation === "mutate")).toHaveLength(0);
+    }
+  );
+
+  test("distinguishes no writer, an older server and conflicting claims", async () => {
+    const { mutateConfigurationAdmin } = await import("../src/runtime/configuration-admin-client.js");
+    vi.mocked(readConfigurationAdminRecords).mockReset().mockResolvedValue([reader, writer]);
+    for (const role of [false, undefined, true]) {
+      vi.mocked(sendConfigurationAdminRequest).mockReset().mockImplementation(async (target, request) => ({
+        ...probe(target, sourceA, request.request_id),
+        ...(request.operation === "probe" && request.include_registry_writer && role !== undefined
+          ? { registry_writer: role }
+          : {})
+      }));
+      const result = mutateConfigurationAdmin(sourceA, undefined, edit);
+      if (role === false) expect(await result).toBeUndefined();
+      else if (role === true) await expect(result).rejects.toThrow("Several servers");
+      else await expect(result).rejects.toThrow();
+    }
+  });
+
+  test.each(["pre-dispatch", "indeterminate"] as const)("preserves %s without a second dispatch", async (phase) => {
+    const { mutateConfigurationAdmin } = await import("../src/runtime/configuration-admin-client.js");
+    vi.mocked(readConfigurationAdminRecords).mockReset().mockResolvedValue([writer]);
+    const send = vi.mocked(sendConfigurationAdminRequest).mockReset().mockImplementation(async (target, request) => {
+      if (request.operation === "probe") return {
+        ...probe(target, sourceA, request.request_id),
+        ...(request.include_registry_writer ? { registry_writer: true } : {})
+      };
+      throw new ConfigurationAdminIpcError("IPC_FAILURE", phase, "Fixture endpoint unavailable.");
+    });
+    await expect(mutateConfigurationAdmin(sourceA, undefined, edit)).rejects.toMatchObject({ phase });
+    expect(send.mock.calls.map(([, request]) => request.operation)).toEqual(["probe", "probe", "mutate"]);
+  });
+});
+
+test("a matching legacy server stops mutation before fallback to an offline edit", async () => {
+  const client = await import("../src/runtime/configuration-admin-client.js");
+  const legacy = record(41, "legacy");
+  const writer = record(42, "writer");
+  vi.mocked(readConfigurationAdminRecords).mockReset().mockResolvedValue([legacy, writer]);
+  const send = vi.mocked(sendConfigurationAdminRequest).mockReset().mockImplementation(async (target, request) => {
+    if (request.operation !== "probe") throw new Error("Mutation must not be dispatched.");
+    if (target === legacy && request.include_registry_writer) throw new Error("Legacy server rejects the optional role request.");
+    if (target === legacy) return probe(target, sourceA, request.request_id);
+    return { ...probe(target, sourceA, request.request_id), ...(request.include_registry_writer ? { registry_writer: true } : {}) };
+  });
+  await expect(client.mutateConfigurationAdmin(sourceA, undefined, { action: "remove", repo_id: "old" }))
+    .rejects.toThrow("unknown registry role");
+  expect(send.mock.calls.filter(([, request]) => request.operation === "mutate")).toHaveLength(0);
+});
+
+test("the opt-in role reply must retain the previously verified source identity", async () => {
+  const client = await import("../src/runtime/configuration-admin-client.js");
+  const writer = record(42, "writer");
+  vi.mocked(readConfigurationAdminRecords).mockReset().mockResolvedValue([writer]);
+  const send = vi.mocked(sendConfigurationAdminRequest).mockReset().mockImplementation(async (target, request) => {
+    if (request.operation !== "probe") throw new Error("Mutation must not be dispatched.");
+    const identity = request.include_registry_writer ? source("/configs/changed.json") : sourceA;
+    return { ...probe(target, identity, request.request_id), ...(request.include_registry_writer ? { registry_writer: true } : {}) };
+  });
+  await expect(client.mutateConfigurationAdmin(sourceA, undefined, { action: "remove", repo_id: "old" }))
+    .rejects.toThrow("unknown registry role");
+  expect(send.mock.calls.filter(([, request]) => request.operation === "mutate")).toHaveLength(0);
+});

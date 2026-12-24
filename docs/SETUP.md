@@ -81,20 +81,28 @@ Run `cp config.example.json config.local.json`. This creates a valid empty local
 
 ## Reload Configuration
 
-`add` and `remove` save the registry once, then try to activate the saved file
-on a matching local server. Use `config:reload` after editing the file by hand
-or to activate an edit that the CLI already saved.
+The registry writer queues `add` and `remove` and activates confirmed saves.
+Use targeted `config:status` to identify the writer. A reader can reload
+the saved registry with `config:reload`. Coordinate manual changes with
+the owner before editing.
 
 ```bash
-npm run add -- /path/to/repo --id example --mode read --config "$REGISTRY" --instance "$SERVER_PID"
-npm run remove -- example --config "$REGISTRY" --instance "$SERVER_PID"
-npm run config:reload -- --config "$REGISTRY" --instance "$SERVER_PID"
+WRITER_PID=24190
+INTENDED_PID="$WRITER_PID"
+
+npm run add -- /path/to/repo --id example --mode read --config "$REGISTRY" --instance "$WRITER_PID"
+npm run remove -- example --config "$REGISTRY" --instance "$WRITER_PID"
+npm run config:status -- --config "$REGISTRY" --instance "$WRITER_PID"
+npm run config:reload -- --config "$REGISTRY" --instance "$INTENDED_PID"
+npm run config:status -- --config "$REGISTRY" --instance "$INTENDED_PID"
 ```
 
-Here, `REGISTRY` is the intended server's absolute configuration path and
-`SERVER_PID` is its server process ID. Supply `--instance` whenever you need to
-select a specific process. The PID and normalized configuration source must
-both match.
+`WRITER_PID` selects the server that owns registry edits. `INTENDED_PID`
+selects the server used by the established MCP connection. When one server
+fills both roles, leave `INTENDED_PID` set to `WRITER_PID`. For separate
+writer and reader servers, set each variable to its server's PID. `REGISTRY`
+is their shared absolute configuration path. Supply `--instance` for each
+targeted operation. The PID and normalized configuration source must match.
 
 The CLI selects its file in this order, using its own working directory for
 relative source paths.
@@ -120,9 +128,9 @@ Use the CLI result to decide how to recover.
 | Activation result | Action |
 | --- | --- |
 | Accepted | Check the server PID, generation, and accepted fingerprint. Use the established MCP session to verify the expected registration or capability. |
-| Several matching instances | The edit was saved and no instance was activated. Choose the intended PID and run targeted `config:reload` against the saved file. |
-| Discovery succeeded with no reachable match | An untargeted add or remove can exit successfully after saving, with activation unconfirmed. Use the printed reload command when the intended endpoint is reachable. |
-| Discovery failed or the selected PID could not be verified | A saved add or remove exits nonzero. Have the server owner resolve any discovery problem. Verify the intended PID and source with targeted status, validate the saved file, then retry with targeted reload. Keep the saved edit and avoid repeating add or remove. |
+| Several matching instances | Untargeted edits go to the writer. Select each reader by PID to check or reload its revision. |
+| Exclusive offline save | Activation is unconfirmed. Use the printed reload command when the intended endpoint is reachable. |
+| Discovery failed, wrong PID, reader PID or ownership unavailable | The CLI stops before saving. Confirm the writer and source before editing. |
 | Rejected | This attempt did not publish a revision. Inspect the rejection, correct and check the saved file, then run targeted reload. |
 | Indeterminate | The server may have accepted the edit. Run targeted `config:status`, compare the accepted and saved fingerprints, and verify the active behavior before deciding whether to reload. |
 
@@ -144,7 +152,7 @@ server without reloading it:
 
 ```bash
 npm run config:status
-npm run config:status -- --config "$REGISTRY" --instance "$SERVER_PID"
+npm run config:status -- --config "$REGISTRY" --instance "$INTENDED_PID"
 ```
 
 Status reports the accepted configuration fingerprint, the saved file's latest
@@ -212,7 +220,8 @@ and use its canonical absolute root so it remains separate from the primary chec
 git worktree add -b feature/review /worktrees/repo-review
 TASK_ROOT="$(cd "$(git -C /worktrees/repo-review rev-parse --show-toplevel)" && pwd -P)"
 REGISTRY="/absolute/path/to/intended-server-config.json"
-SERVER_PID=24190
+WRITER_PID=24190
+INTENDED_PID="$WRITER_PID"
 ```
 
 `TASK_ROOT` is the physical, canonical root; `gpt-repo add` checks and stores
@@ -221,29 +230,38 @@ that absolute path.
 Give this task worktree a `repo_id` that is distinct from every other
 registration, even when another registration points into the same repository.
 
-Use the absolute registry path confirmed for the intended server. Check it before
-editing. Confirm that the status response shows the intended server PID and
-that its `Source` matches the exact registry path. If several instances use that
-source, select the intended PID. The example path and PID are illustrative.
-Rehearse the procedure with a disposable registry and isolated server. The
-owner retains control of any live MCP instance.
+`WRITER_PID` selects the server that owns registry edits. `INTENDED_PID`
+selects the server used by the established MCP connection. The example
+initializes both roles to one server. If a reader serves the MCP connection,
+set `INTENDED_PID` to that reader's PID. Confirm each PID and its `Source`
+with targeted status. The example path and PIDs are illustrative.
+Rehearse with a disposable registry and isolated servers. The owner controls
+any live MCP instance.
 
 ```bash
-npm run config:status -- --instance "$SERVER_PID" --config "$REGISTRY"
+npm run config:status -- --instance "$INTENDED_PID" --config "$REGISTRY"
+npm run config:status -- --instance "$WRITER_PID" --config "$REGISTRY"
 npm run check:config -- --config "$REGISTRY"
-npm run add -- "$TASK_ROOT" --id repo-review --mode read --config "$REGISTRY" --instance "$SERVER_PID"
+npm run add -- "$TASK_ROOT" --id repo-review --mode read --config "$REGISTRY" --instance "$WRITER_PID"
 ```
 
-Use `--instance` when a server PID must be selected. Choose the least permission
+Use `--instance` to choose the writer when required. Choose the least permission
 authorized for the work, normally `read`; use `write` or `ship` only when that
 broader access has been explicitly approved. `check:config` validates the saved
 document offline and does not activate it.
 
-Check the accepted generation and fingerprint for the intended server. Verify
-the exact `repo_id` and canonical root through `repo_list_roots` on the
-established MCP connection before routing work there. If activation is
-unconfirmed, follow the [reload recovery steps](#reload-configuration) for
-the saved edit.
+Confirm the saved fingerprint from the writer. If the intended server is a
+different reader, reload that PID after the writer accepts the add:
+
+```bash
+npm run config:reload -- --instance "$INTENDED_PID" --config "$REGISTRY"
+npm run config:status -- --instance "$INTENDED_PID" --config "$REGISTRY"
+```
+
+Then confirm the intended server's accepted fingerprint matches the saved
+fingerprint in targeted status. Verify the exact `repo_id` and canonical root
+through `repo_list_roots` on the established MCP connection. When one server
+fills both roles, `INTENDED_PID` and `WRITER_PID` have the same value.
 
 ## List Repositories
 
@@ -277,14 +295,15 @@ directory.
    without repeating the removal command.
 
    ```bash
-   npm run remove -- repo-review --config "$REGISTRY" --instance "$SERVER_PID"
+   npm run remove -- repo-review --config "$REGISTRY" --instance "$WRITER_PID"
    ```
 
-2. Confirm that the saved registry lacks the exact ID and root. Account for
-   every instance that could still serve the worktree, including processes
-   that loaded the same file. For each, verify the accepted fingerprint and
-   active root listing. A targeted reload updates only the selected
-   instance. The server owner handles any required restart or reconnection.
+2. Confirm that the saved registry lacks the exact ID and root and record
+   its fingerprint. Account for every instance that could still serve the
+   worktree, including processes that loaded the same file. Reload the
+   intended reader by its own PID when it differs from the writer. For each
+   instance, verify the accepted fingerprint and active root listing. A
+   targeted reload updates only the selected instance. The server owner handles any required restart or reconnection.
 3. Wait for admitted requests to return, validation processes and runners
    to exit, and accepted indexing or other background jobs to finish on
    every instance that could have served the root. Confirming active absence
@@ -304,7 +323,8 @@ directory.
 
    ```bash
    npm run check:config -- --config "$REGISTRY"
-   npm run config:status -- --config "$REGISTRY" --instance "$SERVER_PID"
+   npm run config:status -- --config "$REGISTRY" --instance "$WRITER_PID"
+   npm run config:status -- --config "$REGISTRY" --instance "$INTENDED_PID"
    ```
 
 5. Once the checks pass, run `git worktree remove -- "$TASK_ROOT"` from the
@@ -442,9 +462,9 @@ Use GPT Repo MCP. Which repositories can you access?
 | `npm run mcp` | Start only the local MCP server. |
 | `npm run tunnel` | Start only the ngrok tunnel. |
 | `npm run list` | List approved repositories. |
-| `npm run add -- <path> [--instance <PID>]` | Add a repository and activate it in a matching server. |
+| `npm run add -- <path> [--instance <PID>]` | Add a repository and activate it on the writer. |
 | `npm run add -- <path> --mode <mode>` | Add a repository root with explicit `read`, `write`, or `ship` mode. |
-| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate it in a matching server. |
+| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate it on the writer. |
 | `npm run check:config` | Validate local config. |
 | `npm test -- tests/tool-contracts.test.ts tests/mcp-contract.test.ts` | Run focused MCP contract checks. |
 

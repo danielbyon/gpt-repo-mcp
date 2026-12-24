@@ -165,6 +165,14 @@ describe("configuration admin controller", () => {
       effective_generation: 2,
       accepted_source_sha256: "a".repeat(64)
     });
+    expect(response).not.toHaveProperty("registry_writer");
+    const role = await controller.handle({
+      protocol_version: 1,
+      request_id: "44444444-4444-4444-8444-444444444444",
+      operation: "probe",
+      include_registry_writer: true
+    });
+    expect(role).toMatchObject({ operation: "probe_result", registry_writer: false });
   });
 
   test("returns one coherent status snapshot without publishing or reloading", async () => {
@@ -184,6 +192,7 @@ describe("configuration admin controller", () => {
     const controller = controllerModule.createConfigurationAdminController({
       serverPid: 51,
       helperPid: 52,
+      writer: { available: () => true, mutate: vi.fn() },
       instanceId: "22222222-2222-4222-8222-222222222222",
       sourceIdentity,
       revisionStore: {
@@ -217,6 +226,7 @@ describe("configuration admin controller", () => {
       pending_restart_fields: ["query_timeout_ms"],
       last_reload_outcome: "rejected"
     });
+    expect(response).not.toHaveProperty("registry_writer");
     expect(captureStatus).toHaveBeenCalledOnce();
     expect(reloadFromFile).not.toHaveBeenCalled();
   });
@@ -408,3 +418,59 @@ function createStore(
     reloadFromFile
   };
 }
+
+test("only the active writer can accept an add or remove intent", async () => {
+  const { createConfigurationAdminController } = await import("../src/runtime/configuration-admin-controller.js");
+  const intent = { action: "remove", repo_id: "old" };
+  const request = reloadRequest({ operation: "mutate", observed_generation: 2, intent });
+  const mutate = vi.fn(async () => ({ outcome: "conflict" as const, reason: "Already removed" }));
+  let available = true;
+  const controller = createConfigurationAdminController({
+    serverPid: 51,
+    instanceId: "22222222-2222-4222-8222-222222222222",
+    sourceIdentity,
+    revisionStore: createStore(state("a".repeat(64), 2), vi.fn()),
+    writer: { available: () => available, mutate }
+  });
+  expect(await controller.handle(request)).toMatchObject({ operation: "mutate_result", result: { reason: "Already removed" } });
+  expect(mutate).toHaveBeenCalledWith(intent, 2);
+  available = false;
+  expect(await controller.handle(request)).toMatchObject({ result: { outcome: "conflict" } });
+  expect(mutate).toHaveBeenCalledOnce();
+});
+
+test("an add that fills the UTF-8 request frame still receives a complete save outcome", async () => {
+  const { createConfigurationAdminController } = await import("../src/runtime/configuration-admin-controller.js");
+  const {
+    encodeAdminFrame,
+    MAX_CONFIGURATION_ADMIN_FRAME_BYTES,
+    MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES
+  } = await import("../src/runtime/configuration-admin-protocol.js");
+  const registration = { repo_id: "sample", root: "/repo/sample", display_name: "Sample" };
+  const intent = { ...registration, action: "add", mode: "read", allow_non_git: true };
+  const request = reloadRequest({ operation: "mutate", observed_generation: 2, intent });
+  intent.display_name += "界".repeat(6_000);
+  expect(Buffer.byteLength(JSON.stringify(request))).toBeGreaterThan(16_384);
+  expect(encodeAdminFrame(request).readUInt32BE()).toBe(Buffer.byteLength(JSON.stringify(request)));
+  expect(encodeAdminFrame(request).readUInt32BE()).toBeLessThanOrEqual(MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES);
+  const saved = {
+    outcome: "saved" as const,
+    saved_sha256: "a".repeat(64),
+    activation: {
+      outcome: "accepted" as const, effective_generation: 3,
+      accepted_source_sha256: "a".repeat(64), pending_restart: false
+    }
+  };
+  const controller = createConfigurationAdminController({
+    serverPid: 51,
+    instanceId: "22222222-2222-4222-8222-222222222222",
+    sourceIdentity,
+    revisionStore: createStore(state("a".repeat(64), 2), vi.fn()),
+    writer: { available: () => true, mutate: async () => ({
+      ...saved, registration: { ...registration, display_name: intent.display_name }, warning: "Cleanup incomplete"
+    }) }
+  });
+  const response = await controller.handle(request);
+  expect(response).toMatchObject({ operation: "mutate_result", result: { ...saved, warning: expect.any(String) } });
+  expect(encodeAdminFrame(response).readUInt32BE()).toBeLessThan(MAX_CONFIGURATION_ADMIN_FRAME_BYTES);
+});

@@ -4,26 +4,21 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_OPERATIONS_POLICY, SHIP_VALIDATION_TEST_PATH_GLOBS } from "../policies/operations-defaults.js";
-import { DEFAULT_WRITE_POLICY } from "../policies/write-defaults.js";
+import { normalizeRepoId, looksLikeGitRepository, editRegistry } from "../config/registry-mutation.js";
+import { acquireRegistryOwner } from "../runtime/configuration-publisher-process.js";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
 import { ConfigurationAdminIpcError } from "../runtime/configuration-admin-error.js";
-import { ConfigurationAdminTargetError } from "../runtime/configuration-admin-client.js";
-import {
-  publishConfiguration,
-  validateConfigurationPath,
-  type ConfigurationPublicationOutcome
-} from "../runtime/configuration-publisher.js";
+import { validateConfigurationPath } from "../runtime/configuration-publisher.js";
 import { createConfigurationSourceIdentity, type ConfigurationSourceIdentity } from "../config/config-source-identity.js";
 import {
   loadConfig,
   readConfigDocument,
-  resolveConfigPathSelection,
-  writeConfigAtomic
+  resolveConfigPathSelection
 } from "../config/store.js";
 import { validateConfigDocument } from "../config/validation.js";
-import { reloadConfigurationAdmin, statusConfigurationAdmin } from "../runtime/configuration-admin-client.js";
+import { mutateConfigurationAdmin, reloadConfigurationAdmin, statusConfigurationAdmin } from "../runtime/configuration-admin-client.js";
 import type {
+  RegistryMutation,
   ConfigurationAdminReloadResponse,
   ConfigurationAdminStatusResponse
 } from "../runtime/configuration-admin-protocol.js";
@@ -45,7 +40,7 @@ type CliIo = {
     allowNoSource: boolean;
     instancePid?: number;
   }) => Promise<ConfigurationAdminStatusResponse>;
-  configurationPublisher?: typeof publishConfiguration;
+  configurationMutation?: typeof mutateConfigurationAdmin;
 };
 
 type AddOptions = {
@@ -194,6 +189,9 @@ function printConfigurationStatus(response: ConfigurationAdminStatusResponse, io
     : `sha256=${response.accepted_candidate.source_sha256}`;
   io.stdout(`Server PID: ${response.server_pid}`);
   io.stdout(`Source: ${formatSourceIdentity(response.source_identity)}`);
+  if (response.registry_writer !== undefined) {
+    io.stdout(response.registry_writer ? "Registry role: writer" : "Registry role: reader");
+  }
   io.stdout(
     `Accepted candidate: ${acceptedSource} ` +
     `repositories=${response.accepted_candidate.repository_count} ` +
@@ -286,79 +284,21 @@ async function handleAdd(
   }
   const displayName = options.displayNameOverride ?? inferredName;
 
-  const config = await loadConfig(configPath);
-  if (config.repos.some((repo) => repo.repo_id === inferredId)) {
-    throw new CliError(`Duplicate repo_id: "${inferredId}".`);
-  }
-
-  const existingRoots = await Promise.all(config.repos.map(async (repo) => ({
-    repo_id: repo.repo_id,
-    root: await canonicalizeForCompare(repo.root)
-  })));
-  if (existingRoots.some((entry) => entry.root === candidateRoot)) {
-    throw new CliError(`Duplicate root: "${candidateRoot}".`);
-  }
-
-  config.repos.push({
-    repo_id: inferredId,
-    display_name: displayName,
-    root: candidateRoot,
-    ...createModeConfig(mode),
-    ...(options.allowNonGit ? { allow_non_git: true } : {})
+  return runMutation(configPath, selectedPath, options.instancePid, io, {
+    action: "add", repo_id: inferredId, display_name: displayName,
+    root: candidateRoot, mode, allow_non_git: options.allowNonGit
   });
-  const publication = await writeConfigAtomic(configPath, config, io.configurationPublisher);
-  const publicationStatus = reportPublicationFailure(publication, configPath, io);
-  if (publicationStatus !== undefined) return publicationStatus;
-
-  io.stdout(`Added repo_id=${inferredId}`);
-  io.stdout(`display_name=${displayName}`);
-  io.stdout(`mode=${mode}`);
-  io.stdout(`root=${candidateRoot}`);
-  return await activateSavedConfiguration(configPath, selectedPath, options.instancePid, io);
 }
 
 async function handleRemove(
-  args: string[],
-  configPath: string,
-  selectedPath: string,
-  io: CliIo
+  args: string[], configPath: string, selectedPath: string, io: CliIo
 ): Promise<number> {
   const options = parseRemoveArgs(args);
-  const repoIdArg = options.repoId;
+  if (!normalizeRepoId(options.repoId)) throw new CliError("Invalid repo_id.");
   await requireSupportedConfigPath(configPath);
-
-  const normalizedRepoId = normalizeRepoId(repoIdArg);
-  if (!normalizedRepoId) {
-    throw new CliError(`Invalid repo_id: "${repoIdArg}"`);
-  }
-
-  const config = await loadConfig(configPath);
-  let index = config.repos.findIndex((repo) => repo.repo_id === repoIdArg);
-  if (index < 0) {
-    const normalizedMatches = config.repos
-      .map((repo, repoIndex) => ({
-        repo,
-        repoIndex,
-        normalized: normalizeRepoId(repo.repo_id)
-      }))
-      .filter((entry) => entry.normalized === normalizedRepoId);
-    if (normalizedMatches.length === 1) {
-      index = normalizedMatches[0].repoIndex;
-    } else if (normalizedMatches.length > 1) {
-      throw new CliError(`Ambiguous repo_id "${repoIdArg}". Use one of: ${normalizedMatches.map((entry) => entry.repo.repo_id).join(", ")}`);
-    }
-  }
-
-  if (index < 0) {
-    throw new CliError(`repo_id does not exist: "${repoIdArg}"`);
-  }
-
-  const [removed] = config.repos.splice(index, 1);
-  const publication = await writeConfigAtomic(configPath, config, io.configurationPublisher);
-  const publicationStatus = reportPublicationFailure(publication, configPath, io);
-  if (publicationStatus !== undefined) return publicationStatus;
-  io.stdout(`Removed repo_id=${removed.repo_id} display_name=${removed.display_name} root=${removed.root}`);
-  return await activateSavedConfiguration(configPath, selectedPath, options.instancePid, io);
+  return runMutation(configPath, selectedPath, options.instancePid, io, {
+    action: "remove", repo_id: options.repoId
+  });
 }
 
 async function requireSupportedConfigPath(configPath: string): Promise<void> {
@@ -368,117 +308,91 @@ async function requireSupportedConfigPath(configPath: string): Promise<void> {
   }
 }
 
-function reportPublicationFailure(
-  publication: ConfigurationPublicationOutcome,
-  configPath: string,
-  io: CliIo
-): number | undefined {
-  if (publication.outcome === "published") return undefined;
-  if (publication.outcome === "published-cleanup-warning") {
-    io.stderr(`Warning: configuration was saved to ${configPath}, but staging cleanup failed: ${publication.reason}`);
-    return undefined;
-  }
-  if (publication.outcome === "not-published") {
-    io.stderr(`Configuration was not saved; the original file was verified unchanged. ${publication.reason}`);
-    return 1;
-  }
-  io.stderr(`Configuration persistence outcome is indeterminate for ${configPath}; activation was not attempted. ${publication.reason}`);
-  return 1;
-}
-
-async function activateSavedConfiguration(
-  configPath: string,
-  selectedPath: string,
-  instancePid: number | undefined,
-  io: CliIo
+async function runMutation(
+  configPath: string, selectedPath: string, instancePid: number | undefined, io: CliIo, intent: RegistryMutation
 ): Promise<number> {
-  const sourceIdentity = createConfigurationSourceIdentity(selectedPath, io.cwd);
-  if (sourceIdentity.status !== "available") {
-    if (instancePid !== undefined) {
-      const reason = sourceIdentity.status === "unavailable" ? sourceIdentity.reason : "no selected configuration source";
-      io.stderr(`Configuration was saved, but activation was not attempted because explicit server PID ${instancePid} cannot be matched to this source (${reason}).`);
-    } else {
-      const reason = sourceIdentity.status === "unavailable"
-        ? `unavailable (${sourceIdentity.reason})`
-        : "not selected";
-      io.stderr(`Configuration was saved to ${configPath}, but activation was not attempted because its source identity is ${reason}.`);
-    }
-    return 1;
-  }
-
-  const reload = io.configurationAdminReload ?? reloadConfigurationAdmin;
-  let response: ConfigurationAdminReloadResponse;
+  const source = createConfigurationSourceIdentity(selectedPath, io.cwd);
+  if (source.status !== "available") throw new CliError("Configuration source identity is unavailable.");
+  const dispatch = io.configurationMutation ?? mutateConfigurationAdmin;
+  let live;
   try {
-    response = await reload({
-      selectedSourceIdentity: sourceIdentity,
-      ...(instancePid === undefined ? {} : { instancePid })
-    });
+    live = await dispatch(source, instancePid, intent);
   } catch (error) {
-    if (error instanceof ConfigurationAdminTargetError && error.code === "AMBIGUOUS_INSTANCE") {
-      const matchingPids = error.matchingPids;
-      if (matchingPids && matchingPids.length > 0) {
-        io.stderr(`Configuration was saved to ${configPath}, but activation was not attempted because multiple reachable servers match (PIDs: ${matchingPids.join(", ")}).`);
-        io.stderr("Replace <PID> with one of the listed PIDs before running this reload command:");
-        io.stderr(renderRecoveryCommand("reload", configPath, "<PID>"));
-      } else {
-        io.stderr(`Configuration was saved, but activation was not attempted. ${error.message}`);
-      }
-      return 1;
-    }
-    if (error instanceof ConfigurationAdminTargetError && error.code === "ADMIN_SOURCE_UNAVAILABLE") {
-      io.stderr(`Configuration was saved, but activation was not attempted because the source identity is unavailable. ${error.message}`);
-      return 1;
-    }
-    if (instancePid === undefined && (
-      error instanceof ConfigurationAdminTargetError
-        && error.code === "NO_MATCHING_INSTANCE"
-    )) {
-      reportManualActivation(configPath, io);
-      return 0;
-    }
     if (error instanceof ConfigurationAdminIpcError && error.phase === "indeterminate") {
-      const pid = error.serverPid ?? instancePid;
-      const target = pid === undefined ? "the selected server" : `server PID ${pid}`;
-      io.stderr(`Configuration activation outcome is indeterminate for ${target}; do not repeat add or remove.`);
-      io.stderr("Check status before taking further action:");
-      io.stderr(renderRecoveryCommand("status", configPath, pid));
-      io.stderr(error.message);
+      io.stderr("The mutation acknowledgement was lost. Persistence and activation are unknown. Do not repeat add or remove.");
+      io.stderr(renderRecoveryCommand("status", configPath, error.serverPid ?? instancePid));
       return 1;
     }
-    if (error instanceof ConfigurationAdminIpcError && error.phase === "pre-dispatch") {
-      const target = instancePid === undefined ? "" : ` for server PID ${instancePid}`;
-      io.stderr(`Configuration was saved, but activation was not dispatched${target}. ${error.message}`);
-      return 1;
-    }
-    if (error instanceof ConfigurationAdminTargetError) {
-      const target = instancePid === undefined ? "" : ` for server PID ${instancePid}`;
-      io.stderr(`Configuration was saved, but activation was not attempted${target}. ${error.message}`);
-      return 1;
-    }
-    io.stderr(`Configuration was saved, but activation failed${instancePid === undefined ? "" : ` for server PID ${instancePid}`}. ${error instanceof Error ? error.message : String(error)}`);
+    throw new CliError("Registry edit was not dispatched. " + (error instanceof Error ? error.message : String(error)));
+  }
+  const result = live ? live.result : await editOffline(configPath, instancePid, intent);
+  if (result.outcome !== "saved") {
+    const message = result.outcome === "indeterminate"
+      ? "Configuration persistence outcome is indeterminate. Inspect the saved file before any further edit."
+      : "Configuration was not saved.";
+    io.stderr(message + " " + result.reason);
     return 1;
   }
-
-  if (response.outcome === "rejected") {
-    io.stderr(`Server PID ${response.server_pid} rejected this activation attempt [${response.rejection_code}]: ${response.rejection_message}`);
+  if (intent.action === "add") {
+    const { repo_id, display_name, root } = intent;
+    io.stdout(`Added repo_id=${repo_id}`);
+    io.stdout(`display_name=${display_name}`);
+    io.stdout(`mode=${intent.mode}`);
+    io.stdout(`root=${root}`);
+  } else if (result.registration) {
+    const { repo_id, display_name, root } = result.registration;
+    io.stdout(`Removed repo_id=${repo_id} display_name=${display_name} root=${root}`);
+  } else {
+    io.stdout(`Removed the registration matching ${intent.repo_id}.`);
+  }
+  if (result.warning) io.stderr(`Warning: configuration was saved to ${configPath}, but staging cleanup failed: ${result.warning}`);
+  io.stdout(`Saved fingerprint=${result.saved_sha256}`);
+  if (!live || live.result.outcome !== "saved") {
+    reportManualActivation(configPath, io);
+    return 0;
+  }
+  const activation = live.result.activation;
+  if (activation.outcome === "rejected") {
     io.stderr(`This attempt published no active configuration. The saved file remains at ${configPath}.`);
-    io.stderr("After correcting the saved file, reload it with:");
-    io.stderr(renderRecoveryCommand("reload", configPath, response.server_pid));
+    io.stderr(renderRecoveryCommand("reload", configPath, live.serverPid));
     return 1;
   }
-
   io.stdout(
-    `Configuration accepted by server PID ${response.server_pid}: ` +
-    `generation=${response.effective_generation}, fingerprint=${response.accepted_source_sha256}` +
-    `${response.pending_restart ? ", restart settings pending" : ""}.`
+    `Configuration accepted by server PID ${live.serverPid}: ` +
+    `generation=${activation.effective_generation}, fingerprint=${activation.accepted_source_sha256}` +
+    `${activation.pending_restart ? ", restart settings pending" : ""}.`
   );
   return 0;
 }
 
+async function editOffline(configPath: string, instancePid: number | undefined, intent: RegistryMutation) {
+  if (instancePid !== undefined) throw new CliError("Cannot verify the selected registry writer.");
+  const owner = await acquireRegistryOwner(configPath, "offline");
+  if (!owner) throw new CliError("Registry ownership is held. The edit was not saved.");
+  let result: Awaited<ReturnType<typeof editRegistry>> | undefined;
+  let closed = true;
+  try {
+    result = await editRegistry(configPath, owner, intent);
+  } finally {
+    closed = await owner.close();
+  }
+  if (result?.outcome === "saved" && !closed) {
+    const shutdownWarning = "Publisher shutdown could not be confirmed after the save.";
+    return {
+      ...result,
+      warning: result.warning ? `${result.warning} ${shutdownWarning}` : shutdownWarning
+    };
+  }
+  if (!result) throw new Error("Registry edit did not return an outcome.");
+  return result;
+}
+
 function reportManualActivation(configPath: string, io: CliIo): void {
-  io.stdout(`Configuration saved to ${configPath}; activation is unconfirmed because no matching endpoint is reachable.`);
-  io.stdout("Reload the saved configuration when the intended server is available:");
-  io.stdout(renderRecoveryCommand("reload", configPath));
+  io.stdout(`Configuration saved to ${configPath} under exclusive offline ownership. Server activation is unconfirmed.`);
+  io.stdout("Readers may still serve the previous revision. Use each reader's server PID in place of <PID>.");
+  io.stdout(renderRecoveryCommand("status", configPath, "<PID>"));
+  io.stdout(renderRecoveryCommand("reload", configPath, "<PID>"));
+  io.stdout("You can omit --instance when a single server matches.");
   io.stdout("If the intended server is stopped, restart it with this configuration path.");
 }
 
@@ -728,36 +642,6 @@ async function resolvePermissionMode(options: AddOptions, io: CliIo): Promise<Pe
   return "read";
 }
 
-const SOLO_DEV_ALLOWED_GLOBS = ["**"];
-
-function createModeConfig(mode: PermissionMode) {
-  if (mode === "read") {
-    return {
-      writes: { enabled: false },
-      operations: { enabled: false }
-    };
-  }
-
-  const writes = {
-    ...DEFAULT_WRITE_POLICY,
-    enabled: true,
-    allowed_globs: SOLO_DEV_ALLOWED_GLOBS
-  };
-  const operations = mode === "ship"
-    ? {
-        ...DEFAULT_OPERATIONS_POLICY,
-        enabled: true,
-        git_stage_enabled: true,
-        git_commit_enabled: true,
-        cleanup_enabled: true,
-        validation_enabled: true,
-        validation_test_path_globs: SHIP_VALIDATION_TEST_PATH_GLOBS
-      }
-    : { enabled: false };
-
-  return { writes, operations };
-}
-
 async function inferDisplayName(root: string): Promise<string> {
   const packageName = await readPackageName(root);
   if (packageName) {
@@ -778,37 +662,6 @@ async function readPackageName(root: string): Promise<string | undefined> {
   } catch (error) {
     if (isNotFoundError(error)) {
       return undefined;
-    }
-    throw error;
-  }
-}
-
-function normalizeRepoId(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-async function canonicalizeForCompare(root: string): Promise<string> {
-  const resolved = resolve(root);
-  try {
-    return await realpath(resolved);
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return resolved;
-    }
-    throw error;
-  }
-}
-
-async function looksLikeGitRepository(root: string): Promise<boolean> {
-  try {
-    await stat(join(root, ".git"));
-    return true;
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return false;
     }
     throw error;
   }
