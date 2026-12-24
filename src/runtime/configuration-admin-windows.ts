@@ -10,6 +10,7 @@ import type {
 import { ConfigurationAdminIpcError } from "./configuration-admin-error.js";
 import {
   MAX_CONFIGURATION_ADMIN_FRAME_BYTES,
+  MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES,
   decodeAdminFrame,
   encodeAdminFrame,
   parseAdminRequest,
@@ -25,7 +26,7 @@ const RELOAD_ACKNOWLEDGMENT_TIMEOUT_MS = 30_000;
 const STATUS_RESPONSE_TIMEOUT_MS = RELOAD_ACKNOWLEDGMENT_TIMEOUT_MS;
 const SHUTDOWN_TIMEOUT_MS = 2_000;
 const MAX_DISCOVERY_BYTES = 1_048_576;
-const MAX_ENCODED_FRAME_BYTES = 4 * Math.ceil((MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 4) / 3);
+const MAX_ENCODED_FRAME_BYTES = 4 * Math.ceil((MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES + 4) / 3);
 // Native REQUEST lines carry a decimal DWORD PID and ULONGLONG sequence.
 const MAX_CONTROL_LINE_BYTES = "REQUEST\t4294967295-18446744073709551615\t".length + MAX_ENCODED_FRAME_BYTES;
 const MAX_HELPER_CREATION_TIME = "18446744073709551615";
@@ -467,7 +468,7 @@ class WindowsHostProcess {
     this.pendingConnections.set(connectionId, pendingToken);
     try {
       const frame = Buffer.from(encodedFrame, "base64");
-      if (frame.byteLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 4) throw new Error("Oversized request.");
+      if (frame.byteLength > MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES + 4) throw new Error("Oversized request.");
       const request = parseAdminRequest(decodeAdminFrame(frame));
       const response = parseAdminResponse(await this.handle(request));
       if (response.request_id !== request.request_id) throw new Error("Request correlation failed.");

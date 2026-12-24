@@ -441,13 +441,18 @@ test("only the active writer can accept an add or remove intent", async () => {
 
 test("an add that fills the UTF-8 request frame still receives a complete save outcome", async () => {
   const { createConfigurationAdminController } = await import("../src/runtime/configuration-admin-controller.js");
-  const { encodeAdminFrame, MAX_CONFIGURATION_ADMIN_FRAME_BYTES } = await import("../src/runtime/configuration-admin-protocol.js");
+  const {
+    encodeAdminFrame,
+    MAX_CONFIGURATION_ADMIN_FRAME_BYTES,
+    MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES
+  } = await import("../src/runtime/configuration-admin-protocol.js");
   const registration = { repo_id: "sample", root: "/repo/sample", display_name: "Sample" };
   const intent = { ...registration, action: "add", mode: "read", allow_non_git: true };
   const request = reloadRequest({ operation: "mutate", observed_generation: 2, intent });
-  const space = MAX_CONFIGURATION_ADMIN_FRAME_BYTES - Buffer.byteLength(JSON.stringify(request));
-  intent.display_name += "界".repeat(Math.floor(space / 3)) + "a".repeat(space % 3);
-  expect(encodeAdminFrame(request).readUInt32BE()).toBe(MAX_CONFIGURATION_ADMIN_FRAME_BYTES);
+  intent.display_name += "界".repeat(6_000);
+  expect(Buffer.byteLength(JSON.stringify(request))).toBeGreaterThan(16_384);
+  expect(encodeAdminFrame(request).readUInt32BE()).toBe(Buffer.byteLength(JSON.stringify(request)));
+  expect(encodeAdminFrame(request).readUInt32BE()).toBeLessThanOrEqual(MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES);
   const saved = {
     outcome: "saved" as const,
     saved_sha256: "a".repeat(64),

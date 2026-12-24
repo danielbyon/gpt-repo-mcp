@@ -9,7 +9,7 @@ import type { ConfigurationAdminDiscoveryRecord } from "./configuration-admin-cl
 import { ConfigurationAdminIpcError } from "./configuration-admin-error.js";
 import {
   CONFIGURATION_ADMIN_PROTOCOL_VERSION,
-  MAX_CONFIGURATION_ADMIN_FRAME_BYTES,
+  MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES,
   decodeAdminFrame,
   encodeAdminFrame,
   parseAdminRequest,
@@ -228,7 +228,7 @@ export async function requestPosixConfigurationAdmin(
     socket.on("data", (chunk: Buffer) => {
       if (deadlineExpired()) return;
       received = Buffer.concat([received, chunk]);
-      if (received.byteLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 4) {
+      if (received.byteLength > MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES + 4) {
         fail("IPC_FRAME_TOO_LARGE", "The administrative response exceeded the frame limit.");
       }
     });
@@ -334,13 +334,13 @@ async function readSocketFrame(socket: Socket, deadlineAt: number): Promise<Buff
         return;
       }
       bytes = Buffer.concat([bytes, chunk]);
-      if (bytes.byteLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 4) {
+      if (bytes.byteLength > MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES + 4) {
         fail();
         return;
       }
       if (bytes.byteLength >= 4) {
         const payloadLength = bytes.readUInt32BE(0);
-        if (payloadLength === 0 || payloadLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES
+        if (payloadLength === 0 || payloadLength > MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES
           || bytes.byteLength > payloadLength + 4) fail();
       }
     };

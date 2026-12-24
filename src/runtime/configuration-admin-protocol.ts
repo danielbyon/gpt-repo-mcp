@@ -2,7 +2,11 @@ import { z } from "zod";
 import { configurationSourcesMatch, type ConfigurationSourceIdentity } from "../config/config-source-identity.js";
 
 export const CONFIGURATION_ADMIN_PROTOCOL_VERSION = 1;
+/** Keeps ordinary administrative messages and responses within 16 KiB. */
 export const MAX_CONFIGURATION_ADMIN_FRAME_BYTES = 16_384;
+/** Caps encoded mutation JSON, including its request envelope, at 64 KiB. */
+export const MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES = 65_536;
+export const MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES = MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES;
 
 const SourceIdentitySchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("none") }).strict(),
@@ -278,8 +282,13 @@ export function encodeAdminFrame(value: unknown): Buffer {
   }
 
   const payload = Buffer.from(json, "utf8");
-  if (payload.byteLength === 0 || payload.byteLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES) {
-    throw new Error(`Administrative IPC frame must be 1 to ${MAX_CONFIGURATION_ADMIN_FRAME_BYTES} bytes.`);
+  const operation = typeof value === "object" && value !== null && "operation" in value
+    ? (value as { operation?: unknown }).operation : undefined;
+  const maximum = operation === "mutate"
+    ? MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES
+    : MAX_CONFIGURATION_ADMIN_FRAME_BYTES;
+  if (payload.byteLength === 0 || payload.byteLength > maximum) {
+    throw new Error(`Administrative IPC frame must be 1 to ${maximum} bytes.`);
   }
 
   const frame = Buffer.allocUnsafe(FRAME_HEADER_BYTES + payload.byteLength);
@@ -296,13 +305,22 @@ export function decodeAdminFrame(frame: Uint8Array): unknown {
   }
 
   const payloadLength = bytes.readUInt32BE(0);
-  if (payloadLength === 0 || payloadLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES) {
-    throw new Error(`Administrative IPC frame length must be 1 to ${MAX_CONFIGURATION_ADMIN_FRAME_BYTES} bytes.`);
+  if (payloadLength === 0 || payloadLength > MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES) {
+    throw new Error(`Administrative IPC frame length must be 1 to ${MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES} bytes.`);
   }
   if (bytes.byteLength !== FRAME_HEADER_BYTES + payloadLength) {
     throw new Error("Administrative IPC frame length does not match its payload.");
   }
 
   const json = strictUtf8.decode(bytes.subarray(FRAME_HEADER_BYTES));
-  return JSON.parse(json) as unknown;
+  const value = JSON.parse(json) as unknown;
+  const operation = typeof value === "object" && value !== null && "operation" in value
+    ? (value as { operation?: unknown }).operation : undefined;
+  const maximum = operation === "mutate"
+    ? MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES
+    : MAX_CONFIGURATION_ADMIN_FRAME_BYTES;
+  if (payloadLength > maximum) {
+    throw new Error(`Administrative IPC frame length must be 1 to ${maximum} bytes.`);
+  }
+  return value;
 }

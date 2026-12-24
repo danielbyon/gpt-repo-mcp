@@ -34,9 +34,12 @@
 
 namespace {
 
-constexpr DWORD kMaximumFrameBytes = 16'384;
+// The native host accepts bounded mutation frames while TypeScript keeps ordinary messages smaller.
+constexpr DWORD kMaximumFrameBytes = 65'536;
 constexpr DWORD kMaximumInputBytes = kMaximumFrameBytes + 4;
-constexpr DWORD kMaximumControlLineBytes = 32'768;
+constexpr DWORD kMaximumControlLineBytes =
+    static_cast<DWORD>(sizeof("REQUEST\t4294967295-18446744073709551615\t") - 1) +
+    4 * ((kMaximumInputBytes + 2) / 3) + 1;
 constexpr DWORD kConnectionTimeoutMs = 2'000;
 constexpr DWORD kProbeTimeoutMs = 2'000;
 constexpr DWORD kOperationResponseTimeoutMs = 30'000;

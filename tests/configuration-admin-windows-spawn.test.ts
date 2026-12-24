@@ -17,7 +17,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-import { encodeAdminFrame, MAX_CONFIGURATION_ADMIN_FRAME_BYTES } from "../src/runtime/configuration-admin-protocol.js";
+import { encodeAdminFrame, MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES } from "../src/runtime/configuration-admin-protocol.js";
 import { consumeWindowsControlLines, startWindowsConfigurationAdminHost } from "../src/runtime/configuration-admin-windows.js";
 
 describe("Windows administrative helper process errors", () => {
@@ -52,7 +52,13 @@ test("Windows control reads preserve full-size edits across split and coalesced 
     expected_source_identity: { status: "available", platform: "win32", path: "C:\\config.json" },
     intent: { action: "add", repo_id: "demo", root: "C:\\demo", mode: "read", allow_non_git: true, display_name: "Demo" }
   };
-  request.intent.display_name += "x".repeat(MAX_CONFIGURATION_ADMIN_FRAME_BYTES - Buffer.byteLength(JSON.stringify(request)));
+  request.intent.display_name += "界".repeat(6_000);
+  expect(Buffer.byteLength(JSON.stringify(request))).toBeGreaterThan(16_384);
+  expect(Buffer.byteLength(JSON.stringify(request))).toBeLessThan(MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES);
+  request.intent.display_name += "x".repeat(
+    MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES - Buffer.byteLength(JSON.stringify(request))
+  );
+  expect(Buffer.byteLength(JSON.stringify(request))).toBe(MAX_CONFIGURATION_ADMIN_MUTATION_FRAME_BYTES);
   const encoded = encodeAdminFrame(request).toString("base64");
   const first = "REQUEST\t12345-10\t" + encoded;
   const second = "REQUEST\t4294967295-18446744073709551615\t" + encoded;
