@@ -106,11 +106,27 @@ describe.skipIf(process.platform === "win32")("owner-local POSIX configuration I
     }
   });
 
-  test("rejects an oversized mutation before opening a local socket", async () => {
+  test("rejects a 65,537-byte mutation before opening another local socket", async () => {
     const ipc = await import("../src/runtime/configuration-admin-posix.js");
+    const directory = await createPrivateDirectory();
+    let closeEndpoint: (() => Promise<void>) | undefined;
+    const requestId = "44444444-4444-4444-8444-444444444444";
+    const handler = vi.fn(async (value: unknown) => {
+      const request = value as ConfigurationAdminRequest;
+      expect(request.operation).toBe("mutate");
+      return {
+        protocol_version: 1,
+        request_id: request.request_id,
+        operation: "mutate_result",
+        server_pid: process.pid,
+        instance_id: instanceId,
+        source_identity: sourceIdentity,
+        result: { outcome: "conflict", reason: "Disposable fixture only." }
+      } satisfies ConfigurationAdminResponse;
+    });
     const request: ConfigurationAdminRequest = {
       protocol_version: 1,
-      request_id: "44444444-4444-4444-8444-444444444444",
+      request_id: requestId,
       operation: "mutate",
       expected_server_pid: process.pid,
       expected_instance_id: instanceId,
@@ -120,28 +136,48 @@ describe.skipIf(process.platform === "win32")("owner-local POSIX configuration I
         action: "add",
         repo_id: "sample",
         root: "/disposable/sample",
-        display_name: "",
+        display_name: "界".repeat(6_000),
         mode: "read",
         allow_non_git: true
       }
     };
     if (request.intent.action !== "add") throw new Error("Expected add fixture.");
-    const emptyRequestBytes = Buffer.byteLength(JSON.stringify(request));
-    request.intent.display_name = "x".repeat(65_537 - emptyRequestBytes);
-    expect(Buffer.byteLength(JSON.stringify(request))).toBe(65_537);
+    const remaining = 65_536 - Buffer.byteLength(JSON.stringify(request));
+    request.intent.display_name += "x".repeat(remaining);
+    expect(Buffer.byteLength(JSON.stringify(request))).toBe(65_536);
     const connect = vi.fn();
     socketObservers.client = connect;
 
     try {
-      await expect(ipc.requestPosixConfigurationAdmin({
-        protocol_version: 1,
-        server_pid: process.pid,
-        instance_id: instanceId,
-        endpoint: "/unused/disposable.sock"
-      }, request)).rejects.toMatchObject({ phase: "pre-dispatch" });
-      expect(connect).not.toHaveBeenCalled();
+      const endpoint = await ipc.startPosixConfigurationAdminServer({
+        directory,
+        serverPid: process.pid,
+        instanceId,
+        handle: handler
+      });
+      closeEndpoint = endpoint.close;
+
+      const response = await ipc.requestPosixConfigurationAdmin(endpoint.record, request);
+      expect(response).toMatchObject({
+        operation: "mutate_result",
+        result: { outcome: "conflict", reason: "Disposable fixture only." }
+      });
+      expect(connect).toHaveBeenCalledOnce();
+      expect(handler).toHaveBeenCalledOnce();
+
+      const oversized: ConfigurationAdminRequest = {
+        ...request,
+        request_id: "55555555-5555-4555-8555-555555555555",
+        intent: { ...request.intent, display_name: request.intent.display_name + "x" }
+      };
+      await expect(ipc.requestPosixConfigurationAdmin(endpoint.record, oversized))
+        .rejects.toMatchObject({ phase: "pre-dispatch" });
+      expect(connect).toHaveBeenCalledOnce();
+      expect(handler).toHaveBeenCalledOnce();
     } finally {
       socketObservers.client = undefined;
+      await closeEndpoint?.();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
