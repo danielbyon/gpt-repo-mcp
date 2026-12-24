@@ -22,7 +22,7 @@ function fixture(t, bumps = ['patch'], withReadme = false) {
   const dir = mkdtempSync(join(tmpdir(), 'grm-version-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cwd = join(dir, 'source');
-  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', CI: 'true' };
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', CI: 'true', npm_config_offline: 'true' };
   const path = name => join(cwd, name);
   const read = name => readFileSync(path(name), 'utf8');
   const write = (name, value) => writeFileSync(path(name), value);
@@ -182,6 +182,35 @@ test('rejects missing or conflicting original metadata before consuming changese
     assert.equal(f.git('status', '--porcelain'), '');
     assert.ok(existsSync(f.path(patch)));
   }
+});
+
+test('rejects missing, automatic or unsupported Changesets formatting before version generation', t => {
+  for (const format of [undefined, 'auto', 'unsupported']) {
+    const f = fixture(t);
+    f.update('.changeset/config.json', config => {
+      if (format === undefined) delete config.format;
+      else config.format = format;
+    });
+    f.commit();
+
+    rejects(f.generate(), /Changesets config must set format to false/);
+    assert.equal(f.git('status', '--porcelain'), '');
+    assert.ok(existsSync(f.path(patch)));
+  }
+});
+
+test('format false keeps generated version tree independent of parent Prettier config', t => {
+  const plain = fixture(t);
+  const parentFormatter = fixture(t);
+  writeFileSync(join(parentFormatter.path('..'), '.prettierrc.json'), '{"singleQuote":true}\n');
+
+  for (const f of [plain, parentFormatter]) {
+    const result = f.generate();
+    assert.equal(result.status, 0, result.stderr);
+    f.git('add', '-A');
+  }
+
+  assert.equal(plain.git('write-tree'), parentFormatter.git('write-tree'));
 });
 
 test('binds event identities, PR author, source repository, branch and exact base', t => {

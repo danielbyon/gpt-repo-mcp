@@ -425,12 +425,12 @@ function skillReferences(root) {
         /(?<![\w./-])(--name[ \t]+)(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')/g,
         "$1NAME"
       );
-    for (const match of cliText.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+--config(?:[ \t]+|=)(\S+)(?:[ \t]+(\S+))?/g)) {
+    for (const match of cliText.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:config\s+)?--config(?:[ \t]+|=)(\S+)(?:[ \t]+(\S+))?/g)) {
       if ([match[1], match[2]].some(argument => argument && /["']/.test(argument))) {
         cliSyntaxFailures.add("skill has a malformed quoted --config path");
       }
     }
-    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;)/g)];
+    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+(?:--config(?:[ \t]+|=)[^\s"']+\s+)?[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;)/g)];
     for (const match of cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)\s+--config[^\r\n]*\r?\n[ \t]*\r?\n/g)) {
       if (!commands.some(command => command.index === match.index)) {
         cliSyntaxFailures.add(`skill separates ${match[1]} from a CLI command with a paragraph break`);
@@ -439,11 +439,19 @@ function skillReferences(root) {
     for (const [index, match] of commands.entries()) {
       const [, command, separator, afterConfig, reference] = match;
       const paragraphBreak = /\r?\n[ \t]*\r?\n/;
-      if (paragraphBreak.test(separator) || paragraphBreak.test(afterConfig ?? "")) {
+      const nestedConfigOption = /^config\s+--config(?:[ \t]+|=)/.test(reference);
+      if (paragraphBreak.test(separator) || paragraphBreak.test(afterConfig ?? "")
+          || (nestedConfigOption && paragraphBreak.test(reference))) {
         cliSyntaxFailures.add(`skill separates ${command} from a CLI command with a paragraph break`);
         continue;
       }
-      const normalized = paragraphBreak.test(reference) ? reference : reference.replace(/\s+/g, " ");
+      const normalizedReference = reference.replace(
+        /^(config)\s+--config(?:[ \t]+|=)[^\s"']+\s+/,
+        "$1 ",
+      );
+      const normalized = paragraphBreak.test(reference)
+        ? normalizedReference
+        : normalizedReference.replace(/\s+/g, " ");
       cliTokens.add(normalized);
       // Stop at the next command or paragraph boundary, including after positional args.
       const activeFence = activeFenceAt(cliText, match.index);

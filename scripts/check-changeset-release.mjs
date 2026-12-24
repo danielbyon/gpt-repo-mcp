@@ -34,6 +34,9 @@ function validateChangesetConfig(config, rootPackage) {
   if (config.baseBranch !== 'main' || config.access !== 'restricted' || config.commit !== false) {
     throw new Error('Changesets config must use main, restricted access, and no automatic commit');
   }
+  if (config.format !== false) {
+    throw new Error('Changesets config must set format to false');
+  }
   if (config.privatePackages?.version !== true || config.privatePackages?.tag !== true) {
     throw new Error('Changesets config must version and tag private packages');
   }

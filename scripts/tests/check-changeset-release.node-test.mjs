@@ -40,7 +40,7 @@ function withFixture(run, { changesets = [], status = PATCH_STATUS, failStatus =
     } },
   }, null, 2)}\n`);
   writeFileSync(join(root, '.changeset', 'config.json'), `${JSON.stringify({
-    baseBranch: 'main', access: 'restricted', commit: false,
+    baseBranch: 'main', access: 'restricted', commit: false, format: false,
     privatePackages: { version: true, tag: true },
   }, null, 2)}\n`);
   for (const [path, contents] of changesets) {

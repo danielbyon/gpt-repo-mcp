@@ -4,6 +4,7 @@
   "commit": false,
   "baseBranch": "main",
   "access": "restricted",
+  "format": false,
   "updateInternalDependencies": "patch",
   "privatePackages": {
     "version": true,

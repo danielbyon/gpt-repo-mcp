@@ -545,6 +545,46 @@ describe("skill consistency command and tool extraction", () => {
   });
 
   it.each([
+    ["space-form config path", "Use gpt-repo config --config ./repo.yaml status --instance 7.\n", []],
+    ["equals-form quoted config path", 'Use gpt-repo config --config="my --local repo.yaml" reload --instance 7.\n', []],
+    ["unknown nested command", "Use gpt-repo config --config ./repo.yaml statu5.\n", ["skill references unknown CLI command config statu5"]],
+    ["command-specific flag", "Use gpt-repo config --config ./repo.yaml status --allow-non-git.\n", ["CLI flag --allow-non-git is not valid for config status"]],
+  ])("checks a global config option between config and subcommand (%s)", (_label, skillText, expectedFailures) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual(expectedFailures);
+  });
+
+  it("rejects a malformed config path between config and subcommand", () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot('Use gpt-repo config --config "my repo.yaml status.\n', { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill has a malformed quoted --config path");
+  });
+
+  it.each([
+    ["LF after config option", "Use gpt-repo config --config ./repo.yaml\n\nstatus --instance 7.\n"],
+    ["CRLF after config option", "Use gpt-repo config --config ./repo.yaml\r\n\r\nstatus --instance 7.\r\n"],
+    ["LF before config option", "Use gpt-repo config\n\n--config ./repo.yaml status --instance 7.\n"],
+    ["CRLF before config option", "Use gpt-repo config\r\n\r\n--config ./repo.yaml status --instance 7.\r\n"],
+  ])("rejects a paragraph break in nested config syntax (%s)", (_label, skillText) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill separates gpt-repo from a CLI command with a paragraph break");
+  });
+
+  it.each([
     ["top-level command", "Use connect-gpt doctor2.\n", "doctor2"],
     ["nested command", "Use connect-gpt config reload2.\n", "config reload2"],
   ])("rejects a digit-suffixed %s reference", (_label, skillText, token) => {
