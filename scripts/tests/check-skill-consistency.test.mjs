@@ -289,6 +289,31 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toContain("skill references unknown CLI command doctro");
   });
 
+  const escapedDoubleQuote = String.fromCharCode(92, 34);
+  it.each([
+    ["keeps an escaped quoted config path out of flag scanning", `gpt-repo --config "my ${escapedDoubleQuote}--bogus${escapedDoubleQuote} config.json" doctor --allow-non-git`, []],
+    ["checks a real flag after an escaped quoted config path", `gpt-repo doctor --config "my ${escapedDoubleQuote}--bogus${escapedDoubleQuote} config.json" --local`, ["skill references unknown CLI flag --local"]],
+  ])("masks escaped config quotes and preserves following flags (%s)", (_label, commandText, expectedUnknownFlags) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(commandText, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures.filter(failure => failure.startsWith("skill references unknown CLI flag")))
+      .toEqual(expectedUnknownFlags);
+  });
+
+  it("rejects an unterminated escaped quoted config path", () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(`gpt-repo --config "my ${escapedDoubleQuote}--bogus config.json doctor`, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill has a malformed quoted --config path");
+  });
+
   it.each([
     ["Markdown table cells", "|gpt-repo doctro|diagnostics|", "unknown CLI command doctro"],
     ["escaped HTML closing tags", "&lt;/gpt-repo doctro&gt;", "unknown CLI command doctro"],

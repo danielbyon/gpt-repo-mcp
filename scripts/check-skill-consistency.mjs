@@ -256,7 +256,7 @@ function skillReferences(root) {
       )
       // Keep the quoted config path as one argument and out of flag scanning.
       .replace(
-        /(?<![\w./-])(--config(?:[ \t]+|=))(?:"[^"\r\n]+"|'[^'\r\n]+')/g,
+        /(?<![\w./-])(--config(?:[ \t]+|=))(?:"(?:[^"\\\r\n]|\\.)+"|'[^'\r\n]+')/g,
         "$1PATH"
       );
     for (const match of cliText.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+--config(?:[ \t]+|=)(\S+)(?:[ \t]+(\S+))?/g)) {

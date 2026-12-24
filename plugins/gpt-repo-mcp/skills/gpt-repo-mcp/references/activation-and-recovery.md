@@ -30,7 +30,7 @@ accepted background jobs.
 | Indeterminate persistence | The CLI made no activation attempt. Inspect saved state before retrying. Do not guess a rollback. |
 | Confirmed save with staging-cleanup warning | Preserve the save, report the warning, and let activation continue. |
 | Conflict or not published | No save or activation occurred. Resolve the reported conflict before issuing a new command. |
-| Saved and accepted | Verify the selected PID, accepted generation and fingerprint, the validated saved fingerprint, and the intended registration. Consumer verifies at first use. |
+| Saved and accepted | Verify the selected writer's PID, accepted generation and fingerprint, the validated saved fingerprint, and the intended registration. Acceptance applies only to the selected writer; the consumer verifies the edit at first use. |
 | Offline save with no live writer | Activation was not attempted. Preserve the edit, inspect the intended reader with targeted status, and reload that PID only after validating the saved state. |
 | Multiple matching writers | No mutation was sent or saved. Identify the intended instance before issuing a new command. |
 | Discovery failure or explicit unavailable or mismatched PID | No offline fallback is attempted. Resolve the target and inspect saved state before another action. |
@@ -43,6 +43,11 @@ accepted background jobs.
 - Never retry a mutation blindly. Inspect the saved and active state, and
   recover an already saved edit with a targeted reload rather than repeating
   add or remove.
+- An accepted write confirms the selected writer only. If another PID is the
+  intended reader, inspect it with `gpt-repo config status --instance <PID>`.
+  Reload that PID with `gpt-repo config reload --instance <PID>` only when its
+  accepted fingerprint differs from the validated saved edit, then verify the
+  intended registration and the edit at first use.
 - Never automatically roll back a confirmed save after an activation failure.
   Rollback is a separately authorized mutation, and a speculative rollback can
   overwrite unrelated edits.
