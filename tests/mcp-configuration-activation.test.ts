@@ -1292,7 +1292,7 @@ expect((newProjectBrief.structuredContent as { languages: string[] }).languages)
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await httpApp.dispose();
-    await rm(fixture.directory, { recursive: true, force: true });
+    await rm(fixture.directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
   }
 }, 60_000);
 
