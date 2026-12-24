@@ -154,6 +154,62 @@ function readText(root, relativePath) {
   return readFileSync(join(root, relativePath), "utf8");
 }
 
+function isInsideFencedCode(markdown, position) {
+  let activeFence = null;
+  for (const line of markdown.slice(0, position).split(/\r?\n/)) {
+    const match = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (!match) {
+      continue;
+    }
+    const marker = match[1];
+    if (activeFence === null) {
+      activeFence = marker;
+    } else if (marker[0] === activeFence[0] && marker.length >= activeFence.length) {
+      activeFence = null;
+    }
+  }
+  return activeFence !== null;
+}
+
+function isTableDelimiter(line) {
+  const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|");
+  return cells.length > 1 && cells.every(cell => /^\s*:?-{3,}:?\s*$/.test(cell));
+}
+
+/** Checks whether a command sits in a Markdown table row outside fenced examples. */
+function isMarkdownTableRow(markdown, position) {
+  if (isInsideFencedCode(markdown, position)) {
+    return false;
+  }
+  const lineStart = markdown.lastIndexOf("\n", position - 1) + 1;
+  const lineEnd = markdown.indexOf("\n", position);
+  const line = markdown.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  if (!/(?<!\\)\|/.test(line)) {
+    return false;
+  }
+  if (/^\s*\|/.test(line) || /\|\s*$/.test(line)) {
+    return true;
+  }
+
+  const precedingLines = markdown.slice(0, lineStart).split(/\r?\n/);
+  if (precedingLines.at(-1) === "") {
+    precedingLines.pop();
+  }
+  for (let index = precedingLines.length - 1; index >= 0; index -= 1) {
+    const precedingLine = precedingLines[index];
+    if (!precedingLine.trim()) {
+      return false;
+    }
+    if (isTableDelimiter(precedingLine)) {
+      return true;
+    }
+    if (!/(?<!\\)\|/.test(precedingLine)) {
+      return false;
+    }
+  }
+  return false;
+}
+
 /** Collects MCP tool names and CLI references mentioned in skill markdown. */
 function skillReferences(root) {
   const files = [
@@ -187,10 +243,17 @@ function skillReferences(root) {
       }
       toolNames.add(name);
     }
-    // Join indented soft wraps so command names and their arguments stay together.
+    // Join indented prose wraps; list, table, and fenced rows keep their boundaries.
     // Keep blank lines intact because they end a documented invocation.
-    const cliText = text
-      .replace(/^([^\r\n]*\S)[ \t]*\r?\n(?=[ \t]+(?!(?:[-+*]|\d+[.)])[ \t]+)\S)/gm, "$1 ")
+    const normalizedText = text.replace(/&lt;\/(?=(?:connect-gpt|gpt-repo)\b)/gi, " ");
+    const cliText = normalizedText
+      .replace(
+        /^([^\r\n]*\S)[ \t]*\r?\n(?=[ \t]+(?!(?:[-+*]|\d+[.)])[ \t]+)(?!(?:`{3,}|~{3,}))\S)/gm,
+        (match, previousLine, offset) => {
+          const nextLineStart = offset + match.length;
+          return isMarkdownTableRow(normalizedText, nextLineStart) ? match : `${previousLine} `;
+        }
+      )
       // Keep the quoted config path as one argument and out of flag scanning.
       .replace(
         /(?<![\w./-])((?:connect-gpt|gpt-repo)\s+--config(?:[ \t]+|=))(?:"[^"\r\n]+"|'[^'\r\n]+')(?=\s)/g,
@@ -201,7 +264,7 @@ function skillReferences(root) {
         cliSyntaxFailures.add("skill has a malformed quoted --config path");
       }
     }
-    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*])/g)];
+    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;)/g)];
     for (const match of cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)\s+--config[^\r\n]*\r?\n[ \t]*\r?\n/g)) {
       if (!commands.some(command => command.index === match.index)) {
         cliSyntaxFailures.add(`skill separates ${match[1]} from a CLI command with a paragraph break`);
@@ -217,9 +280,18 @@ function skillReferences(root) {
       const normalized = paragraphBreak.test(reference) ? reference : reference.replace(/\s+/g, " ");
       cliTokens.add(normalized);
       // Stop at the next command or paragraph boundary, including after positional args.
-      const tail = cliText.slice(match.index + match[0].length, commands[index + 1]?.index);
-      const [paragraph] = tail.split(/\r?\n[ \t]*\r?\n/, 1);
-      const [args] = paragraph.split(/\r?\n(?=[ \t]*(?:[-+*]|\d+[.)])[ \t]+)/, 1);
+      const tableRow = isMarkdownTableRow(cliText, match.index);
+      const lineEnd = cliText.indexOf("\n", match.index);
+      const nextCommand = commands[index + 1]?.index ?? cliText.length;
+      const tailEnd = tableRow && lineEnd !== -1 ? Math.min(lineEnd, nextCommand) : nextCommand;
+      const tail = cliText.slice(match.index + match[0].length, tailEnd);
+      // A pipe ends the invocation only when the command is in a table row.
+      const [cell] = tableRow
+        ? tail.split(/(?<!\\)\|/, 1)
+        : [tail];
+      const [paragraph] = cell.split(/\r?\n[ \t]*\r?\n/, 1);
+      const [fencedContent] = paragraph.split(/\r?\n[ \t]{0,3}(?:`{3,}|~{3,})/, 1);
+      const [args] = fencedContent.split(/\r?\n(?=[ \t]*(?:[-+*]|\d+[.)])[ \t]+)/, 1);
       cliInvocations.push({
         command: normalized,
         flags: [...args.matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => flag[0])

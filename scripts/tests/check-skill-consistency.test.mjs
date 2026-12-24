@@ -265,6 +265,68 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toEqual([expect.stringMatching(expected)]);
   });
 
+  it("keeps a wrapped quoted config path with a pipe and checks the following command", () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot('gpt-repo --config\n  "my|config.json" doctro', { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill references unknown CLI command doctro");
+  });
+
+  it.each([
+    ["Markdown table cells", "|gpt-repo doctro|diagnostics|", "unknown CLI command doctro"],
+    ["escaped HTML closing tags", "&lt;/gpt-repo doctro&gt;", "unknown CLI command doctro"],
+    ["longer command prefixes", "|gpt-repo doctor2|", "unknown CLI command doctor2"],
+  ])("checks commands at %s boundaries", (_label, skillText, expected) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toContain(`skill references ${expected}`);
+  });
+
+  it.each([
+    ["description in next cell", "|gpt-repo doctor|The --instance option selects a server.|", false],
+    ["invalid option in invocation cell", "|gpt-repo doctor --instance 7|diagnostics|", true],
+    ["description in an unwrapped table cell", "Command | Description\n------- | -----------\ngpt-repo doctor | See --instance", false],
+    ["invalid option in an unwrapped invocation cell", "Command | Description\n------- | -----------\ngpt-repo doctor --instance 7 | diagnostics", true],
+    ["first cell of the next row", "Command | Description\n------- | -----------\nGuide | gpt-repo doctor\n  --instance 7 | Notes", false],
+  ])("bounds invocation flags to a Markdown table cell (%s)", (_label, skillText, invalid) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures.some(failure => failure.includes("CLI flag --instance is not valid for doctor"))).toBe(invalid);
+  });
+
+  it.each([
+    ["prose after an indented close", [String.fromCharCode(96).repeat(3) + "sh", "gpt-repo doctor", "  " + String.fromCharCode(96).repeat(3), "The --instance option selects a server."].join("\n"), false],
+    ["an invalid option inside the example", [String.fromCharCode(96).repeat(3) + "sh", "gpt-repo doctor --instance 7", String.fromCharCode(96).repeat(3)].join("\n"), true],
+  ])("limits options to the fenced example (%s)", (_label, skillText, invalid) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures.some(failure => failure.includes("CLI flag --instance is not valid for doctor"))).toBe(invalid);
+  });
+
+  it("keeps shell pipes inside a fenced argument when checking command flags", () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const skillText = [
+      String.fromCharCode(96).repeat(3) + "sh",
+      "gpt-repo remove 'office|lab' --allow-non-git",
+      String.fromCharCode(96).repeat(3),
+    ].join("\n");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("CLI flag --allow-non-git is not valid for remove");
+  });
+
   it("rejects an unterminated quoted path and a command separated from its path by a paragraph", () => {
     const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
     const root = makeRoot('gpt-repo --config "unfinished\nconnect-gpt --config="my config.json"\n\ndoctor', { cliSource });
