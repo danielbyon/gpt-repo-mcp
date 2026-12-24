@@ -1,3 +1,4 @@
+import { normalizeRepoId } from "../config/registry-mutation.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -99,7 +100,10 @@ export class ConfigurationRevisionStore {
   private readonly codeIntelligence: CodeIntelligenceService | undefined;
   private readonly initializedRestartSettings: RestartSettings | undefined;
   private state: ConfigurationRevisionState;
-  private reloadTail: Promise<void> = Promise.resolve();
+  // Track only current exact targets and normalized fallback groups. Reusing
+  // an absent ID starts a new lifetime even when the root is identical.
+  private readonly changedAt = new Map<string, number>();
+  private operationTail: Promise<void> = Promise.resolve();
 
   constructor(options: ConfigurationRevisionStoreOptions) {
     this.configPath = options.configPath;
@@ -149,13 +153,44 @@ export class ConfigurationRevisionStore {
         throw error;
       }
     };
-    const operation = this.reloadTail.then(reload, reload);
-    this.reloadTail = operation.then(() => undefined, () => undefined);
+    return this.enqueue(reload);
+  }
+
+  /** Keep the read, edit, save and activation together with respect to reloads. */
+  mutate<T>(operation: (activate: (bytes: Buffer) => Promise<ConfigurationRevisionState>) => Promise<T>): Promise<T> {
+    const path = this.configPath;
+    if (!path) return Promise.reject(new Error("No configuration file is bound."));
+    return this.enqueue(() => operation(async (bytes) => {
+      try {
+        return await this.acceptCandidate(path, bytes);
+      } catch (error) {
+        this.state = freezeState({ ...this.state, lastReloadOutcome: "rejected" });
+        throw error;
+      }
+    }));
+  }
+
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const operation = this.operationTail.then(work);
+    this.operationTail = operation.then(() => undefined, () => undefined);
     return operation;
+  }
+
+  drain(): Promise<void> {
+    return this.operationTail;
+  }
+
+  canRemove(requested: string, matched: string, generation: number): boolean {
+    const key = requested === matched ? "exact:" + matched : "group:" + normalizeRepoId(requested);
+    return generation <= this.state.effectiveHotRevision.generation && (this.changedAt.get(key) ?? 1) <= generation;
   }
 
   private async reloadCandidate(configPath: string): Promise<ConfigurationRevisionState> {
     const bytes = Buffer.from(await this.readCandidateBytes(configPath));
+    return this.acceptCandidate(configPath, bytes);
+  }
+
+  private async acceptCandidate(configPath: string, bytes: Buffer): Promise<ConfigurationRevisionState> {
     const candidate = freezeCandidate(await this.prepareCandidate(bytes, configPath));
     const current = this.state;
     const sameHotConfiguration = current.effectiveHotRevision.runtimeContext.registry.hasSameHotConfiguration(candidate.registry);
@@ -174,6 +209,14 @@ export class ConfigurationRevisionStore {
       pendingRestart: pendingRestart(this.initializedRestartSettings, candidate.restartSettings),
       lastReloadOutcome: "accepted"
     });
+    if (!sameHotConfiguration) {
+      const previous = removalTargets(current.acceptedCandidate.registry);
+      const targets = removalTargets(candidate.registry);
+      for (const key of this.changedAt.keys()) if (!targets.has(key)) this.changedAt.delete(key);
+      for (const [id, entries] of targets) {
+        if (!isDeepStrictEqual(previous.get(id), entries)) this.changedAt.set(id, effectiveHotRevision.generation);
+      }
+    }
     this.state = next;
     return next;
   }
@@ -267,4 +310,19 @@ function freezeCandidate(candidate: ConfigurationCandidate): ConfigurationCandid
       ? { restartSettings: Object.freeze({ ...candidate.restartSettings }) }
       : {})
   });
+}
+
+// Legacy removals may resolve a normalized ID when no exact match exists.
+// A change to that set of candidates invalidates an earlier selection.
+function removalTargets(registry: RootRegistry) {
+  const groups = new Map<string, string[][]>();
+  for (const repo of registry.list()) {
+    const entry = [repo.repo_id, repo.root];
+    groups.set("exact:" + repo.repo_id, [entry]);
+    const key = "group:" + normalizeRepoId(repo.repo_id);
+    const entries = groups.get(key) ?? [];
+    entries.push(entry);
+    groups.set(key, entries);
+  }
+  return groups;
 }

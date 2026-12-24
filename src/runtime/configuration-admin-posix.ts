@@ -9,7 +9,7 @@ import type { ConfigurationAdminDiscoveryRecord } from "./configuration-admin-cl
 import { ConfigurationAdminIpcError } from "./configuration-admin-error.js";
 import {
   CONFIGURATION_ADMIN_PROTOCOL_VERSION,
-  MAX_CONFIGURATION_ADMIN_FRAME_BYTES,
+  MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES,
   decodeAdminFrame,
   encodeAdminFrame,
   parseAdminRequest,
@@ -163,6 +163,7 @@ export async function requestPosixConfigurationAdmin(
   } catch (error) {
     throw asIpcError(error, "IPC_UNAVAILABLE", "pre-dispatch", "The administrative endpoint is unavailable.");
   }
+  const mutating = request.operation === "reload" || request.operation === "mutate";
   const statusDeadlineAt = request.operation === "status"
     ? transactionStartedAt + STATUS_RESPONSE_TIMEOUT_MS
     : undefined;
@@ -176,7 +177,7 @@ export async function requestPosixConfigurationAdmin(
       statusDeadlineAt ?? Number.POSITIVE_INFINITY
     );
     let deadlineTimer: ReturnType<typeof setTimeout>;
-    const phase = (): "pre-dispatch" | "indeterminate" => request.operation === "reload" && dispatched
+    const phase = (): "pre-dispatch" | "indeterminate" => mutating && dispatched
       ? "indeterminate"
       : "pre-dispatch";
 
@@ -213,10 +214,11 @@ export async function requestPosixConfigurationAdmin(
     socket.on("connect", () => {
       if (deadlineExpired()) return;
       try {
-        if (request.operation === "reload" || request.operation === "status") {
-          if (request.operation === "reload") dispatched = true;
-          if (request.operation === "reload") armDeadline(RELOAD_ACK_TIMEOUT_MS);
-          else if (statusDeadlineAt !== undefined) armDeadlineAt(statusDeadlineAt);
+        if (mutating) {
+          dispatched = true;
+          armDeadline(RELOAD_ACK_TIMEOUT_MS);
+        } else if (statusDeadlineAt !== undefined) {
+          armDeadlineAt(statusDeadlineAt);
         }
         socket.end(frame);
       } catch {
@@ -226,7 +228,7 @@ export async function requestPosixConfigurationAdmin(
     socket.on("data", (chunk: Buffer) => {
       if (deadlineExpired()) return;
       received = Buffer.concat([received, chunk]);
-      if (received.byteLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 4) {
+      if (received.byteLength > MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES + 4) {
         fail("IPC_FRAME_TOO_LARGE", "The administrative response exceeded the frame limit.");
       }
     });
@@ -238,6 +240,7 @@ export async function requestPosixConfigurationAdmin(
         if (response.request_id !== request.request_id
           || (request.operation === "probe" && response.operation !== "probe_result")
           || (request.operation === "reload" && response.operation !== "reload_result")
+          || (request.operation === "mutate" && response.operation !== "mutate_result")
           || (request.operation === "status" && response.operation !== "status_result")) {
           throw new Error("The administrative response does not match its request.");
         }
@@ -296,7 +299,7 @@ async function serveConnection(
     const request = parseAdminRequest(requestValue);
     const operationDeadline = request.operation === "probe"
       ? frameDeadline
-      : request.operation === "reload"
+      : (request.operation === "reload" || request.operation === "mutate")
         ? performance.now() + RELOAD_ACK_TIMEOUT_MS
         : statusDeadline;
     const response = parseAdminResponse(await waitForDeadline(handle(request), operationDeadline, socket));
@@ -331,13 +334,13 @@ async function readSocketFrame(socket: Socket, deadlineAt: number): Promise<Buff
         return;
       }
       bytes = Buffer.concat([bytes, chunk]);
-      if (bytes.byteLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 4) {
+      if (bytes.byteLength > MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES + 4) {
         fail();
         return;
       }
       if (bytes.byteLength >= 4) {
         const payloadLength = bytes.readUInt32BE(0);
-        if (payloadLength === 0 || payloadLength > MAX_CONFIGURATION_ADMIN_FRAME_BYTES
+        if (payloadLength === 0 || payloadLength > MAX_CONFIGURATION_ADMIN_TRANSPORT_FRAME_BYTES
           || bytes.byteLength > payloadLength + 4) fail();
       }
     };

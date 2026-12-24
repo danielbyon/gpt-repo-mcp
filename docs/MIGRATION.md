@@ -50,12 +50,25 @@ resolve normally, and missing parent directories are created.
 
 ## Add and remove activation
 
-`add` and `remove` now request a reload after the config is saved. When no
-matching server is reachable, the save still succeeds and the CLI prints a
-manual reload or restart command. If several servers use the same source,
-specify `--instance <PID>` to select one. See [Setup](SETUP.md#reload-configuration)
-for the recovery steps and [Configuration publication](CONFIGURATION_PUBLICATION.md)
-for persistence outcomes.
+Upgrade the CLI, server and packaged native helpers together. The first
+server to acquire a registry's lock owns add and remove. Other instances
+remain readers. Use `config status --instance <PID>` to identify the writer.
+A targeted edit now fails before saving if the PID is wrong, unreachable or
+a reader. Untargeted edits select the writer automatically. Status and
+reload still need a PID when several servers match.
+
+Older CLIs, direct file copies and manual editors can overwrite a newer
+registry because they bypass the lock. Pause those writers throughout the
+upgrade. Use manual editing only with the owner's exclusive coordination.
+A reachable older server cannot accept queued edits. Missing discovery
+records cannot rule out an older writer. The owner controls server lifecycle.
+
+The JSON schema and add modes are unchanged. Never remove and re-add a root
+to change its permissions. A future permission change would need to update
+the existing registration in place and fail if it had been removed.
+
+See [publication and recovery](CONFIGURATION_PUBLICATION.md) for offline
+ownership, saved fingerprints and uncertain acknowledgements.
 
 ## Tool-name changes
 

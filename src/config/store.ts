@@ -1,10 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { isNotFoundError } from "../runtime/fs-helpers.js";
-import {
-  publishConfiguration,
-  type ConfigurationPublicationOutcome
-} from "../runtime/configuration-publisher.js";
 import { RepoReaderConfigSchema, type RepoReaderConfig } from "./schema.js";
 
 /** Preserves GPT_REPO_CONFIG precedence, including when its value is empty. */
@@ -67,13 +63,4 @@ export async function loadConfig(configPath: string): Promise<RepoReaderConfig> 
 export async function readConfigDocument(configPath: string): Promise<unknown> {
   const raw = await readFile(configPath, "utf8");
   return JSON.parse(raw);
-}
-
-export async function writeConfigAtomic(
-  configPath: string,
-  config: RepoReaderConfig,
-  publish: typeof publishConfiguration = publishConfiguration
-): Promise<ConfigurationPublicationOutcome> {
-  const serialized = `${JSON.stringify(config, null, 2)}\n`;
-  return await publish(configPath, serialized);
 }

@@ -126,8 +126,13 @@ before dispatch. Windows control messages carry a connection ID, keeping
 concurrent responses and aborts attached to the pipe that sent each request.
 Connections and probes have a two-second absolute deadline. Reload
 acknowledgments have a 30-second absolute deadline.
-`ConfigurationRevisionStore` serializes configuration reads, validation, and
-publication.
+The private protocol also carries typed add and remove intents. A writer
+checks the selected instance and bound source before admitting an edit to
+the same FIFO queue as reloads. The native publisher owns the registry
+reservation throughout its session and reads a complete length-prefixed
+replacement before staging it. See [registry ownership](CONFIGURATION_PUBLICATION.md#concurrent-edits).
+An expired queue entry cannot start. Losing the response after dispatch
+requires reconciliation because publication may already be in progress.
 
 ## Data Flow
 

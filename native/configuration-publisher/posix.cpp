@@ -1,3 +1,4 @@
+#include "session.h"
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/acl.h>
@@ -51,7 +52,9 @@ struct AclHandle {
 
 enum class Outcome { kReady, kPublished, kPublishedCleanupWarning, kNotPublished, kIndeterminate };
 
-void writeJson(Outcome outcome, const char *reason = nullptr) {
+struct Completed { int code; };
+
+[[noreturn]] void writeJson(Outcome outcome, const char *reason = nullptr) {
   const char *name = "indeterminate";
   int code = 3;
   switch (outcome) {
@@ -72,7 +75,7 @@ void writeJson(Outcome outcome, const char *reason = nullptr) {
   }
   std::puts("}");
   std::fflush(stdout);
-  std::exit(code);
+  throw Completed{code};
 }
 
 bool isRegularFileOrMissing(const std::string &path, struct stat *information, bool &exists) {
@@ -319,7 +322,7 @@ void validate(const std::string &path) {
   writeJson(Outcome::kReady);
 }
 
-void publish(const std::string &path) {
+void publish(const std::string &path, const std::string *frame = nullptr) {
   const std::filesystem::path destination(path);
   std::error_code filesystemError;
   std::filesystem::create_directories(destination.parent_path(), filesystemError);
@@ -414,15 +417,22 @@ void publish(const std::string &path) {
     writeJson(Outcome::kNotPublished, "The private staging directory access could not be verified.");
   }
 
-  char inputBuffer[64 * 1024];
-  for (;;) {
-    const ssize_t count = read(STDIN_FILENO, inputBuffer, sizeof(inputBuffer));
-    if (count < 0 && errno == EINTR) continue;
-    if (count < 0 || (count > 0 && !writeAll(stagedFd.value, inputBuffer, static_cast<size_t>(count)))) {
+  if (frame) {
+    if (!writeAll(stagedFd.value, frame->data(), frame->size())) {
       std::filesystem::remove_all(stageDirectory, filesystemError);
-      writeJson(Outcome::kNotPublished, "Configuration bytes could not be written to the protected staging file.");
+      writeJson(Outcome::kNotPublished, "Cannot stage the complete configuration.");
     }
-    if (count == 0) break;
+  } else {
+    char inputBuffer[64 * 1024];
+    for (;;) {
+      const ssize_t count = read(STDIN_FILENO, inputBuffer, sizeof(inputBuffer));
+      if (count < 0 && errno == EINTR) continue;
+      if (count < 0 || (count > 0 && !writeAll(stagedFd.value, inputBuffer, static_cast<size_t>(count)))) {
+        std::filesystem::remove_all(stageDirectory, filesystemError);
+        writeJson(Outcome::kNotPublished, "Configuration bytes could not be written to the protected staging file.");
+      }
+      if (count == 0) break;
+    }
   }
   if (fsync(stagedFd.value) != 0) {
     std::filesystem::remove_all(stageDirectory, filesystemError);
@@ -505,10 +515,56 @@ void publish(const std::string &path) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3 || (std::strcmp(argv[1], "--validate") != 0 && std::strcmp(argv[1], "--publish") != 0)) {
-    writeJson(Outcome::kNotPublished, "The configuration publisher received invalid arguments.");
+  try {
+    if (argc != 3 || argv[2][0] != '/')
+      writeJson(Outcome::kNotPublished, "Expected an operation and absolute path.");
+    const std::string path(argv[2]);
+    if (std::strcmp(argv[1], "--validate") == 0) validate(path);
+    if (std::strcmp(argv[1], "--publish") == 0) publish(path);
+    const bool offline = std::strcmp(argv[1], "--offline") == 0;
+    if (!offline && std::strcmp(argv[1], "--own") != 0)
+      writeJson(Outcome::kNotPublished, "Unsupported configuration operation.");
+
+    const auto parent = std::filesystem::path(path).parent_path();
+    std::error_code error;
+    std::filesystem::create_directories(parent, error);
+    if (error || !isLocalFilesystem(parent.string()))
+      writeJson(Outcome::kNotPublished, "Cannot establish local registry ownership.");
+
+    // Never unlink the sibling. Replacement changes the registry inode, and
+    // unlinking a locked file would allow a second owner on a different inode.
+    const std::string lockPath = path + ".gpt-repo.lock";
+    FileDescriptor lock(open(lockPath.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600));
+    struct stat info{};
+    if (lock.value < 0 || fstat(lock.value, &info) != 0 || !S_ISREG(info.st_mode)
+        || info.st_uid != geteuid() || info.st_nlink != 1 || info.st_size != 0)
+      writeJson(Outcome::kNotPublished, "Cannot open the registry ownership file.");
+    // Byte zero reserves the registry for one server or a group of offline
+    // editors. Byte one admits exactly one of those editors before its read.
+    struct flock range{};
+    range.l_type = offline ? F_RDLCK : F_WRLCK;
+    range.l_whence = SEEK_SET;
+    range.l_len = 1;
+    if (fcntl(lock.value, F_SETLK, &range) != 0) {
+      if (errno != EACCES && errno != EAGAIN) writeJson(Outcome::kNotPublished, "Cannot lock the registry.");
+      std::puts("{\"outcome\":\"busy\"}");
+      return 2;
+    }
+    if (offline) {
+      range.l_type = F_WRLCK;
+      range.l_start = 1;
+      if (fcntl(lock.value, F_SETLKW, &range) != 0)
+        writeJson(Outcome::kNotPublished, "Cannot acquire exclusive offline ownership.");
+    }
+    return servePublisher([&](const std::string &bytes) {
+      try {
+        struct stat current{};
+        if (lstat(lockPath.c_str(), &current) != 0 || info.st_dev != current.st_dev || info.st_ino != current.st_ino)
+          writeJson(Outcome::kNotPublished, "The registry ownership path changed.");
+        publish(path, &bytes);
+      } catch (const Completed &) { /* response flushed */ }
+    });
+  } catch (const Completed &result) {
+    return result.code;
   }
-  if (argv[2][0] != '/') writeJson(Outcome::kNotPublished, "The configuration path must be absolute.");
-  if (std::strcmp(argv[1], "--validate") == 0) validate(argv[2]);
-  publish(argv[2]);
 }

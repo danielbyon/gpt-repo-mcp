@@ -7,6 +7,8 @@ import {
   responseMatchesReloadEndpoint,
   responseMatchesReloadRequest,
   responseMatchesStatusRequest,
+  type RegistryMutation,
+  type RegistryMutationResult,
   type ConfigurationAdminProbeResponse,
   type ConfigurationAdminReloadRequest,
   type ConfigurationAdminReloadResponse,
@@ -190,7 +192,19 @@ export async function statusConfigurationAdmin(options: {
       "The responding server identity did not match the selected status target."
     );
   }
-  return response;
+  let writer: boolean | undefined;
+  try {
+    const role = await probeConfigurationAdminRecord(target.record, true);
+    if (probeMatchesRecord(target.record, role)
+      && role.source_identity.status === expectedSourceIdentity.status
+      && (role.source_identity.status !== "available" || expectedSourceIdentity.status === "available"
+        && configurationSourcesMatch(role.source_identity, expectedSourceIdentity))) {
+      writer = role.registry_writer;
+    }
+  } catch {
+    // Legacy servers keep their v1 status path. Their writer role is unknown.
+  }
+  return writer === undefined ? response : { ...response, registry_writer: writer };
 }
 
 /** Selects a live server only after its endpoint confirms PID, instance, and source identity. */
@@ -243,6 +257,7 @@ async function selectTarget(options: {
   records: readonly ConfigurationAdminDiscoveryRecord[];
   instancePid?: number;
   probe: (record: ConfigurationAdminDiscoveryRecord) => Promise<ConfigurationAdminProbeResult>;
+  writerOnly?: boolean;
   matchesSource: (identity: ConfigurationSourceIdentity) => boolean;
 }): Promise<ConfigurationAdminTarget> {
   const records = options.records.filter((record) => options.instancePid === undefined || record.server_pid === options.instancePid);
@@ -253,12 +268,30 @@ async function selectTarget(options: {
   const probed = await Promise.all(records.map(async (record) => {
     try {
       const result = await options.probe(record);
-      if (!probeMatchesRecord(record, result)) return { record, result: undefined, error: undefined };
+      if (!probeMatchesRecord(record, result)) {
+        return {
+          record,
+          result: undefined,
+          error: new ConfigurationAdminIpcError(
+            "IPC_IDENTITY_CHANGED",
+            "pre-dispatch",
+            "The administrative probe did not match its discovered endpoint identity.",
+            record.server_pid
+          )
+        };
+      }
       return { record, result, error: undefined };
     } catch (error) {
       return { record, result: undefined, error };
     }
   }));
+  // A reachable but unverified endpoint cannot justify an offline edit.
+  const unverifiedProbeError = probed.find((entry) =>
+    entry.error instanceof ConfigurationAdminIpcError &&
+    (entry.error.code === "IPC_IDENTITY_CHANGED"
+      || entry.error.code === "IPC_BAD_RESPONSE"
+      || entry.error.code === "WINDOWS_HELPER_BAD_RESPONSE")
+  )?.error;
 
   const live = probed.filter((entry): entry is typeof entry & { result: ConfigurationAdminProbeResult } => entry.result !== undefined);
   if (live.length === 0 && options.instancePid !== undefined) {
@@ -269,9 +302,10 @@ async function selectTarget(options: {
     throw new ConfigurationAdminTargetError("INSTANCE_UNAVAILABLE", `Server PID ${options.instancePid} could not be verified at its discovered endpoint.`);
   }
 
-  const matching = live.filter((entry) => options.matchesSource(entry.result.source_identity));
+  let matching = live.filter((entry) => options.matchesSource(entry.result.source_identity));
 
   if (matching.length === 0) {
+    if (options.writerOnly && unverifiedProbeError) throw unverifiedProbeError;
     if (options.instancePid !== undefined && live.length > 0) {
       throw new ConfigurationAdminTargetError(
         "SOURCE_MISMATCH",
@@ -284,6 +318,32 @@ async function selectTarget(options: {
     );
   }
 
+  if (options.writerOnly) {
+    const roles = await Promise.all(matching.map(async (entry) => {
+      try {
+        const role = await probeConfigurationAdminRecord(entry.record, true);
+        if (role.registry_writer === undefined
+          || !probeMatchesRecord(entry.record, role)
+          || !configurationSourcesMatch(role.source_identity, entry.result.source_identity)
+          || role.effective_generation < entry.result.effective_generation) {
+          throw new Error("The registry role response did not match the verified server and source.");
+        }
+        // Keep the discovery generation for removal fencing; the role probe only supplies authority.
+        return { ...entry, registryWriter: role.registry_writer };
+      } catch {
+        throw new Error("A matching server has an unknown registry role. No edit or offline save was attempted.");
+      }
+    }));
+    matching = roles
+      .filter(({ registryWriter }) => registryWriter)
+      .map(({ record, result }) => ({ record, result, error: undefined }));
+    if (!matching.length) {
+      if (unverifiedProbeError) throw unverifiedProbeError;
+      if (options.instancePid !== undefined) throw new Error("The selected server is a reader, not the registry writer.");
+      throw new ConfigurationAdminTargetError("NO_MATCHING_INSTANCE", "No reachable registry writer.");
+    }
+    if (matching.length > 1) throw new Error("Several servers claim registry ownership. No edit was dispatched.");
+  }
   if (options.instancePid === undefined && matching.length > 1) {
     const matchingPids = matching.map(({ record }) => record.server_pid);
     throw new ConfigurationAdminTargetError(
@@ -297,16 +357,23 @@ async function selectTarget(options: {
 }
 
 async function probeConfigurationAdminRecord(
-  record: ConfigurationAdminDiscoveryRecord
+  record: ConfigurationAdminDiscoveryRecord,
+  includeRegistryWriter = false
 ): Promise<ConfigurationAdminProbeResult> {
   const request = {
     protocol_version: 1 as const,
     request_id: randomUUID(),
-    operation: "probe" as const
+    operation: "probe" as const,
+    ...(includeRegistryWriter ? { include_registry_writer: true as const } : {})
   };
   const response = await sendConfigurationAdminRequest(record, request);
   if (response.operation !== "probe_result" || response.request_id !== request.request_id) {
-    throw new Error("The administrative probe response is invalid.");
+    throw new ConfigurationAdminIpcError(
+      "IPC_BAD_RESPONSE",
+      "pre-dispatch",
+      "The administrative probe response is invalid.",
+      record.server_pid
+    );
   }
   return response;
 }
@@ -320,4 +387,47 @@ function probeMatchesRecord(
     && result.server_pid === record.server_pid
     && result.instance_id === record.instance_id
     && (record.helper_pid === undefined || result.helper_pid === record.helper_pid);
+}
+
+/** Only a completed discovery with no writer can lead to an exclusive offline attempt. */
+export async function mutateConfigurationAdmin(
+  source: Extract<ConfigurationSourceIdentity, { status: "available" }>,
+  instancePid: number | undefined,
+  intent: RegistryMutation
+): Promise<{ serverPid: number; result: RegistryMutationResult } | undefined> {
+  const records = await readConfigurationAdminRecords();
+  let target: ConfigurationAdminTarget;
+  try {
+    target = await selectTarget({
+      records, instancePid, writerOnly: true, probe: probeConfigurationAdminRecord,
+      matchesSource: (identity) => configurationSourcesMatch(source, identity)
+    });
+  } catch (error) {
+    if (instancePid === undefined && error instanceof ConfigurationAdminTargetError &&
+        error.code === "NO_MATCHING_INSTANCE") return undefined;
+    throw error;
+  }
+  const { record, probe } = target;
+  const requestId = randomUUID();
+  try {
+    const response = await sendConfigurationAdminRequest(record, {
+      protocol_version: 1,
+      operation: "mutate",
+      request_id: requestId,
+      expected_server_pid: record.server_pid,
+      expected_instance_id: record.instance_id,
+      expected_source_identity: source,
+      observed_generation: probe.effective_generation,
+      intent
+    });
+    if (response.operation === "mutate_result" && response.request_id === requestId &&
+        response.server_pid === record.server_pid && response.instance_id === record.instance_id &&
+        response.helper_pid === record.helper_pid && configurationSourcesMatch(response.source_identity, source)) {
+      return { serverPid: record.server_pid, result: response.result };
+    }
+  } catch (error) {
+    if (error instanceof ConfigurationAdminIpcError && error.phase === "pre-dispatch") throw error;
+  }
+  throw new ConfigurationAdminIpcError("IPC_BAD_RESPONSE", "indeterminate",
+    "Cannot verify the registry writer's response.", record.server_pid);
 }
