@@ -441,7 +441,7 @@ function skillReferences(root, commandPaths = null) {
         cliSyntaxFailures.add("skill has a malformed quoted --config path");
       }
     }
-    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+(?:--config(?:[ \t]+|=)[^\s"']+\s+)?[A-Za-z][A-Za-z0-9-]*)?|[A-Za-z][A-Za-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;|<\/code>|&lt;\/code&gt;|&amp;lt;\/code&amp;gt;)/g)];
+    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?([cC][oO][nN][fF][iI][gG](?:\s+(?:--config(?:[ \t]+|=)[^\s"']+\s+)?[A-Za-z][A-Za-z0-9-]*)?|[A-Za-z][A-Za-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;|<\/code>|&lt;\/code&gt;|&amp;lt;\/code&amp;gt;)/g)];
     for (const match of cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)\s+--config[^\r\n]*\r?\n[ \t]*\r?\n/g)) {
       if (!commands.some(command => command.index === match.index)) {
         cliSyntaxFailures.add(`skill separates ${match[1]} from a CLI command with a paragraph break`);
@@ -458,11 +458,12 @@ function skillReferences(root, commandPaths = null) {
       const normalized = paragraphBreak.test(reference)
         ? normalizedReference
         : normalizedReference.replace(/\s+/g, " ");
+      const commandPathForClassification = normalizedReference.replace(/\s+/g, " ").toLowerCase();
       const nestedConfigOption = /^config\s+--config(?:[ \t]+|=)/.test(reference);
       const explicitConfigOption = afterConfig !== undefined || nestedConfigOption;
       const explicitConfigCommand = /^config [A-Za-z][A-Za-z0-9-]*$/.test(normalized);
       if (activeFence === null && commandPaths && normalized !== normalized.toLowerCase()
-          && !commandPaths.has(normalized.toLowerCase()) && !explicitConfigCommand
+          && !commandPaths.has(commandPathForClassification) && !explicitConfigCommand
           && !explicitConfigOption) {
         continue;
       }

@@ -179,6 +179,8 @@ describe("skill consistency command and tool extraction", () => {
     ["prose after an isolated CLI name", "Install gpt-repo\n\nRead the installation guide.", null],
     ["lowercase command after a paragraph break", "Run gpt-repo\n\ndoctor.", "skill separates gpt-repo from a CLI command with a paragraph break"],
     ["mixed-case command after a paragraph break", "Run gpt-repo\n\nDoctor.", "skill separates gpt-repo from a CLI command with a paragraph break"],
+    ["mixed-case config command after a paragraph break", "Run gpt-repo\n\nConfig status.", "skill separates gpt-repo from a CLI command with a paragraph break"],
+    ["paragraph break inside a config command path", "Run gpt-repo\n\nconfig\n\nStatus.", "skill separates gpt-repo from a CLI command with a paragraph break"],
     ["mixed-case typo in a fenced example", [String.fromCharCode(96).repeat(3) + "sh", "gpt-repo", "", "Doctro", String.fromCharCode(96).repeat(3)].join("\n"), "skill separates gpt-repo from a CLI command with a paragraph break"],
     ["mixed-case typo after an explicit config option", "Run gpt-repo --config ./repo.yaml\n\nDoctro.", "skill separates gpt-repo from a CLI command with a paragraph break"],
     ["lowercase typo after an explicit config option", "Run gpt-repo --config ./repo.yaml\n\ndoctro.", "skill separates gpt-repo from a CLI command with a paragraph break"],
