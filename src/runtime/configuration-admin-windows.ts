@@ -25,7 +25,9 @@ const RELOAD_ACKNOWLEDGMENT_TIMEOUT_MS = 30_000;
 const STATUS_RESPONSE_TIMEOUT_MS = RELOAD_ACKNOWLEDGMENT_TIMEOUT_MS;
 const SHUTDOWN_TIMEOUT_MS = 2_000;
 const MAX_DISCOVERY_BYTES = 1_048_576;
-const MAX_CONTROL_LINE_BYTES = Math.ceil((MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 4) * 4 / 3) + 16;
+const MAX_ENCODED_FRAME_BYTES = 4 * Math.ceil((MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 4) / 3);
+// Native REQUEST lines carry a decimal DWORD PID and ULONGLONG sequence.
+const MAX_CONTROL_LINE_BYTES = "REQUEST\t4294967295-18446744073709551615\t".length + MAX_ENCODED_FRAME_BYTES;
 const MAX_HELPER_CREATION_TIME = "18446744073709551615";
 
 const HelperCreationTimeSchema = z.string().max(20).regex(/^[1-9][0-9]*$/)
@@ -111,17 +113,23 @@ export async function requestWindowsConfigurationAdmin(
     throw asIpcError(error, "WINDOWS_HELPER_UNAVAILABLE", "pre-dispatch", "The local administrative helper is unavailable.");
   }
 
-  const frame = encodeAdminFrame(request);
+  const isMutation = request.operation === "reload" || request.operation === "mutate";
+  let frame: Buffer;
+  try {
+    frame = encodeAdminFrame(request);
+  } catch (error) {
+    throw asIpcError(error, "IPC_FRAME_INVALID", "pre-dispatch", "The request exceeds the administrative frame limit.");
+  }
   const timeoutMs = request.operation === "probe"
     ? PROBE_TIMEOUT_MS
-    : request.operation === "reload" ? RELOAD_ACKNOWLEDGMENT_TIMEOUT_MS : STATUS_RESPONSE_TIMEOUT_MS;
+    : isMutation ? RELOAD_ACKNOWLEDGMENT_TIMEOUT_MS : STATUS_RESPONSE_TIMEOUT_MS;
   const nativeTimeoutMs = statusDeadlineAt === undefined
     ? timeoutMs
     : Math.floor(statusDeadlineAt - performance.now());
   const timeoutMessage = request.operation === "status"
     ? "The native status request timed out before a snapshot was returned."
-    : request.operation === "reload"
-      ? "The reload may have run, but the native helper timed out."
+    : isMutation
+      ? "The operation may have run, but the native helper timed out."
       : "The native probe timed out.";
   if (nativeTimeoutMs <= 0) {
     throw ipcError("WINDOWS_HELPER_TIMEOUT", "pre-dispatch", timeoutMessage);
@@ -135,19 +143,18 @@ export async function requestWindowsConfigurationAdmin(
   ], frame, {
     timeoutMs: nativeTimeoutMs,
     maximumOutputBytes: MAX_CONFIGURATION_ADMIN_FRAME_BYTES + 64,
-    mutation: request.operation === "reload",
+    mutation: isMutation,
     absoluteDeadlineAt: statusDeadlineAt,
     timeoutMessage
   });
-  const isReload = request.operation === "reload";
   const isStatus = request.operation === "status";
   const markerEnd = output.indexOf(0x0a);
   if (markerEnd < 0) {
     throw ipcError(
       "WINDOWS_HELPER_OUTCOME_UNKNOWN",
-      request.operation === "reload" ? "indeterminate" : "pre-dispatch",
-      isReload
-        ? "The reload may have run, but the native helper did not report its outcome."
+      isMutation ? "indeterminate" : "pre-dispatch",
+      isMutation
+        ? "The operation may have run, but the native helper did not report its outcome."
         : isStatus
           ? "The native helper did not return a status snapshot before the deadline."
           : "The native probe did not return a response."
@@ -166,12 +173,12 @@ export async function requestWindowsConfigurationAdmin(
     );
   }
   if (marker === "INDETERMINATE") {
-    const phase = request.operation === "reload" ? "indeterminate" : "pre-dispatch";
+    const phase = isMutation ? "indeterminate" : "pre-dispatch";
     throw ipcError(
       "WINDOWS_PIPE_INDETERMINATE",
       phase,
-      isReload
-        ? "The reload may have run, but the native helper could not confirm the response."
+      isMutation
+        ? "The operation may have run, but the native helper could not confirm the response."
         : isStatus
           ? "The native helper could not confirm the status response."
           : "The native helper could not confirm the probe response."
@@ -180,9 +187,9 @@ export async function requestWindowsConfigurationAdmin(
   if (marker !== "RESPONSE") {
     throw ipcError(
       "WINDOWS_HELPER_OUTCOME_UNKNOWN",
-      request.operation === "reload" ? "indeterminate" : "pre-dispatch",
-      isReload
-        ? "The reload may have run, but the native helper returned no valid outcome."
+      isMutation ? "indeterminate" : "pre-dispatch",
+      isMutation
+        ? "The operation may have run, but the native helper returned no valid outcome."
         : isStatus
           ? "The native helper returned no valid status outcome."
           : "The native probe returned an invalid outcome."
@@ -194,6 +201,7 @@ export async function requestWindowsConfigurationAdmin(
     if (response.request_id !== request.request_id
       || (request.operation === "probe" && response.operation !== "probe_result")
       || (request.operation === "reload" && response.operation !== "reload_result")
+      || (request.operation === "mutate" && response.operation !== "mutate_result")
       || (request.operation === "status" && response.operation !== "status_result")) {
       throw new Error("Uncorrelated response.");
     }
@@ -201,9 +209,9 @@ export async function requestWindowsConfigurationAdmin(
   } catch {
     throw ipcError(
       "WINDOWS_HELPER_BAD_RESPONSE",
-      request.operation === "reload" ? "indeterminate" : "pre-dispatch",
-      isReload
-        ? "The reload may have run, but its response could not be verified."
+      isMutation ? "indeterminate" : "pre-dispatch",
+      isMutation
+        ? "The operation may have run, but its response could not be verified."
         : isStatus
           ? "The native status response could not be verified."
           : "The native probe response could not be verified."
@@ -235,8 +243,20 @@ export async function resolveWindowsConfigurationAdminHostPath(): Promise<string
   throw ipcError("WINDOWS_HELPER_UNAVAILABLE", "pre-dispatch", "The Windows administrative helper executable is missing.");
 }
 
+/** A pipe read may end before a newline or contain several complete requests. */
+export function consumeWindowsControlLines(buffer: Buffer, accept: (line: string) => void): Buffer | undefined {
+  let start = 0;
+  for (;;) {
+    const end = buffer.indexOf(0x0a, start);
+    if (end < 0) return buffer.length - start <= MAX_CONTROL_LINE_BYTES ? buffer.subarray(start) : undefined;
+    if (end - start > MAX_CONTROL_LINE_BYTES) return undefined;
+    accept(buffer.toString("utf8", start, end));
+    start = end + 1;
+  }
+}
+
 class WindowsHostProcess {
-  private bufferedOutput = Buffer.alloc(0);
+  private bufferedOutput: Buffer = Buffer.alloc(0);
   private readyRecord: ConfigurationAdminDiscoveryRecord | undefined;
   private readyResolve: ((record: ConfigurationAdminDiscoveryRecord) => void) | undefined;
   private readyReject: ((error: Error) => void) | undefined;
@@ -354,26 +374,13 @@ class WindowsHostProcess {
 
   private onOutput(chunk: Buffer): void {
     if (this.closed || this.failed) return;
-    this.bufferedOutput = Buffer.concat([this.bufferedOutput, chunk]);
-    if (this.bufferedOutput.byteLength > MAX_CONTROL_LINE_BYTES * 2) {
-      this.child.kill();
-      this.failBeforeReady("WINDOWS_HELPER_OUTPUT_TOO_LARGE");
-      return;
-    }
-    for (;;) {
-      const newline = this.bufferedOutput.indexOf(0x0a);
-      if (newline < 0) {
-        if (this.bufferedOutput.byteLength > MAX_CONTROL_LINE_BYTES) {
-          this.child.kill();
-          this.failBeforeReady("WINDOWS_HELPER_OUTPUT_TOO_LARGE");
-        }
-        return;
-      }
-      const line = this.bufferedOutput.subarray(0, newline).toString("utf8");
-      this.bufferedOutput = this.bufferedOutput.subarray(newline + 1);
+    const remainder = consumeWindowsControlLines(Buffer.concat([this.bufferedOutput, chunk]), (line) => {
+      if (this.failed) return;
       if (!this.readyRecord) this.acceptReadyLine(line);
       else this.acceptControlLine(line);
-    }
+    });
+    if (remainder === undefined) this.failHost("WINDOWS_HELPER_OUTPUT_TOO_LARGE");
+    else this.bufferedOutput = remainder;
   }
 
   private acceptControlLine(line: string): void {
@@ -627,7 +634,7 @@ function validateWindowsRecord(value: unknown): ConfigurationAdminDiscoveryRecor
 }
 
 function isCanonicalBase64(value: string): boolean {
-  return value.length > 0 && value.length <= MAX_CONTROL_LINE_BYTES
+  return value.length > 0 && value.length <= MAX_ENCODED_FRAME_BYTES
     && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
     && Buffer.from(value, "base64").toString("base64") === value;
 }

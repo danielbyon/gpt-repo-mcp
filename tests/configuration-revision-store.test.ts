@@ -1,3 +1,5 @@
+import { createRegistryWriter } from "../src/config/registry-mutation.js";
+import { acquireRegistryOwner } from "../src/runtime/configuration-publisher-process.js";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -278,6 +280,7 @@ test("keeps restart-only additions, removals, modifications, and reversions sepa
       instance_id: instanceId,
       source_identity: sourceIdentity,
       operation: "status_result",
+      registry_writer: false,
       accepted_candidate: {
         source_status: "available",
         source_sha256: options.fingerprint,
@@ -391,6 +394,7 @@ test("keeps restart-only additions, removals, modifications, and reversions sepa
       instance_id: instanceId,
       source_identity: sourceIdentity,
       operation: "status_result",
+      registry_writer: false,
       accepted_candidate: {
         source_status: "available",
         source_sha256: addedFingerprint,
@@ -578,3 +582,96 @@ function deferred<T>() {
   const promise = new Promise<T>((complete) => { resolve = complete; });
   return { promise, resolve };
 }
+
+test("a pending save fences reload and removal without invalidating independent edits", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "registry-order-"));
+  const path = join(directory, "config.json");
+  const old = join(directory, "old");
+  const added = join(directory, "added");
+  await Promise.all([mkdir(old), mkdir(added)]);
+  const bytes = Buffer.from(JSON.stringify(repositoryConfig(old)));
+  await writeFile(path, bytes);
+  const initial = await prepareConfigurationCandidate(bytes, path);
+  const store = new ConfigurationRevisionStore({ configPath: path, initial });
+  const owner = await acquireRegistryOwner(path, "server");
+  if (!owner) throw new Error("Missing fixture writer");
+  const started = deferred<void>();
+  const release = deferred<void>();
+  let saves = 0;
+  const writer = createRegistryWriter(path, {
+    ...owner,
+    async publish(replacement) {
+      if (++saves === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return owner.publish(replacement);
+    }
+  }, store, () => false);
+  try {
+    const first = writer.mutate({
+      action: "add", repo_id: "added", root: await realpath(added), display_name: "Added", mode: "read", allow_non_git: true
+    }, 1);
+    await started.promise;
+    const reload = store.reloadFromFile();
+    const remove = { action: "remove", repo_id: "fixture" } as const;
+    const second = writer.mutate(remove, 1);
+    expect(store.capture().generation).toBe(1);
+    expect(await readFile(path)).toEqual(bytes);
+    release.resolve();
+    expect(await first).toMatchObject({ outcome: "saved", activation: { effective_generation: 2 } });
+    expect((await reload).effectiveHotRevision.generation).toBe(2);
+    expect(await second).toMatchObject({ outcome: "saved", activation: { effective_generation: 3 } });
+    expect(await writer.mutate(remove, 1)).toMatchObject({ outcome: "conflict" });
+    expect(await writer.mutate({
+      action: "add", repo_id: "fixture", root: await realpath(old), display_name: "New", mode: "read", allow_non_git: true
+    }, 3)).toMatchObject({ outcome: "saved" });
+    const saved = await readFile(path);
+    expect(await writer.mutate(remove, 1)).toMatchObject({ outcome: "conflict", reason: expect.stringContaining("changed") });
+    expect(await readFile(path)).toEqual(saved);
+    expect(saves).toBe(3);
+    expect(await writer.mutate(remove, 4)).toMatchObject({ outcome: "saved" });
+    expect(store.getState().acceptedCandidate.registry.list().map((repo) => repo.repo_id)).toEqual(["added"]);
+  } finally {
+    release.resolve();
+    await store.drain();
+    await owner.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("exact removals are independent even when legacy IDs share a normalized spelling", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "registry-legacy-"));
+  const path = join(directory, "config.json");
+  const first = join(directory, "one");
+  const second = join(directory, "two");
+  await Promise.all([mkdir(first), mkdir(second)]);
+  const bytes = Buffer.from(JSON.stringify({ repos: [
+    ...repositoryConfig(first, undefined, "My_Repo").repos,
+    ...repositoryConfig(second, undefined, "my-repo").repos
+  ] }));
+  await writeFile(path, bytes);
+  const initial = await prepareConfigurationCandidate(bytes, path);
+  const store = new ConfigurationRevisionStore({ configPath: path, initial });
+  const owner = await acquireRegistryOwner(path, "server");
+  if (!owner) throw new Error("Missing fixture writer");
+  try {
+    const writer = createRegistryWriter(path, owner, store, () => false);
+    const remove = (repo_id: string, generation: number) => writer.mutate({ action: "remove", repo_id }, generation);
+    const results = await Promise.all([
+      remove("My_Repo", 1), remove("My_Repo", 1), remove("my-repo", 1)
+    ]);
+    expect(results.map((result) => result.outcome)).toEqual(["saved", "conflict", "saved"]);
+    expect(store.getState().acceptedCandidate.registry.list()).toHaveLength(0);
+    expect(await writer.mutate({
+      action: "add", repo_id: "my-repo", root: await realpath(second), display_name: "Replacement",
+      mode: "read", allow_non_git: true
+    }, 3)).toMatchObject({ outcome: "saved" });
+    expect(await remove("MY REPO", 2)).toMatchObject({ outcome: "conflict" });
+    expect(await remove("MY REPO", 4)).toMatchObject({ outcome: "saved" });
+  } finally {
+    await store.drain();
+    await owner.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

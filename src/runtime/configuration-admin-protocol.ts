@@ -38,6 +38,28 @@ const ReloadRequestSchema = z.object({
   expected_source_identity: AvailableSourceIdentitySchema
 }).strict();
 
+const RegistrationSchema = z.object({
+  repo_id: z.string().min(1),
+  root: z.string().min(1),
+  display_name: z.string().min(1)
+}).strict();
+
+const MutationSchema = z.discriminatedUnion("action", [
+  RegistrationSchema.extend({
+    action: z.literal("add"),
+    mode: z.enum(["read", "write", "ship"]),
+    allow_non_git: z.boolean()
+  }),
+  z.object({ action: z.literal("remove"), repo_id: z.string().min(1) }).strict()
+]);
+
+const MutationRequestSchema = ReloadRequestSchema.extend({
+  operation: z.literal("mutate"),
+  observed_generation: z.number().int().positive(),
+  intent: MutationSchema
+});
+export type RegistryMutation = z.infer<typeof MutationSchema>;
+
 const StatusSourceIdentitySchema = z.union([
   z.object({ status: z.literal("none") }).strict(),
   AvailableSourceIdentitySchema
@@ -63,6 +85,7 @@ const ResponseIdentitySchema = z.object({
 
 const StateResponseSchema = ResponseIdentitySchema.extend({
   operation: z.literal("probe_result"),
+  registry_writer: z.boolean().optional(),
   effective_generation: z.number().int().nonnegative(),
   accepted_source_sha256: z.string().regex(/^[a-f0-9]{64}$/),
   pending_restart: z.boolean()
@@ -119,6 +142,7 @@ const SavedSourceStatusSchema = z.discriminatedUnion("status", [
 
 const StatusResponseSchema = ResponseIdentitySchema.extend({
   operation: z.literal("status_result"),
+  registry_writer: z.boolean().optional(),
   accepted_candidate: z.discriminatedUnion("source_status", [
     z.object({
       source_status: z.literal("available"),
@@ -142,11 +166,35 @@ const StatusResponseSchema = ResponseIdentitySchema.extend({
   last_reload_outcome: z.enum(["not-run", "accepted", "rejected"])
 }).strict();
 
+const MutationResultSchema = z.discriminatedUnion("outcome", [
+  z.object({ outcome: z.enum(["conflict", "not-published", "indeterminate"]), reason: z.string().min(1) }).strict(),
+  z.object({
+    outcome: z.literal("saved"),
+    registration: RegistrationSchema.optional(),
+    saved_sha256: StatusHashSchema,
+    warning: z.string().optional(),
+    activation: z.discriminatedUnion("outcome", [
+      z.object({ outcome: z.literal("rejected") }).strict(),
+      z.object({
+        outcome: z.literal("accepted"),
+        effective_generation: z.number().int().positive(),
+        accepted_source_sha256: StatusHashSchema,
+        pending_restart: z.boolean()
+      }).strict()
+    ])
+  }).strict()
+]);
+const MutationResponseSchema = ResponseIdentitySchema.extend({
+  operation: z.literal("mutate_result"),
+  result: MutationResultSchema
+});
+export type RegistryMutationResult = z.infer<typeof MutationResultSchema>;
+
 export type ConfigurationAdminRequest = z.infer<
-  typeof ProbeRequestSchema | typeof ReloadRequestSchema | typeof StatusRequestSchema
+  typeof ProbeRequestSchema | typeof ReloadRequestSchema | typeof StatusRequestSchema | typeof MutationRequestSchema
 >;
 export type ConfigurationAdminResponse = z.infer<
-  typeof StateResponseSchema | typeof ReloadResponseSchema | typeof StatusResponseSchema
+  typeof StateResponseSchema | typeof ReloadResponseSchema | typeof StatusResponseSchema | typeof MutationResponseSchema
 >;
 export type ConfigurationAdminProbeResponse = Extract<ConfigurationAdminResponse, { operation: "probe_result" }>;
 export type ConfigurationAdminReloadRequest = Extract<ConfigurationAdminRequest, { operation: "reload" }>;
@@ -156,12 +204,12 @@ export type ConfigurationAdminStatusResponse = Extract<ConfigurationAdminRespons
 
 /** Validates a decoded message before any administrative action is considered. */
 export function parseAdminRequest(value: unknown): ConfigurationAdminRequest {
-  return z.discriminatedUnion("operation", [ProbeRequestSchema, ReloadRequestSchema, StatusRequestSchema]).parse(value);
+  return z.discriminatedUnion("operation", [ProbeRequestSchema, ReloadRequestSchema, StatusRequestSchema, MutationRequestSchema]).parse(value);
 }
 
 /** Validates response shape and binds it to the request and selected instance. */
 export function parseAdminResponse(value: unknown): ConfigurationAdminResponse {
-  const response = z.discriminatedUnion("operation", [StateResponseSchema, ReloadResponseSchema, StatusResponseSchema]).parse(value);
+  const response = z.discriminatedUnion("operation", [StateResponseSchema, ReloadResponseSchema, StatusResponseSchema, MutationResponseSchema]).parse(value);
   if (response.operation === "status_result"
     && ((response.source_identity.status === "none") !== (response.accepted_candidate.source_status === "none"))) {
     throw new Error("The accepted candidate source does not match the selected source identity.");

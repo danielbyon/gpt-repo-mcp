@@ -1,3 +1,5 @@
+import { createRegistryWriter } from "../src/config/registry-mutation.js";
+import { acquireRegistryOwner } from "../src/runtime/configuration-publisher-process.js";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { execFileSync } from "node:child_process";
@@ -440,6 +442,7 @@ test("production CLI recovers a lost reload response and reports restart-only st
       expect(result.stdout.trimEnd().split(/\r?\n/)).toEqual([
         `Server PID: ${process.pid}`,
         `Source: ${sourceLabel}`,
+        "Registry role: reader",
         `Accepted candidate: sha256=${values.fingerprint} repositories=1 restart_fields=${values.acceptedFields}`,
         `Saved file: valid sha256=${values.fingerprint} matches_accepted=true repositories=1 restart_fields=${values.acceptedFields}`,
         "Effective hot revision: generation=2 repositories=1",
@@ -1293,7 +1296,7 @@ expect((newProjectBrief.structuredContent as { languages: string[] }).languages)
   }
 }, 60_000);
 
-test("a running MCP server without administrative IPC keeps its loaded generation after CLI registration", async () => {
+test("a reader without administrative IPC keeps its loaded generation after an offline edit", async () => {
   const fixture = await createFixture();
   const ipcDirectory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "gpt-admin-disabled-"));
   await chmod(ipcDirectory, 0o700);
@@ -1316,7 +1319,7 @@ test("a running MCP server without administrative IPC keeps its loaded generatio
       : createCliEnvironment(ipcDirectory, undefined));
 
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain("activation is unconfirmed because no matching endpoint is reachable");
+    expect(result.stdout).toContain("under exclusive offline ownership. Server activation is unconfirmed");
     expect(JSON.parse(await readFile(fixture.configPath, "utf8")).repos.map((repo: { repo_id: string }) => repo.repo_id))
       .toEqual(["fixture", "added"]);
     expect(fixture.store.capture().generation).toBe(1);
@@ -1338,6 +1341,8 @@ test("built CLI activates a linked worktree and delegation state stays with its 
   const ipcDirectory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "gpt-worktree-admin-"));
   await chmod(ipcDirectory, 0o700);
   const linkedRoot = join(fixture.directory, "linked worktree");
+  const owner = await acquireRegistryOwner(fixture.configPath, "server");
+  if (!owner) throw new Error("The fixture needs exclusive ownership.");
   let localAppData: string | undefined;
   let client: Client | undefined;
   let adminHost: Awaited<ReturnType<typeof startConfigurationAdminHost>> | undefined;
@@ -1373,27 +1378,14 @@ test("built CLI activates a linked worktree and delegation state stays with its 
       helperPid: () => helperPid,
       instanceId,
       sourceIdentity,
-      revisionStore: fixture.store
+      revisionStore: fixture.store,
+      writer: createRegistryWriter(fixture.configPath, owner, fixture.store, () => false)
     });
-    let appliedCompetingEdit = false;
     adminHost = await startConfigurationAdminHost({
       serverPid: process.pid,
       instanceId,
       onHelperPid: (pid) => { helperPid = pid; },
-      handle: async (value) => {
-        const request = parseAdminRequest(value);
-        if (request.operation === "reload" && !appliedCompetingEdit) {
-          appliedCompetingEdit = true;
-          const competingDocument = JSON.parse(await readFile(fixture.configPath, "utf8")) as {
-            repos: Array<{ repo_id: string; display_name: string }>;
-          };
-          const linked = competingDocument.repos.find(({ repo_id }) => repo_id === "linked-worktree");
-          if (!linked) throw new Error("The CLI registration was not persisted before the reload request.");
-          linked.display_name = "edited after CLI persistence";
-          await writeFile(fixture.configPath, `${JSON.stringify(competingDocument, null, 2)}\n`);
-        }
-        return await controller.handle(request);
-      }
+      handle: controller.handle
     });
 
     const httpServer = createServer(httpApp.app);
@@ -1424,7 +1416,7 @@ test("built CLI activates a linked worktree and delegation state stays with its 
     const linked = written.repos.find(({ repo_id }) => repo_id === "linked-worktree");
     expect(linked).toMatchObject({
       repo_id: "linked-worktree",
-      display_name: "edited after CLI persistence",
+      display_name: "linked worktree",
       root: await realpath(linkedRoot),
       writes: { enabled: false },
       operations: { enabled: false }
@@ -1440,6 +1432,7 @@ test("built CLI activates a linked worktree and delegation state stays with its 
   } finally {
     await client?.close().catch(() => undefined);
     await adminHost?.close().catch(() => undefined);
+    await owner.close();
     server?.closeAllConnections();
     if (server) {
       const activeServer = server;

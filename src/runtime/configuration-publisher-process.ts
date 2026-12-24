@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type PublisherHelperResult =
@@ -18,7 +18,9 @@ export type ConfigurationPublisherTestOptions = Readonly<{
 
 const OUTPUT_LIMIT_BYTES = 8_192;
 const HELPER_TIMEOUT_MS = 60_000;
-const packageDistDirectory = join(dirname(fileURLToPath(import.meta.url)), "../../dist/configuration-publisher");
+const moduleDirectory = dirname(fileURLToPath(import.meta.url));
+const packageDistDirectory = join(moduleDirectory, basename(moduleDirectory) === "dist"
+  ? "configuration-publisher" : "../../dist/configuration-publisher");
 
 export async function runPublisherHelper(
   configPath: string,
@@ -127,7 +129,9 @@ export async function runPublisherHelper(
   });
 }
 
-function parseHelperOutput(output: string, exitCode: number | null): PublisherHelperResult | undefined {
+function parseHelperOutput(output: string, exitCode?: number | null): PublisherHelperResult | undefined {
+  // Session replies have no process exit status. One-shot helpers must match it.
+  const matches = (code: number) => exitCode === undefined || exitCode === code;
   const trimmed = output.trim();
   if (!trimmed || Buffer.byteLength(trimmed, "utf8") > OUTPUT_LIMIT_BYTES || trimmed.includes("\n")) return undefined;
   try {
@@ -135,13 +139,13 @@ function parseHelperOutput(output: string, exitCode: number | null): PublisherHe
     if (!value || typeof value !== "object" || !("outcome" in value)) return undefined;
     const outcome = (value as { outcome?: unknown }).outcome;
     const reason = (value as { reason?: unknown }).reason;
-    if (outcome === "ready" && exitCode === 0) return { outcome: "ready" };
-    if (outcome === "published" && exitCode === 0) return { outcome: "published" };
-    if (outcome === "published-cleanup-warning" && exitCode === 0 && typeof reason === "string") {
+    if (outcome === "ready" && matches(0)) return { outcome: "ready" };
+    if (outcome === "published" && matches(0)) return { outcome: "published" };
+    if (outcome === "published-cleanup-warning" && matches(0) && typeof reason === "string") {
       return { outcome, reason };
     }
-    if (outcome === "not-published" && exitCode === 2 && typeof reason === "string") return { outcome, reason };
-    if (outcome === "indeterminate" && exitCode === 3 && typeof reason === "string") return { outcome, reason };
+    if (outcome === "not-published" && matches(2) && typeof reason === "string") return { outcome, reason };
+    if (outcome === "indeterminate" && matches(3) && typeof reason === "string") return { outcome, reason };
     return undefined;
   } catch {
     return undefined;
@@ -151,4 +155,87 @@ function parseHelperOutput(output: string, exitCode: number | null): PublisherHe
 function getPackagedHelperPath(): string {
   const extension = process.platform === "win32" ? ".exe" : "";
   return join(packageDistDirectory, `config-publisher-${process.platform}-${process.arch}${extension}`);
+}
+
+export type RegistryOwner = Readonly<{
+  available: () => boolean;
+  publish: (bytes: Buffer) => Promise<Exclude<PublisherHelperResult, { outcome: "ready" }>>;
+  close: () => Promise<void>;
+}>;
+
+/**
+ * The publisher holds the sibling lock for its entire lifetime. Only one FIFO
+ * operation may use the pipe at a time. Losing the pipe forfeits ownership.
+ */
+export async function acquireRegistryOwner(configPath: string, mode: "server" | "offline"): Promise<RegistryOwner | undefined> {
+  const helper = getPackagedHelperPath();
+  if (!(await lstat(helper)).isFile()) throw new Error("Invalid native configuration publisher.");
+  const child = spawn(helper, [mode === "server" ? "--own" : "--offline", configPath], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  let closed = false;
+  let pending: ((line: string | undefined) => void) | undefined;
+  let output = "";
+  const stopped = new Promise<void>((resolve) => child.once("close", () => {
+    closed = true;
+    pending?.(undefined);
+    resolve();
+  }));
+  function abort() {
+    closed = true;
+    child.kill();
+    pending?.(undefined);
+  }
+  child.once("error", abort);
+  child.stdin.on("error", abort);
+  child.stdout.on("error", abort);
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    output += chunk;
+    if (!pending || Buffer.byteLength(output) > OUTPUT_LIMIT_BYTES) return abort();
+    if (output.endsWith("\n")) {
+      const line = output.trim();
+      output = "";
+      pending(line);
+    }
+  });
+  function response(bytes?: Buffer): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(abort, HELPER_TIMEOUT_MS);
+      pending = (line) => {
+        clearTimeout(timer);
+        pending = undefined;
+        resolve(line);
+      };
+      if (bytes) {
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(bytes.length);
+        child.stdin.write(length);
+        child.stdin.write(bytes);
+      }
+    });
+  }
+  async function close() {
+    closed = true;
+    child.stdin.end();
+    await stopped;
+  }
+  const ready = await response();
+  if (ready !== '{"outcome":"ready"}') {
+    await close();
+    if (ready === '{"outcome":"busy"}') return undefined;
+    throw new Error("Cannot establish exclusive registry ownership.");
+  }
+  return {
+    available: () => !closed,
+    close,
+    async publish(bytes) {
+      if (closed || pending || !bytes.length || bytes.length > 0xffffffff) {
+        throw new Error("Registry owner is unavailable.");
+      }
+      const line = await response(bytes);
+      const result = line ? parseHelperOutput(line) : undefined;
+      if (result && result.outcome !== "ready") return result;
+      abort();
+      return { outcome: "indeterminate", reason: "The publisher did not confirm the replacement." };
+    }
+  };
 }

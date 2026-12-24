@@ -1,8 +1,38 @@
 # Configuration publication and activation
 
-`gpt-repo add` and `gpt-repo remove` save the updated configuration before
-requesting a reload from a matching local MCP server. The editor writes the
-file once and keeps unrelated registrations and settings in the document.
+One server at a time owns edits to a registry. The CLI sends `add` and
+`remove` to that writer over the private administrative channel. Other
+instances can still serve MCP requests, report status and reload independently.
+Use targeted `config status` to see each instance's registry role.
+
+## Concurrent edits
+
+The writer runs edits and reloads in admission order. Each edit reads the
+latest saved document, checks the requested change, saves once and tries to
+activate those exact bytes. Unrelated edits can complete on their first call.
+Readers continue using their current revision during this work.
+
+An add never replaces an existing ID or canonical root. A removal looks
+for the exact ID first. For older IDs it can also use a unique normalized
+match. The writer rejects a removal if the exact target changed since the CLI
+probe, even if someone reused the same ID and root. A normalized match also
+requires the set of possible matches to stay unchanged. Check the intended
+registration before issuing a new command. If the file differs from the accepted revision,
+inspect and reconcile it with a targeted reload before editing.
+
+The native publisher holds an OS lock on an empty sibling file named
+`<registry>.gpt-repo.lock`. Leave that file in place. Its presence alone
+does not indicate ownership. Parent directory aliases reach the same lock,
+and replacing the JSON file leaves the lock intact. Keep the directory,
+aliases and lock path stable while editing. A second server starts as a
+reader and stays a reader if the writer exits.
+
+When no writer is reachable, an untargeted CLI edit needs exclusive offline
+ownership. Offline editors wait their turn before reading. A running writer
+keeps its reservation even if administrative IPC fails. If the CLI cannot
+acquire ownership, it exits without editing. A discovery error also stops the
+command. Coordinate older CLIs and manual edits as described in the
+[migration guide](MIGRATION.md#add-and-remove-activation).
 
 ## Configuration path
 
@@ -23,8 +53,8 @@ The platform adapter reports one of these states:
 | Outcome | CLI behavior |
 | --- | --- |
 | Confirmed prepublication failure | The original file was verified unchanged. Exit 1 and do not request activation. |
-| Confirmed publication | Continue to automatic activation. |
-| Confirmed publication with staging cleanup warning | Report that the config was saved and show a cleanup warning, then continue to activation. |
+| Confirmed publication | The live writer attempts activation. An offline edit leaves activation unconfirmed. |
+| Confirmed publication with staging cleanup warning | Report that the config was saved and show a cleanup warning, then follow the confirmed publication path. |
 | Indeterminate publication | Exit 1, report persistence as indeterminate, and do not request activation. |
 
 A native helper that exits after a possible replacement, whose response is
@@ -38,22 +68,20 @@ the host adapter is missing or unusable.
 
 ## Activation and recovery
 
-After a confirmed save, the CLI probes local administrative endpoints and
-matches both the selected config source and server identity. It dispatches one
-reload only when one matching endpoint is selected. `--instance <PID>` selects
-one process and still requires an exact source match.
+The CLI checks the selected source and server identity before dispatch.
+An explicit `--instance <PID>` must select the writer. An unavailable PID,
+reader PID or source mismatch fails before saving.
 
-- With one matching server, the CLI reports its PID, accepted generation, and
-  the fingerprint returned in the acknowledgement.
-- With several matching servers, it saves the file, activates none, exits 1,
-  and lists their PIDs. Select the intended PID and run
-  `gpt-repo config reload --instance <PID> --config <path>` against the saved
-  file.
-- With no matching endpoint reachable and no explicit PID, it exits 0, reports
-  that activation is unconfirmed, and prints a manual reload or restart
-  command with the resolved config path.
-- With an explicit unavailable PID or source mismatch, it exits 1 and does not
-  choose another server.
+- A live save reports the saved fingerprint separately from the server PID,
+  accepted generation and accepted fingerprint. Other instances can still
+  serve earlier revisions. Target each one separately for status or reload.
+  If the registration details exceed the local message limit, the writer
+  omits those details and still reports the save and activation outcome.
+- An offline save exits 0 with activation unconfirmed. Readers may still serve
+  an earlier revision. Check each PID with the printed status command and
+  target reload to the intended instance.
+- A lost mutation response leaves both persistence and activation uncertain.
+  Do not repeat the edit. Inspect the saved registration and targeted status.
 - When a server rejects a reload, the CLI says that this activation attempt
   published no active configuration. The saved file remains available for
   correction and retry. The rejection does not describe the server's current
@@ -65,9 +93,8 @@ one process and still requires an exact source match.
   recover with reload after resolving the status. Repeating add or remove
   risks changing a file that already contains the intended edit.
 
-The acknowledgement identifies the bytes the server actually accepted.
-Configuration edits use last-writer-wins behavior, so an external replacement
-before the server opens the file can change which bytes it reads.
+An acknowledgement describes that operation. Later edits can change the
+file or active revision before another status request.
 
 A failed or unconfirmed removal can leave the previous revision active. After
 confirmed revocation, previously admitted calls and accepted jobs can still

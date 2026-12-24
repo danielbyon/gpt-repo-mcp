@@ -81,9 +81,10 @@ Run `cp config.example.json config.local.json`. This creates a valid empty local
 
 ## Reload Configuration
 
-`add` and `remove` save the registry once, then try to activate the saved file
-on a matching local server. Use `config:reload` after editing the file by hand
-or to activate an edit that the CLI already saved.
+The registry writer queues `add` and `remove` and activates confirmed saves.
+Use targeted `config:status` to identify the writer. A reader can reload
+the saved registry with `config:reload`. Coordinate manual changes with
+the owner before editing.
 
 ```bash
 npm run add -- /path/to/repo --id example --mode read --config "$REGISTRY" --instance "$SERVER_PID"
@@ -120,9 +121,9 @@ Use the CLI result to decide how to recover.
 | Activation result | Action |
 | --- | --- |
 | Accepted | Check the server PID, generation, and accepted fingerprint. Use the established MCP session to verify the expected registration or capability. |
-| Several matching instances | The edit was saved and no instance was activated. Choose the intended PID and run targeted `config:reload` against the saved file. |
-| Discovery succeeded with no reachable match | An untargeted add or remove can exit successfully after saving, with activation unconfirmed. Use the printed reload command when the intended endpoint is reachable. |
-| Discovery failed or the selected PID could not be verified | A saved add or remove exits nonzero. Have the server owner resolve any discovery problem. Verify the intended PID and source with targeted status, validate the saved file, then retry with targeted reload. Keep the saved edit and avoid repeating add or remove. |
+| Several matching instances | Untargeted edits go to the writer. Select each reader by PID to check or reload its revision. |
+| Exclusive offline save | Activation is unconfirmed. Use the printed reload command when the intended endpoint is reachable. |
+| Discovery failed, wrong PID, reader PID or ownership unavailable | The CLI stops before saving. Confirm the writer and source before editing. |
 | Rejected | This attempt did not publish a revision. Inspect the rejection, correct and check the saved file, then run targeted reload. |
 | Indeterminate | The server may have accepted the edit. Run targeted `config:status`, compare the accepted and saved fingerprints, and verify the active behavior before deciding whether to reload. |
 
@@ -224,7 +225,7 @@ registration, even when another registration points into the same repository.
 Use the absolute registry path confirmed for the intended server. Check it before
 editing. Confirm that the status response shows the intended server PID and
 that its `Source` matches the exact registry path. If several instances use that
-source, select the intended PID. The example path and PID are illustrative.
+source, select the writer PID for edits. The example path and PID are illustrative.
 Rehearse the procedure with a disposable registry and isolated server. The
 owner retains control of any live MCP instance.
 
@@ -442,9 +443,9 @@ Use GPT Repo MCP. Which repositories can you access?
 | `npm run mcp` | Start only the local MCP server. |
 | `npm run tunnel` | Start only the ngrok tunnel. |
 | `npm run list` | List approved repositories. |
-| `npm run add -- <path> [--instance <PID>]` | Add a repository and activate it in a matching server. |
+| `npm run add -- <path> [--instance <PID>]` | Add a repository and activate it on the writer. |
 | `npm run add -- <path> --mode <mode>` | Add a repository root with explicit `read`, `write`, or `ship` mode. |
-| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate it in a matching server. |
+| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate it on the writer. |
 | `npm run check:config` | Validate local config. |
 | `npm test -- tests/tool-contracts.test.ts tests/mcp-contract.test.ts` | Run focused MCP contract checks. |
 

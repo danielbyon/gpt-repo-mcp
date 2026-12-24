@@ -97,9 +97,9 @@ npm run add -- /path/to/your/repo --mode ship
 ```
 
 The general command form is `npm run add -- <path> --mode <mode>`.
-After a successful save, the CLI reloads one reachable server using that config
-path. Add `--instance <PID>` when more than one server uses it. If no matching
-server is reachable, the CLI prints a manual reload or restart command.
+The CLI sends edits to the registry writer. If you specify `--instance <PID>`,
+choose the writer's PID. Offline edits require exclusive access and leave
+activation unconfirmed. See [registry ownership and recovery](docs/CONFIGURATION_PUBLICATION.md).
 
 ### 3. Connect ChatGPT
 
@@ -202,10 +202,10 @@ For the full boundary, threat model, and approval behavior, read
 
 | Command | Purpose |
 | --- | --- |
-| `npm run add -- <path> [--instance <PID>]` | Approve a repository and activate it in a matching server |
+| `npm run add -- <path> [--instance <PID>]` | Approve a repository and activate it on the writer |
 | `npm run add -- <path> --mode <mode> [--instance <PID>]` | Add a repository with an explicit permission mode and activate a matching server |
 | `npm run list` | List approved repositories |
-| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate the saved config in a matching server |
+| `npm run remove -- <repo_id> [--instance <PID>]` | Remove a repository and activate the saved config on the writer |
 | `npm run doctor` | Check configuration, scripts, tunnel state, port use, and Git state |
 | `npm run connect` | Start the server and built-in ngrok connection flow |
 | `npm run connect:secure` | Start the server with the OpenAI Secure MCP Tunnel |

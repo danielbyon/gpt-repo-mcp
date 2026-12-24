@@ -7,6 +7,8 @@ import {
   responseMatchesReloadEndpoint,
   responseMatchesReloadRequest,
   responseMatchesStatusRequest,
+  type RegistryMutation,
+  type RegistryMutationResult,
   type ConfigurationAdminProbeResponse,
   type ConfigurationAdminReloadRequest,
   type ConfigurationAdminReloadResponse,
@@ -243,6 +245,7 @@ async function selectTarget(options: {
   records: readonly ConfigurationAdminDiscoveryRecord[];
   instancePid?: number;
   probe: (record: ConfigurationAdminDiscoveryRecord) => Promise<ConfigurationAdminProbeResult>;
+  writerOnly?: boolean;
   matchesSource: (identity: ConfigurationSourceIdentity) => boolean;
 }): Promise<ConfigurationAdminTarget> {
   const records = options.records.filter((record) => options.instancePid === undefined || record.server_pid === options.instancePid);
@@ -269,7 +272,7 @@ async function selectTarget(options: {
     throw new ConfigurationAdminTargetError("INSTANCE_UNAVAILABLE", `Server PID ${options.instancePid} could not be verified at its discovered endpoint.`);
   }
 
-  const matching = live.filter((entry) => options.matchesSource(entry.result.source_identity));
+  let matching = live.filter((entry) => options.matchesSource(entry.result.source_identity));
 
   if (matching.length === 0) {
     if (options.instancePid !== undefined && live.length > 0) {
@@ -284,6 +287,17 @@ async function selectTarget(options: {
     );
   }
 
+  if (options.writerOnly) {
+    if (matching.some(({ result }) => result.registry_writer === undefined)) {
+      throw new Error("An older server uses this registry. Coordinate the writer upgrade before editing.");
+    }
+    matching = matching.filter(({ result }) => result.registry_writer);
+    if (!matching.length) {
+      if (options.instancePid !== undefined) throw new Error("The selected server is a reader, not the registry writer.");
+      throw new ConfigurationAdminTargetError("NO_MATCHING_INSTANCE", "No reachable registry writer.");
+    }
+    if (matching.length > 1) throw new Error("Several servers claim registry ownership. No edit was dispatched.");
+  }
   if (options.instancePid === undefined && matching.length > 1) {
     const matchingPids = matching.map(({ record }) => record.server_pid);
     throw new ConfigurationAdminTargetError(
@@ -320,4 +334,47 @@ function probeMatchesRecord(
     && result.server_pid === record.server_pid
     && result.instance_id === record.instance_id
     && (record.helper_pid === undefined || result.helper_pid === record.helper_pid);
+}
+
+/** Only a completed discovery with no writer can lead to an exclusive offline attempt. */
+export async function mutateConfigurationAdmin(
+  source: Extract<ConfigurationSourceIdentity, { status: "available" }>,
+  instancePid: number | undefined,
+  intent: RegistryMutation
+): Promise<{ serverPid: number; result: RegistryMutationResult } | undefined> {
+  const records = await readConfigurationAdminRecords();
+  let target: ConfigurationAdminTarget;
+  try {
+    target = await selectTarget({
+      records, instancePid, writerOnly: true, probe: probeConfigurationAdminRecord,
+      matchesSource: (identity) => configurationSourcesMatch(source, identity)
+    });
+  } catch (error) {
+    if (instancePid === undefined && error instanceof ConfigurationAdminTargetError &&
+        error.code === "NO_MATCHING_INSTANCE") return undefined;
+    throw error;
+  }
+  const { record, probe } = target;
+  const requestId = randomUUID();
+  try {
+    const response = await sendConfigurationAdminRequest(record, {
+      protocol_version: 1,
+      operation: "mutate",
+      request_id: requestId,
+      expected_server_pid: record.server_pid,
+      expected_instance_id: record.instance_id,
+      expected_source_identity: source,
+      observed_generation: probe.effective_generation,
+      intent
+    });
+    if (response.operation === "mutate_result" && response.request_id === requestId &&
+        response.server_pid === record.server_pid && response.instance_id === record.instance_id &&
+        response.helper_pid === record.helper_pid && configurationSourcesMatch(response.source_identity, source)) {
+      return { serverPid: record.server_pid, result: response.result };
+    }
+  } catch (error) {
+    if (error instanceof ConfigurationAdminIpcError && error.phase === "pre-dispatch") throw error;
+  }
+  throw new ConfigurationAdminIpcError("IPC_BAD_RESPONSE", "indeterminate",
+    "Cannot verify the registry writer's response.", record.server_pid);
 }

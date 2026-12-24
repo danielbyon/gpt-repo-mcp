@@ -923,7 +923,8 @@ bool hasJsonStringField(const std::string &json, const char *name, const char *e
 bool usesOperationResponseTimeout(const std::vector<BYTE> &request) {
   if (request.size() < 4) return false;
   const std::string json(reinterpret_cast<const char *>(request.data() + 4), request.size() - 4);
-  return hasJsonStringField(json, "operation", "reload") ||
+  return hasJsonStringField(json, "operation", "mutate") ||
+         hasJsonStringField(json, "operation", "reload") ||
       hasJsonStringField(json, "operation", "status");
 }
 
@@ -937,7 +938,8 @@ bool validClientTimeout(const std::vector<BYTE> &request, DWORD timeoutMs) {
   if (request.size() < 4) return false;
   const std::string json(reinterpret_cast<const char *>(request.data() + 4), request.size() - 4);
   if (hasJsonStringField(json, "operation", "probe")) return timeoutMs == kProbeTimeoutMs;
-  if (hasJsonStringField(json, "operation", "reload")) return timeoutMs == kOperationResponseTimeoutMs;
+  if (hasJsonStringField(json, "operation", "reload") ||
+      hasJsonStringField(json, "operation", "mutate")) return timeoutMs == kOperationResponseTimeoutMs;
   if (hasJsonStringField(json, "operation", "status")) {
     return timeoutMs > 0 && timeoutMs <= kOperationResponseTimeoutMs;
   }
