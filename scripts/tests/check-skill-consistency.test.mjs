@@ -366,6 +366,63 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toContain("CLI flag --allow-non-git is not valid for remove");
   });
 
+  it("does not treat flag-like text in a quoted display name as a CLI flag", () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot('gpt-repo add ./plugin --name "Display --local name".\n', { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toEqual([]);
+  });
+
+  it("still checks real flags after a quoted display name", () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot('gpt-repo add ./plugin --name "Display --local name" --local.\n', { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill references unknown CLI flag --local");
+  });
+
+  it.each([
+    ["suffix text", fence => `${fence} suffix text`],
+    ["tab indentation", fence => `\t${fence}`],
+  ])("keeps a malformed fence closer from hiding a command flag after a pipe (%s)", (_label, closer) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const fence = String.fromCharCode(96).repeat(3);
+    const root = makeRoot([
+      `${fence}sh`,
+      closer(fence),
+      "| gpt-repo remove ./repo | --allow-non-git | notes",
+    ].join("\n"), { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("CLI flag --allow-non-git is not valid for remove");
+  });
+
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])(
+    "stops a fenced invocation at a valid closing fence (%s)",
+    (_label, lineEnding) => {
+      const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+      const fence = String.fromCharCode(96).repeat(3);
+      const root = makeRoot([
+        `${fence}sh`,
+        "gpt-repo remove ./repo",
+        `   ${fence}   `,
+        "   The --allow-non-git option is shown in this guide.",
+      ].join(lineEnding), { cliSource });
+      const failures = [];
+
+      checkCliReferences(root, failures);
+
+      expect(failures).not.toContain("CLI flag --allow-non-git is not valid for remove");
+    }
+  );
+
   it("rejects an unterminated quoted path and a command separated from its path by a paragraph", () => {
     const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
     const root = makeRoot('gpt-repo --config "unfinished\nconnect-gpt --config="my config.json"\n\ndoctor', { cliSource });

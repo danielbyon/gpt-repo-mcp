@@ -154,21 +154,59 @@ function readText(root, relativePath) {
   return readFileSync(join(root, relativePath), "utf8");
 }
 
-function isInsideFencedCode(markdown, position) {
+/** Keeps fence boundaries tied to valid opening and closing lines. */
+function markdownFence(line) {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
+  return match ? { marker: match[1], suffix: match[2] } : null;
+}
+
+function isValidFenceOpener(fence) {
+  return fence.marker[0] !== "`" || !fence.suffix.includes("`");
+}
+
+function isFenceCloser(fence, activeFence) {
+  return fence.marker[0] === activeFence[0]
+    && fence.marker.length >= activeFence.length
+    && /^[ \t]*$/.test(fence.suffix);
+}
+
+function activeFenceAt(markdown, position) {
   let activeFence = null;
   for (const line of markdown.slice(0, position).split(/\r?\n/)) {
-    const match = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
-    if (!match) {
+    const fence = markdownFence(line);
+    if (!fence) {
       continue;
     }
-    const marker = match[1];
     if (activeFence === null) {
-      activeFence = marker;
-    } else if (marker[0] === activeFence[0] && marker.length >= activeFence.length) {
+      if (isValidFenceOpener(fence)) {
+        activeFence = fence.marker;
+      }
+    } else if (isFenceCloser(fence, activeFence)) {
       activeFence = null;
     }
   }
-  return activeFence !== null;
+  return activeFence;
+}
+
+/** Finds the next line that starts or ends the active fenced block. */
+function nextFenceBoundary(markdown, position, activeFence) {
+  let lineStart = markdown.lastIndexOf("\n", position - 1) + 1;
+  while (lineStart < markdown.length) {
+    const lineEnd = markdown.indexOf("\n", lineStart);
+    const line = markdown.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+    const fence = markdownFence(line);
+    const isBoundary = activeFence === null
+      ? fence && isValidFenceOpener(fence)
+      : fence && isFenceCloser(fence, activeFence);
+    if (isBoundary) {
+      return lineStart;
+    }
+    if (lineEnd === -1) {
+      break;
+    }
+    lineStart = lineEnd + 1;
+  }
+  return markdown.length;
 }
 
 function isTableDelimiter(line) {
@@ -177,8 +215,8 @@ function isTableDelimiter(line) {
 }
 
 /** Checks whether a command sits in a Markdown table row outside fenced examples. */
-function isMarkdownTableRow(markdown, position) {
-  if (isInsideFencedCode(markdown, position)) {
+function isMarkdownTableRow(markdown, position, activeFence = activeFenceAt(markdown, position)) {
+  if (activeFence !== null) {
     return false;
   }
   const lineStart = markdown.lastIndexOf("\n", position - 1) + 1;
@@ -250,6 +288,9 @@ function skillReferences(root) {
       .replace(
         /^([^\r\n]*\S)[ \t]*\r?\n(?=[ \t]+(?!(?:[-+*]|\d+[.)])[ \t]+)(?!(?:`{3,}|~{3,}))\S)/gm,
         (match, previousLine, offset) => {
+          if (markdownFence(previousLine)) {
+            return match;
+          }
           const nextLineStart = offset + match.length;
           return isMarkdownTableRow(normalizedText, nextLineStart) ? match : `${previousLine} `;
         }
@@ -258,6 +299,11 @@ function skillReferences(root) {
       .replace(
         /(?<![\w./-])(--config(?:[ \t]+|=))(?:"(?:[^"\\\r\n]|\\.)+"|'[^'\r\n]+')/g,
         "$1PATH"
+      )
+      // A quoted display name is one CLI value, even when it contains flag-like text.
+      .replace(
+        /(?<![\w./-])(--name[ \t]+)(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')/g,
+        "$1NAME"
       );
     for (const match of cliText.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+--config(?:[ \t]+|=)(\S+)(?:[ \t]+(\S+))?/g)) {
       if ([match[1], match[2]].some(argument => argument && /["']/.test(argument))) {
@@ -280,18 +326,23 @@ function skillReferences(root) {
       const normalized = paragraphBreak.test(reference) ? reference : reference.replace(/\s+/g, " ");
       cliTokens.add(normalized);
       // Stop at the next command or paragraph boundary, including after positional args.
-      const tableRow = isMarkdownTableRow(cliText, match.index);
+      const activeFence = activeFenceAt(cliText, match.index);
+      const tableRow = isMarkdownTableRow(cliText, match.index, activeFence);
       const lineEnd = cliText.indexOf("\n", match.index);
       const nextCommand = commands[index + 1]?.index ?? cliText.length;
-      const tailEnd = tableRow && lineEnd !== -1 ? Math.min(lineEnd, nextCommand) : nextCommand;
+      const fenceBoundary = nextFenceBoundary(cliText, match.index, activeFence);
+      const tailEnd = Math.min(
+        tableRow && lineEnd !== -1 ? lineEnd : cliText.length,
+        nextCommand,
+        fenceBoundary
+      );
       const tail = cliText.slice(match.index + match[0].length, tailEnd);
       // A pipe ends the invocation only when the command is in a table row.
       const [cell] = tableRow
         ? tail.split(/(?<!\\)\|/, 1)
         : [tail];
       const [paragraph] = cell.split(/\r?\n[ \t]*\r?\n/, 1);
-      const [fencedContent] = paragraph.split(/\r?\n[ \t]{0,3}(?:`{3,}|~{3,})/, 1);
-      const [args] = fencedContent.split(/\r?\n(?=[ \t]*(?:[-+*]|\d+[.)])[ \t]+)/, 1);
+      const [args] = paragraph.split(/\r?\n(?=[ \t]*(?:[-+*]|\d+[.)])[ \t]+)/, 1);
       cliInvocations.push({
         command: normalized,
         flags: [...args.matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => flag[0])
