@@ -87,15 +87,22 @@ the saved registry with `config:reload`. Coordinate manual changes with
 the owner before editing.
 
 ```bash
-npm run add -- /path/to/repo --id example --mode read --config "$REGISTRY" --instance "$SERVER_PID"
-npm run remove -- example --config "$REGISTRY" --instance "$SERVER_PID"
-npm run config:reload -- --config "$REGISTRY" --instance "$SERVER_PID"
+WRITER_PID=24190
+INTENDED_PID="$WRITER_PID"
+
+npm run add -- /path/to/repo --id example --mode read --config "$REGISTRY" --instance "$WRITER_PID"
+npm run remove -- example --config "$REGISTRY" --instance "$WRITER_PID"
+npm run config:status -- --config "$REGISTRY" --instance "$WRITER_PID"
+npm run config:reload -- --config "$REGISTRY" --instance "$INTENDED_PID"
+npm run config:status -- --config "$REGISTRY" --instance "$INTENDED_PID"
 ```
 
-Here, `REGISTRY` is the intended server's absolute configuration path and
-`SERVER_PID` is its server process ID. Supply `--instance` whenever you need to
-select a specific process. The PID and normalized configuration source must
-both match.
+`WRITER_PID` selects the server that owns registry edits. `INTENDED_PID`
+selects the server used by the established MCP connection. When one server
+fills both roles, leave `INTENDED_PID` set to `WRITER_PID`. For separate
+writer and reader servers, set each variable to its server's PID. `REGISTRY`
+is their shared absolute configuration path. Supply `--instance` for each
+targeted operation. The PID and normalized configuration source must match.
 
 The CLI selects its file in this order, using its own working directory for
 relative source paths.
@@ -145,7 +152,7 @@ server without reloading it:
 
 ```bash
 npm run config:status
-npm run config:status -- --config "$REGISTRY" --instance "$SERVER_PID"
+npm run config:status -- --config "$REGISTRY" --instance "$INTENDED_PID"
 ```
 
 Status reports the accepted configuration fingerprint, the saved file's latest
@@ -213,7 +220,8 @@ and use its canonical absolute root so it remains separate from the primary chec
 git worktree add -b feature/review /worktrees/repo-review
 TASK_ROOT="$(cd "$(git -C /worktrees/repo-review rev-parse --show-toplevel)" && pwd -P)"
 REGISTRY="/absolute/path/to/intended-server-config.json"
-SERVER_PID=24190
+WRITER_PID=24190
+INTENDED_PID="$WRITER_PID"
 ```
 
 `TASK_ROOT` is the physical, canonical root; `gpt-repo add` checks and stores
@@ -222,10 +230,11 @@ that absolute path.
 Give this task worktree a `repo_id` that is distinct from every other
 registration, even when another registration points into the same repository.
 
-Set `INTENDED_PID` to the server used by the established MCP connection.
-Set `WRITER_PID` to the server that owns registry edits. They can be the same
-process or two instances using the same registry. Confirm each PID and its
-`Source` with targeted status. The example path and PIDs are illustrative.
+`WRITER_PID` selects the server that owns registry edits. `INTENDED_PID`
+selects the server used by the established MCP connection. The example
+initializes both roles to one server. If a reader serves the MCP connection,
+set `INTENDED_PID` to that reader's PID. Confirm each PID and its `Source`
+with targeted status. The example path and PIDs are illustrative.
 Rehearse with a disposable registry and isolated servers. The owner controls
 any live MCP instance.
 
@@ -246,12 +255,13 @@ different reader, reload that PID after the writer accepts the add:
 
 ```bash
 npm run config:reload -- --instance "$INTENDED_PID" --config "$REGISTRY"
+npm run config:status -- --instance "$INTENDED_PID" --config "$REGISTRY"
 ```
 
-Then confirm the intended reader's accepted fingerprint matches the saved
+Then confirm the intended server's accepted fingerprint matches the saved
 fingerprint in targeted status. Verify the exact `repo_id` and canonical root
-through `repo_list_roots` on the established MCP connection. For a single server, `INTENDED_PID` and `WRITER_PID` identify the same
-process.
+through `repo_list_roots` on the established MCP connection. When one server
+fills both roles, `INTENDED_PID` and `WRITER_PID` have the same value.
 
 ## List Repositories
 
