@@ -22,7 +22,15 @@ function fixture(t, bumps = ['patch'], withReadme = false) {
   const dir = mkdtempSync(join(tmpdir(), 'grm-version-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cwd = join(dir, 'source');
-  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', CI: 'true', npm_config_offline: 'true' };
+  const env = {
+    PATH: process.env.PATH,
+    HOME: dir,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_DATE: '2020-01-02T03:04:05Z',
+    GIT_COMMITTER_DATE: '2020-01-02T03:04:05Z',
+    CI: 'true',
+    npm_config_offline: 'true',
+  };
   const path = name => join(cwd, name);
   const read = name => readFileSync(path(name), 'utf8');
   const write = (name, value) => writeFileSync(path(name), value);
@@ -202,6 +210,7 @@ test('rejects missing, automatic or unsupported Changesets formatting before ver
 test('format false keeps generated version tree independent of parent Prettier config', t => {
   const plain = fixture(t);
   const parentFormatter = fixture(t);
+  assert.equal(plain.base, parentFormatter.base, 'fixture source commits must match');
   writeFileSync(join(parentFormatter.path('..'), '.prettierrc.json'), '{"singleQuote":true}\n');
 
   for (const f of [plain, parentFormatter]) {

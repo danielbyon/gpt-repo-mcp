@@ -380,7 +380,7 @@ function isMarkdownTableRow(markdown, position, activeFence = activeFenceAt(mark
 }
 
 /** Collects MCP tool names and CLI references mentioned in skill markdown. */
-function skillReferences(root) {
+function skillReferences(root, commandPaths = null) {
   const files = [
     `${SKILL_DIR}/SKILL.md`,
     ...REFERENCE_FILES.map((reference) => `${SKILL_DIR}/${reference}`)
@@ -394,11 +394,11 @@ function skillReferences(root) {
       continue;
     }
     const text = readText(root, file);
-    for (const match of text.matchAll(/`([a-z_][a-z0-9_]*)`/g)) {
-      const [token, name] = match;
+    for (const match of text.matchAll(/`([a-z_][a-z0-9_]*)(\(\{\}\))?`/g)) {
+      const [token, name, invocation] = match;
       // The agent-runs schema uses this exact field for both input and result.
       // Classify the occurrence, not the name, so a tool reference still fails.
-      if (name === "repo_id") {
+      if (name === "repo_id" && invocation === undefined) {
         const before = text.slice(0, match.index);
         const after = text.slice(match.index + token.length);
         if (
@@ -441,7 +441,7 @@ function skillReferences(root) {
         cliSyntaxFailures.add("skill has a malformed quoted --config path");
       }
     }
-    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+(?:--config(?:[ \t]+|=)[^\s"']+\s+)?[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;|<\/code>|&lt;\/code&gt;|&amp;lt;\/code&amp;gt;)/g)];
+    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+(?:--config(?:[ \t]+|=)[^\s"']+\s+)?[A-Za-z][A-Za-z0-9-]*)?|[A-Za-z][A-Za-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;|<\/code>|&lt;\/code&gt;|&amp;lt;\/code&amp;gt;)/g)];
     for (const match of cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)\s+--config[^\r\n]*\r?\n[ \t]*\r?\n/g)) {
       if (!commands.some(command => command.index === match.index)) {
         cliSyntaxFailures.add(`skill separates ${match[1]} from a CLI command with a paragraph break`);
@@ -463,6 +463,11 @@ function skillReferences(root) {
       const normalized = paragraphBreak.test(reference)
         ? normalizedReference
         : normalizedReference.replace(/\s+/g, " ");
+      const explicitConfigCommand = /^config [A-Za-z][A-Za-z0-9-]*$/.test(normalized);
+      if (commandPaths && normalized !== normalized.toLowerCase()
+          && !commandPaths.has(normalized.toLowerCase()) && !explicitConfigCommand) {
+        continue;
+      }
       cliTokens.add(normalized);
       // Stop at the next command or paragraph boundary, including after positional args.
       const activeFence = activeFenceAt(cliText, match.index);
@@ -588,7 +593,7 @@ export function checkCliReferences(root, failures) {
   const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
   const addCommands = new Set(["add", "config add"]);
   const instanceCommands = new Set(["add", "config add", "remove", "config remove", "config status", "config reload"]);
-  const { cliTokens, cliSyntaxFailures, cliInvocations } = skillReferences(root);
+  const { cliTokens, cliSyntaxFailures, cliInvocations } = skillReferences(root, commands);
   failures.push(...cliSyntaxFailures);
   for (const token of cliTokens) {
     if (token.startsWith("--")) {

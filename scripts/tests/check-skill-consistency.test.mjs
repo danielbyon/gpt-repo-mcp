@@ -156,6 +156,25 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toContain("skill references unknown CLI command reload");
   });
 
+  it.each([
+    ["valid lowercase command", "gpt-repo doctor.", null],
+    ["valid lowercase config subcommand", "gpt-repo config status.", null],
+    ["mixed-case command", "gpt-repo Doctor.", "skill references unknown CLI command Doctor"],
+    ["mixed-case config subcommand", "gpt-repo config Status.", "skill references unknown CLI command config Status"],
+    ["unknown mixed-case config subcommand", "gpt-repo config Stats.", "skill references unknown CLI command config Stats"],
+    ["capitalized prose after the CLI name", "gpt-repo README.", null],
+  ])("checks the exact spelling of each %s", (_label, skillText, expected) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    if (expected === null) {
+      expect(failures).toEqual([]);
+    } else {
+      expect(failures).toContain(expected);
+    }
+  });
+
   it("accepts config add and separates adjacent command flags", async () => {
     const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
     const root = await makeRoot("Use connect-gpt list; connect-gpt config add --instance 7.\n", { cliSource });
@@ -804,6 +823,20 @@ describe("skill consistency command and tool extraction", () => {
     const mixedFailures = [];
     checkToolNames(mixed, mixedFailures);
     expect(mixedFailures).toEqual(["skill references unknown MCP tool repo_id"]);
+  });
+
+  it.each([
+    ["unknown empty-object call", "`repo_phantom({})`", ["skill references unknown MCP tool repo_phantom"]],
+    ["known empty-object call", "`repo_known_tool({})`", []],
+    ["standalone repo_id field", "The `repo_id` field.", []],
+    ["repo_id call syntax", "Invoke `repo_id({})` as a tool.", ["skill references unknown MCP tool repo_id"]],
+  ])("checks MCP references in %s", (_label, skillText, expected) => {
+    const root = makeRoot(skillText, {
+      registrySource: 'export const CANONICAL_TOOL_ORDER = ["repo_known_tool"] as const;',
+    });
+    const failures = [];
+    checkToolNames(root, failures);
+    expect(failures).toEqual(expected);
   });
 
   it("fails closed when CLI source is missing", () => {
