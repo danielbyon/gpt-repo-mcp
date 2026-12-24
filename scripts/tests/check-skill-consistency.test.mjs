@@ -265,6 +265,20 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures).toEqual([expect.stringMatching(expected)]);
   });
 
+  it.each([
+    ["flag-like text in a post-command config path", 'gpt-repo doctor --config "my --local config.json"', []],
+    ["an unknown flag after the config path", 'gpt-repo doctor --config "my --local config.json" --typo', ["skill references unknown CLI flag --typo"]],
+  ])("checks only actual flags after post-command --config (%s)", (_label, commandText, expectedUnknownFlags) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(commandText, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures.filter(failure => failure.startsWith("skill references unknown CLI flag")))
+      .toEqual(expectedUnknownFlags);
+  });
+
   it("keeps a wrapped quoted config path with a pipe and checks the following command", () => {
     const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
     const root = makeRoot('gpt-repo --config\n  "my|config.json" doctro', { cliSource });
