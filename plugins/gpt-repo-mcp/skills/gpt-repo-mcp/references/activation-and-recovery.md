@@ -1,19 +1,21 @@
 # Activation and recovery
 
-`add` and `remove` save the configuration and then request a reload from a
-matching local server. Report persistence and activation independently. Never
-collapse them into one success statement.
+Live `add` and `remove` requests go through the selected server's private local
+IPC endpoint. Its registry writer serializes each edit with reloads,
+then reports the saved and activation results separately. If no live writer
+matches an untargeted command, the CLI can save only after acquiring exclusive
+offline ownership; that edit does not activate a server. Never collapse
+persistence and activation into one success statement.
 
 ## Activation outcomes
 
 | Outcome | Meaning |
 | --- | --- |
-| Accepted | The server acknowledged the reload. Report PID, accepted generation, and the accepted fingerprint. |
-| Unconfirmed | Discovery succeeded but no reachable match. An untargeted command can exit 0 here. This is not proof of activation. |
-| Ambiguous | Several matching instances. The file was saved and no instance was activated. Exit 1 with the PIDs listed. |
-| Unavailable or mismatched | Discovery failed or the selected PID could not be verified. Exit 1. The CLI does not choose another server. |
-| Rejected | This attempt published no active revision. The saved file remains for correction. The rejection does not describe the server's current live state. |
-| Indeterminate | The acknowledgement was lost or timed out. Check status before retrying. |
+| Accepted | The live writer saved the edit and the server acknowledged activation. Report PID, accepted generation, and fingerprint. |
+| Offline save | No live writer matched an untargeted command, and exclusive offline ownership was acquired. The file was saved without activation; exit 0 is not proof that any server loaded it. |
+| Ambiguous writer selection | The CLI cannot identify one writer. It does not send the mutation or fall back to an offline edit. Resolve the target before issuing a new command. |
+| Rejected activation | The live writer saved the edit, but the server rejected activation. The saved file remains; inspect status before correcting or reloading. The rejection does not describe the server's current live state. |
+| Indeterminate mutation | The request may have saved or activated, but its acknowledgement could not be verified. Do not repeat `add` or `remove`; inspect status first. |
 
 Hot-reload keeps the existing service and MCP sessions running. A successful
 reload does not require a new session, tunnel, or connector. Acceptance applies
@@ -27,12 +29,13 @@ accepted background jobs.
 | Confirmed prepublication failure | The original file was verified unchanged. No activation occurred. Diagnose before correcting. |
 | Indeterminate persistence | The CLI made no activation attempt. Inspect saved state before retrying. Do not guess a rollback. |
 | Confirmed save with staging-cleanup warning | Preserve the save, report the warning, and let activation continue. |
+| Conflict or not published | No save or activation occurred. Resolve the reported conflict before issuing a new command. |
 | Saved and accepted | Verify the selected PID, accepted generation and fingerprint, the validated saved fingerprint, and the intended registration. Consumer verifies at first use. |
-| Saved, no reachable matching endpoint | Activation is unconfirmed. Preserve the saved edit, resolve connectivity, and use targeted recovery. An untargeted command can exit 0; that is not proof of activation. |
-| Saved, multiple matching instances | No activation. Identify the intended instance and reload the saved edit explicitly. |
-| Saved, discovery failure or explicit unavailable or mismatched PID | Stop. Resolve the target, inspect and validate the saved state. Never fall back to another server. |
+| Offline save with no live writer | Activation was not attempted. Preserve the edit, inspect the intended reader with targeted status, and reload that PID only after validating the saved state. |
+| Multiple matching writers | No mutation was sent or saved. Identify the intended instance before issuing a new command. |
+| Discovery failure or explicit unavailable or mismatched PID | No offline fallback is attempted. Resolve the target and inspect saved state before another action. |
 | Saved, activation rejected | This attempt published no active revision. The saved edit remains. Correct and validate before a targeted reload. Do not infer the current runtime state from the rejection alone. |
-| Activation acknowledgement indeterminate | Run targeted status, compare the saved and accepted fingerprints, and verify active behavior. Retry the reload only if justified. |
+| Mutation acknowledgement indeterminate | Do not repeat add or remove. Run targeted status, compare saved and accepted fingerprints, and verify active behavior. Retry the reload only if the saved edit is confirmed and status evidence justifies it. |
 | Restart-only fields pending | Report the relevant fields. The owner controls any restart. |
 
 ## Reconciliation rules

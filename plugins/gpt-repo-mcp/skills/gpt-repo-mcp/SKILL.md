@@ -35,6 +35,12 @@ source checkout and an installed CLI can differ. If support is unclear or
 incompatible, stop and report the gap. Never invent commands or fall back to
 undocumented manual editing.
 
+For a live add or remove, use the selected server's private local IPC endpoint.
+The server owns registry writes and serializes each change with
+activation and reloads. Do not edit the backing registry through repository
+tools. An offline edit requires exclusive ownership and leaves activation
+unconfirmed.
+
 ## Completion evidence
 
 Report every administrative outcome with its evidence. A CLI exit code alone

@@ -20,19 +20,29 @@ a current directory, or a repository name is not sufficient identification.
    directory. It can read a different file or start without a file-backed
    registry. Verify the intended server PID and source identity before a live
    mutation.
-4. **Server PID.** The process that will receive the activation. Untargeted
-   operations can save to a file that no running server reads.
+4. **Server PID.** For a live change, identify the writer that owns the selected
+   registry. Without `--instance`, the CLI can select one uniquely verified
+   writer; an offline save does not activate a server.
 5. **Connection association.** Which MCP connection reaches which server.
 
 ## Targeting rules
 
-- Always pass an explicit `--config` path and `--instance <PID>` for live
-  mutations.
-- Untargeted operations are only for intentionally offline registry work.
-- An offline edit must not accidentally activate a live server. If the deployed
-  contract cannot guarantee that, stop and escalate rather than guess.
-- `add` and `remove` can save the file before discovering that activation is
-  unavailable. Verify the target first.
+- Pass the selected `--config <path>` for each mutation. Include the intended
+  `--instance <PID>` for live add or remove. The CLI verifies the source and
+  server identity before dispatch, and the live writer serializes the change
+  with other registry updates.
+- Without `--instance`, the CLI may select one uniquely verified writer. If
+  several writers match or the target cannot be verified before dispatch, the
+  command stops without switching to an offline edit. A lost response is
+  indeterminate; do not repeat the mutation.
+- If no live writer matches and no PID was supplied, the CLI can edit only
+  after acquiring exclusive offline ownership. That saves the registry but
+  does not activate a server.
+- A failed dispatch or lost acknowledgement is not permission to write the
+  registry directly or repeat `add` or `remove`. Inspect the saved and active
+  state first. When an offline save needs to reach a reader, use targeted
+  `gpt-repo config status --instance <PID> --config <path>` and then
+  `gpt-repo config reload --instance <PID> --config <path>` for that server.
 
 ## Connection association
 
