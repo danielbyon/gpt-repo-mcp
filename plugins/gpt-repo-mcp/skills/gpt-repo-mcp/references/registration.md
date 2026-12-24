@@ -35,7 +35,7 @@ registry already contains.
 | Existing state | Action |
 | --- | --- |
 | Exact matching saved and active entry with the authorized policy | Reuse it. |
-| Saved only | Reconcile with a targeted reload. |
+| Saved only | Reconcile with a targeted reload using the [reader procedure](activation-and-recovery.md#reconciliation-rules). |
 | Active only | Investigate the drift before acting. |
 | Same ID, different root | Stop. |
 | Same root, different ID | Investigate, and reuse only if authorized. |

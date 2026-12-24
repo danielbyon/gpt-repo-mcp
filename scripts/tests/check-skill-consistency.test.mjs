@@ -340,6 +340,25 @@ describe("skill consistency command and tool extraction", () => {
     expect(failures.some(failure => failure.includes("CLI flag --instance is not valid for doctor"))).toBe(invalid);
   });
 
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])(
+    "keeps inline-code delimiters inside their Markdown table cell (%s)",
+    (_label, lineEnding) => {
+      const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+      const tick = String.fromCharCode(96);
+      const cases = [
+        [`| Notes | Command |${lineEnding}| --- | --- |${lineEnding}| Literal ${tick} | gpt-repo doctor ${tick} --instance 7 |`, true],
+        [`| Notes | Command |${lineEnding}| --- | --- |${lineEnding}| Literal ${tick} | gpt-repo doctor | See ${tick} --instance |`, false],
+      ];
+
+      for (const [skillText, invalid] of cases) {
+        const root = makeRoot(skillText, { cliSource });
+        const failures = [];
+        checkCliReferences(root, failures);
+        expect(failures.some(failure => failure.includes("CLI flag --instance is not valid for doctor"))).toBe(invalid);
+      }
+    },
+  );
+
   it.each([
     ["prose after an indented close", [String.fromCharCode(96).repeat(3) + "sh", "gpt-repo doctor", "  " + String.fromCharCode(96).repeat(3), "The --instance option selects a server."].join("\n"), false],
     ["an invalid option inside the example", [String.fromCharCode(96).repeat(3) + "sh", "gpt-repo doctor --instance 7", String.fromCharCode(96).repeat(3)].join("\n"), true],
@@ -384,6 +403,44 @@ describe("skill consistency command and tool extraction", () => {
     checkCliReferences(root, failures);
 
     expect(failures).toContain("skill references unknown CLI flag --local");
+  });
+
+  it.each([
+    ["prose after a single-backtick command", "Use `gpt-repo doctor`; the `--instance` option is for supported commands.", false],
+    ["a real flag inside the command span", "Use `gpt-repo doctor --instance 7`.", true],
+    ["a shorter backtick run inside a double-backtick span", "Use ``gpt-repo doctor `literal` ``; the `--instance` option is for supported commands.", false],
+    ["an invalid flag after a shorter run inside a double-backtick span", "Use ``gpt-repo doctor `literal` --instance 7``.", true],
+    ["an unmatched earlier run does not hide a later command span", "A literal `` marker. Use `gpt-repo doctor`; the `--instance` option is for supported commands.", false],
+    ["an escaped first tick leaves a matching opener in the run", "A literal \\``gpt-repo doctor`; the `--instance` option is for supported commands.", false],
+    ["a triple-backtick inline span at line start bounds prose flags", "```gpt-repo doctor```; mention `--instance`.", false],
+    ["a triple-backtick inline span at line start checks its real flag", "```gpt-repo doctor --instance 7```.", true],
+  ])("bounds command flags at the matching inline-code delimiter (%s)", (_label, skillText, invalid) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(`${skillText}\n`, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures.some(failure => failure.includes("CLI flag --instance is not valid for doctor"))).toBe(invalid);
+  });
+
+  it.each([
+    ["LF prose after the wrapped command span", "Use `gpt-repo\ndoctor`; the `--instance` option is for supported commands.", false],
+    ["CRLF prose after the wrapped command span", "Use `gpt-repo\r\ndoctor`; the `--instance` option is for supported commands.", false],
+    ["LF invalid flag inside the wrapped command span", "Use `gpt-repo\ndoctor --instance 7`.", true],
+    ["CRLF invalid flag inside the wrapped command span", "Use `gpt-repo\r\ndoctor --instance 7`.", true],
+    ["LF prose after a wrapped line-start triple-backtick span", "```Example `\ngpt-repo\ndoctor```; see `--instance`.", false],
+    ["CRLF prose after a wrapped line-start triple-backtick span", "```Example `\r\ngpt-repo\r\ndoctor```; see `--instance`.", false],
+    ["LF invalid flag inside a wrapped line-start triple-backtick span", "```Example `\ngpt-repo\ndoctor --instance 7```.", true],
+    ["CRLF invalid flag inside a wrapped line-start triple-backtick span", "```Example `\r\ngpt-repo\r\ndoctor --instance 7```.", true],
+  ])("bounds flags in a soft-wrapped inline command (%s)", (_label, skillText, invalid) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(`${skillText}\n`, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures.some(failure => failure.includes("CLI flag --instance is not valid for doctor"))).toBe(invalid);
   });
 
   it.each([

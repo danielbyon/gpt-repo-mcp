@@ -171,8 +171,9 @@ function isFenceCloser(fence, activeFence) {
 }
 
 function activeFenceAt(markdown, position) {
+  const lineStart = markdown.lastIndexOf("\n", position - 1) + 1;
   let activeFence = null;
-  for (const line of markdown.slice(0, position).split(/\r?\n/)) {
+  for (const line of markdown.slice(0, lineStart).split(/\r?\n/)) {
     const fence = markdownFence(line);
     if (!fence) {
       continue;
@@ -207,6 +208,125 @@ function nextFenceBoundary(markdown, position, activeFence) {
     lineStart = lineEnd + 1;
   }
   return markdown.length;
+}
+
+/** Finds a matching inline-code closer within the command's paragraph. */
+function nextInlineCodeBoundary(markdown, position, activeFence) {
+  if (activeFence !== null) {
+    return markdown.length;
+  }
+  const lineStart = markdown.lastIndexOf("\n", position - 1) + 1;
+  const commandInTable = isMarkdownTableRow(markdown, position, activeFence);
+  const lineEnd = markdown.indexOf("\n", position);
+  const tableCell = commandInTable
+    ? markdownTableCellBounds(markdown, lineStart, lineEnd === -1 ? markdown.length : lineEnd, position)
+    : null;
+  let paragraphStart = tableCell?.start ?? lineStart;
+  if (!commandInTable) {
+    while (paragraphStart > 0) {
+      const previousLineEnd = paragraphStart - 1;
+      const previousLineStart = markdown.lastIndexOf("\n", previousLineEnd - 1) + 1;
+      const previousLine = markdown.slice(previousLineStart, previousLineEnd).replace(/\r$/, "");
+      const previousFence = markdownFence(previousLine);
+      if (!previousLine.trim() || (previousFence && isValidFenceOpener(previousFence))
+          || isMarkdownTableRow(markdown, previousLineStart)) {
+        break;
+      }
+      paragraphStart = previousLineStart;
+      if (/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/.test(previousLine)) {
+        break;
+      }
+    }
+  }
+
+  const paragraphBreak = /\r?\n[ \t]*\r?\n/.exec(markdown.slice(position));
+  let paragraphEnd = paragraphBreak ? position + paragraphBreak.index : markdown.length;
+  paragraphEnd = Math.min(paragraphEnd, nextFenceBoundary(markdown, position, activeFence));
+  if (commandInTable) {
+    paragraphEnd = Math.min(paragraphEnd, tableCell.end);
+  } else {
+    let nextLineStart = lineEnd === -1 ? markdown.length : lineEnd + 1;
+    while (nextLineStart < paragraphEnd) {
+      const nextLineEnd = markdown.indexOf("\n", nextLineStart);
+      const nextLine = markdown.slice(nextLineStart, nextLineEnd === -1 ? undefined : nextLineEnd);
+      if (/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/.test(nextLine)
+          || isMarkdownTableRow(markdown, nextLineStart, activeFenceAt(markdown, nextLineStart))) {
+        paragraphEnd = nextLineStart;
+        break;
+      }
+      nextLineStart = nextLineEnd === -1 ? markdown.length : nextLineEnd + 1;
+    }
+  }
+  if (paragraphEnd <= position) {
+    return markdown.length;
+  }
+
+  const paragraph = markdown.slice(paragraphStart, paragraphEnd);
+  const commandStart = position - paragraphStart;
+  for (let index = 0; index < commandStart;) {
+    if (paragraph[index] !== "`") {
+      index += 1;
+      continue;
+    }
+    let runEnd = index + 1;
+    while (paragraph[runEnd] === "`") {
+      runEnd += 1;
+    }
+    let backslashes = 0;
+    for (let previous = index - 1; previous >= 0 && paragraph[previous] === "\\"; previous -= 1) {
+      backslashes += 1;
+    }
+    const openingStart = index + (backslashes % 2);
+    const delimiterLength = runEnd - openingStart;
+    if (delimiterLength === 0) {
+      index = runEnd;
+      continue;
+    }
+
+    let closeStart = -1;
+    let closeEnd = -1;
+    for (let candidateStart = runEnd; candidateStart < paragraph.length;) {
+      if (paragraph[candidateStart] !== "`") {
+        candidateStart += 1;
+        continue;
+      }
+      let candidateEnd = candidateStart + 1;
+      while (paragraph[candidateEnd] === "`") {
+        candidateEnd += 1;
+      }
+      if (candidateEnd - candidateStart === delimiterLength) {
+        closeStart = candidateStart;
+        closeEnd = candidateEnd;
+        break;
+      }
+      candidateStart = candidateEnd;
+    }
+    if (closeStart < 0) {
+      index = runEnd;
+    } else if (commandStart < closeStart) {
+      return paragraphStart + closeEnd;
+    } else {
+      index = closeEnd;
+    }
+  }
+  return markdown.length;
+}
+
+function markdownTableCellBounds(markdown, lineStart, lineEnd, position) {
+  let start = lineStart;
+  let end = lineEnd;
+  for (let index = lineStart; index < lineEnd; index += 1) {
+    if (markdown[index] !== "|" || markdown[index - 1] === "\\") {
+      continue;
+    }
+    if (index < position) {
+      start = index + 1;
+    } else {
+      end = index;
+      break;
+    }
+  }
+  return { start, end };
 }
 
 function isTableDelimiter(line) {
@@ -331,10 +451,12 @@ function skillReferences(root) {
       const lineEnd = cliText.indexOf("\n", match.index);
       const nextCommand = commands[index + 1]?.index ?? cliText.length;
       const fenceBoundary = nextFenceBoundary(cliText, match.index, activeFence);
+      const inlineCodeBoundary = nextInlineCodeBoundary(cliText, match.index, activeFence);
       const tailEnd = Math.min(
         tableRow && lineEnd !== -1 ? lineEnd : cliText.length,
         nextCommand,
-        fenceBoundary
+        fenceBoundary,
+        inlineCodeBoundary
       );
       const tail = cliText.slice(match.index + match[0].length, tailEnd);
       // A pipe ends the invocation only when the command is in a table row.

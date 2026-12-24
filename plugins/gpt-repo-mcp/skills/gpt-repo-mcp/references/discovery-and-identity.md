@@ -43,6 +43,7 @@ a current directory, or a repository name is not sufficient identification.
   state first. When an offline save needs to reach a reader, use targeted
   `gpt-repo config status --instance <PID> --config <path>` and then
   `gpt-repo config reload --instance <PID> --config <path>` for that server.
+  Before reloading, follow the [targeted reader reconciliation procedure](activation-and-recovery.md#reconciliation-rules).
 
 ## Connection association
 
