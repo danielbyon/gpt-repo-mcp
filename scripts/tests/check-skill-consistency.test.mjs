@@ -327,6 +327,57 @@ describe("skill consistency command and tool extraction", () => {
   });
 
   it.each([
+    ["raw", "<code>gpt-repo doctro</code>"],
+    ["escaped", "&lt;code&gt;gpt-repo doctro&lt;/code&gt;"],
+    ["double-escaped", "&amp;lt;code&amp;gt;gpt-repo doctro&amp;lt;/code&amp;gt;"],
+  ])("checks misspelled commands before %s code closers", (_label, skillText) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toContain("skill references unknown CLI command doctro");
+  });
+
+  it.each([
+    ["raw", "<code>gpt-repo doctor</code>"],
+    ["escaped", "&lt;code&gt;gpt-repo doctor&lt;/code&gt;"],
+    ["double-escaped", "&amp;lt;code&amp;gt;gpt-repo doctor&amp;lt;/code&amp;gt;"],
+  ])("accepts the documented command before %s code closers", (_label, skillText) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toEqual([]);
+  });
+
+  it.each([
+    ["raw", "<code>gpt-repo doctor2</code>"],
+    ["escaped", "&lt;code&gt;gpt-repo doctor2&lt;/code&gt;"],
+    ["double-escaped", "&amp;lt;code&amp;gt;gpt-repo doctor2&amp;lt;/code&amp;gt;"],
+  ])("rejects longer unknown command names before %s code closers", (_label, skillText) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toContain("skill references unknown CLI command doctor2");
+  });
+
+  it.each([
+    ["raw", "<code>gpt-repo doctor</code>; use --instance 7 with remove.", false],
+    ["escaped", "&lt;code&gt;gpt-repo doctor&lt;/code&gt;; use --instance 7 with remove.", false],
+    ["double-escaped", "&amp;lt;code&amp;gt;gpt-repo doctor&amp;lt;/code&amp;gt;; use --instance 7 with remove.", false],
+    ["raw", "<code>gpt-repo doctor --instance 7</code>.", true],
+    ["escaped", "&lt;code&gt;gpt-repo doctor --instance 7&lt;/code&gt;.", true],
+    ["double-escaped", "&amp;lt;code&amp;gt;gpt-repo doctor --instance 7&amp;lt;/code&amp;gt;.", true],
+  ])("bounds option checks at the %s code closer", (_label, skillText, invalid) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures.some(failure => failure.includes("CLI flag --instance is not valid for doctor"))).toBe(invalid);
+  });
+
+  it.each([
     ["description in next cell", "|gpt-repo doctor|The --instance option selects a server.|", false],
     ["invalid option in invocation cell", "|gpt-repo doctor --instance 7|diagnostics|", true],
     ["description in an unwrapped table cell", "Command | Description\n------- | -----------\ngpt-repo doctor | See --instance", false],

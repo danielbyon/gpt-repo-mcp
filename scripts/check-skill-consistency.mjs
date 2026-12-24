@@ -215,6 +215,17 @@ function nextInlineCodeBoundary(markdown, position, activeFence) {
   if (activeFence !== null) {
     return markdown.length;
   }
+  const codeTagOpener = /(?:<code>|&lt;code&gt;|&amp;lt;code&amp;gt;)[ \t]*$/i.exec(
+    markdown.slice(0, position),
+  );
+  if (codeTagOpener) {
+    const codeTagCloser = /<\/code>|&lt;\/code&gt;|&amp;lt;\/code&amp;gt;/i.exec(
+      markdown.slice(position),
+    );
+    if (codeTagCloser && !/[\r\n]/.test(markdown.slice(position, position + codeTagCloser.index))) {
+      return position + codeTagCloser.index;
+    }
+  }
   const lineStart = markdown.lastIndexOf("\n", position - 1) + 1;
   const commandInTable = isMarkdownTableRow(markdown, position, activeFence);
   const lineEnd = markdown.indexOf("\n", position);
@@ -430,7 +441,7 @@ function skillReferences(root) {
         cliSyntaxFailures.add("skill has a malformed quoted --config path");
       }
     }
-    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+(?:--config(?:[ \t]+|=)[^\s"']+\s+)?[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;)/g)];
+    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+(?:--config(?:[ \t]+|=)[^\s"']+\s+)?[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*|]|&gt;|<\/code>|&lt;\/code&gt;|&amp;lt;\/code&amp;gt;)/g)];
     for (const match of cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)\s+--config[^\r\n]*\r?\n[ \t]*\r?\n/g)) {
       if (!commands.some(command => command.index === match.index)) {
         cliSyntaxFailures.add(`skill separates ${match[1]} from a CLI command with a paragraph break`);
