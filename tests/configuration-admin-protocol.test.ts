@@ -241,3 +241,22 @@ test("accepts intentional no-source status identity but rejects unavailable sour
   })).toThrow();
 });
 });
+
+test("keeps ordinary probe replies compatible and opts in to writer role explicitly", async () => {
+  const protocol = await import("../src/runtime/configuration-admin-protocol.js");
+  const oldProbe = {
+    protocol_version: 1,
+    request_id: "11111111-1111-4111-8111-111111111111",
+    operation: "probe_result",
+    server_pid: 42,
+    instance_id: "22222222-2222-4222-8222-222222222222",
+    source_identity: { status: "available", platform: "posix", path: "/registry.json" },
+    effective_generation: 1,
+    accepted_source_sha256: "a".repeat(64),
+    pending_restart: false
+  };
+  expect(protocol.parseAdminResponse(oldProbe)).not.toHaveProperty("registry_writer");
+  expect(protocol.parseAdminRequest({
+    protocol_version: 1, request_id: oldProbe.request_id, operation: "probe", include_registry_writer: true
+  })).toMatchObject({ include_registry_writer: true });
+});

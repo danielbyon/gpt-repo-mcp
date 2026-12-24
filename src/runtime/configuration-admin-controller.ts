@@ -39,7 +39,7 @@ export function createConfigurationAdminController(options: {
       return parseAdminResponse({
         ...responseIdentity(request.request_id),
         operation: "probe_result",
-        registry_writer: options.writer?.available() ?? false,
+        ...(request.include_registry_writer === true ? { registry_writer: options.writer?.available() ?? false } : {}),
         ...stateFields(options.revisionStore.getState())
       });
     }
@@ -59,7 +59,6 @@ export function createConfigurationAdminController(options: {
       return parseAdminResponse({
         ...responseIdentity(request.request_id),
         operation: "status_result",
-        registry_writer: options.writer?.available() ?? false,
         accepted_candidate: {
           source_status: retainedIdentity.status,
           ...(retainedIdentity.status === "available"

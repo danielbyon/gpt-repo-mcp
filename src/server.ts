@@ -105,7 +105,7 @@ async function shutdown(): Promise<void> {
     adminHost = undefined;
   }
   await revisionStore.drain();
-  await owner?.close();
+  if (owner && !await owner.close()) console.error("Registry publisher shutdown could not be confirmed.");
   await dispose();
   await new Promise<void>((resolve) => {
     httpServer.close(() => resolve());

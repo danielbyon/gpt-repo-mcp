@@ -165,6 +165,14 @@ describe("configuration admin controller", () => {
       effective_generation: 2,
       accepted_source_sha256: "a".repeat(64)
     });
+    expect(response).not.toHaveProperty("registry_writer");
+    const role = await controller.handle({
+      protocol_version: 1,
+      request_id: "44444444-4444-4444-8444-444444444444",
+      operation: "probe",
+      include_registry_writer: true
+    });
+    expect(role).toMatchObject({ operation: "probe_result", registry_writer: false });
   });
 
   test("returns one coherent status snapshot without publishing or reloading", async () => {
@@ -198,7 +206,6 @@ describe("configuration admin controller", () => {
 
     expect(response).toMatchObject({
       operation: "status_result",
-      registry_writer: true,
       server_pid: 51,
       helper_pid: 52,
       source_identity: sourceIdentity,
@@ -219,6 +226,7 @@ describe("configuration admin controller", () => {
       pending_restart_fields: ["query_timeout_ms"],
       last_reload_outcome: "rejected"
     });
+    expect(response).not.toHaveProperty("registry_writer");
     expect(captureStatus).toHaveBeenCalledOnce();
     expect(reloadFromFile).not.toHaveBeenCalled();
   });

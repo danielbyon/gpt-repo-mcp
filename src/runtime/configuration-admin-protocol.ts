@@ -26,7 +26,8 @@ const AvailableSourceIdentitySchema = z.object({
 const ProbeRequestSchema = z.object({
   protocol_version: z.literal(CONFIGURATION_ADMIN_PROTOCOL_VERSION),
   request_id: z.string().uuid(),
-  operation: z.literal("probe")
+  operation: z.literal("probe"),
+  include_registry_writer: z.literal(true).optional()
 }).strict();
 
 const ReloadRequestSchema = z.object({

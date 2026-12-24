@@ -369,11 +369,22 @@ async function editOffline(configPath: string, instancePid: number | undefined, 
   if (instancePid !== undefined) throw new CliError("Cannot verify the selected registry writer.");
   const owner = await acquireRegistryOwner(configPath, "offline");
   if (!owner) throw new CliError("Registry ownership is held. The edit was not saved.");
+  let result: Awaited<ReturnType<typeof editRegistry>> | undefined;
+  let closed = true;
   try {
-    return await editRegistry(configPath, owner, intent);
+    result = await editRegistry(configPath, owner, intent);
   } finally {
-    await owner.close();
+    closed = await owner.close();
   }
+  if (result?.outcome === "saved" && !closed) {
+    const shutdownWarning = "Publisher shutdown could not be confirmed after the save.";
+    return {
+      ...result,
+      warning: result.warning ? `${result.warning} ${shutdownWarning}` : shutdownWarning
+    };
+  }
+  if (!result) throw new Error("Registry edit did not return an outcome.");
+  return result;
 }
 
 function reportManualActivation(configPath: string, io: CliIo): void {

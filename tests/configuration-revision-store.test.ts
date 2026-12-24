@@ -280,7 +280,6 @@ test("keeps restart-only additions, removals, modifications, and reversions sepa
       instance_id: instanceId,
       source_identity: sourceIdentity,
       operation: "status_result",
-      registry_writer: false,
       accepted_candidate: {
         source_status: "available",
         source_sha256: options.fingerprint,
@@ -394,7 +393,6 @@ test("keeps restart-only additions, removals, modifications, and reversions sepa
       instance_id: instanceId,
       source_identity: sourceIdentity,
       operation: "status_result",
-      registry_writer: false,
       accepted_candidate: {
         source_status: "available",
         source_sha256: addedFingerprint,
@@ -672,6 +670,30 @@ test("exact removals are independent even when legacy IDs share a normalized spe
   } finally {
     await store.drain();
     await owner.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("policy-only reload keeps an earlier ID and root removal target eligible", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "registry-policy-only-"));
+  const root = join(directory, "repo");
+  const path = join(directory, "config.json");
+  await mkdir(root);
+  const initialDocument = repositoryConfig(root);
+  await writeFile(path, JSON.stringify(initialDocument));
+  try {
+    const store = new ConfigurationRevisionStore({
+      configPath: path,
+      initial: await prepareConfigurationCandidate(await readFile(path), path)
+    });
+    const observedGeneration = store.capture().generation;
+    const policyChanged = structuredClone(initialDocument);
+    policyChanged.repos[0].writes = { enabled: false, allowed_globs: [] };
+    await writeFile(path, JSON.stringify(policyChanged));
+    const reloaded = await store.reloadFromFile();
+    expect(reloaded.effectiveHotRevision.generation).toBe(observedGeneration + 1);
+    expect(store.canRemove("fixture", "fixture", observedGeneration)).toBe(true);
+  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });

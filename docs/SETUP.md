@@ -222,29 +222,36 @@ that absolute path.
 Give this task worktree a `repo_id` that is distinct from every other
 registration, even when another registration points into the same repository.
 
-Use the absolute registry path confirmed for the intended server. Check it before
-editing. Confirm that the status response shows the intended server PID and
-that its `Source` matches the exact registry path. If several instances use that
-source, select the writer PID for edits. The example path and PID are illustrative.
-Rehearse the procedure with a disposable registry and isolated server. The
-owner retains control of any live MCP instance.
+Set `INTENDED_PID` to the server used by the established MCP connection.
+Set `WRITER_PID` to the server that owns registry edits. They can be the same
+process or two instances using the same registry. Confirm each PID and its
+`Source` with targeted status. The example path and PIDs are illustrative.
+Rehearse with a disposable registry and isolated servers. The owner controls
+any live MCP instance.
 
 ```bash
-npm run config:status -- --instance "$SERVER_PID" --config "$REGISTRY"
+npm run config:status -- --instance "$INTENDED_PID" --config "$REGISTRY"
+npm run config:status -- --instance "$WRITER_PID" --config "$REGISTRY"
 npm run check:config -- --config "$REGISTRY"
-npm run add -- "$TASK_ROOT" --id repo-review --mode read --config "$REGISTRY" --instance "$SERVER_PID"
+npm run add -- "$TASK_ROOT" --id repo-review --mode read --config "$REGISTRY" --instance "$WRITER_PID"
 ```
 
-Use `--instance` when a server PID must be selected. Choose the least permission
+Use `--instance` to choose the writer when required. Choose the least permission
 authorized for the work, normally `read`; use `write` or `ship` only when that
 broader access has been explicitly approved. `check:config` validates the saved
 document offline and does not activate it.
 
-Check the accepted generation and fingerprint for the intended server. Verify
-the exact `repo_id` and canonical root through `repo_list_roots` on the
-established MCP connection before routing work there. If activation is
-unconfirmed, follow the [reload recovery steps](#reload-configuration) for
-the saved edit.
+Confirm the saved fingerprint from the writer. If the intended server is a
+different reader, reload that PID after the writer accepts the add:
+
+```bash
+npm run config:reload -- --instance "$INTENDED_PID" --config "$REGISTRY"
+```
+
+Then confirm the intended reader's accepted fingerprint matches the saved
+fingerprint in targeted status. Verify the exact `repo_id` and canonical root
+through `repo_list_roots` on the established MCP connection. For a single server, `INTENDED_PID` and `WRITER_PID` identify the same
+process.
 
 ## List Repositories
 
@@ -278,14 +285,15 @@ directory.
    without repeating the removal command.
 
    ```bash
-   npm run remove -- repo-review --config "$REGISTRY" --instance "$SERVER_PID"
+   npm run remove -- repo-review --config "$REGISTRY" --instance "$WRITER_PID"
    ```
 
-2. Confirm that the saved registry lacks the exact ID and root. Account for
-   every instance that could still serve the worktree, including processes
-   that loaded the same file. For each, verify the accepted fingerprint and
-   active root listing. A targeted reload updates only the selected
-   instance. The server owner handles any required restart or reconnection.
+2. Confirm that the saved registry lacks the exact ID and root and record
+   its fingerprint. Account for every instance that could still serve the
+   worktree, including processes that loaded the same file. Reload the
+   intended reader by its own PID when it differs from the writer. For each
+   instance, verify the accepted fingerprint and active root listing. A
+   targeted reload updates only the selected instance. The server owner handles any required restart or reconnection.
 3. Wait for admitted requests to return, validation processes and runners
    to exit, and accepted indexing or other background jobs to finish on
    every instance that could have served the root. Confirming active absence
@@ -305,7 +313,8 @@ directory.
 
    ```bash
    npm run check:config -- --config "$REGISTRY"
-   npm run config:status -- --config "$REGISTRY" --instance "$SERVER_PID"
+   npm run config:status -- --config "$REGISTRY" --instance "$WRITER_PID"
+   npm run config:status -- --config "$REGISTRY" --instance "$INTENDED_PID"
    ```
 
 5. Once the checks pass, run `git worktree remove -- "$TASK_ROOT"` from the

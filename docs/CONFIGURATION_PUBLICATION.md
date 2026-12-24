@@ -16,9 +16,12 @@ An add never replaces an existing ID or canonical root. A removal looks
 for the exact ID first. For older IDs it can also use a unique normalized
 match. The writer rejects a removal if the exact target changed since the CLI
 probe, even if someone reused the same ID and root. A normalized match also
-requires the set of possible matches to stay unchanged. Check the intended
-registration before issuing a new command. If the file differs from the accepted revision,
-inspect and reconcile it with a targeted reload before editing.
+requires the set of possible matches to stay unchanged. A policy-only reload
+leaves the target identity intact, so an earlier removal may still succeed.
+A root change or an accepted removal followed by re-addition creates a new
+identity and rejects a stale removal. Check the intended registration before
+issuing a new command. If the file differs from the accepted revision, inspect and reconcile it with a targeted
+reload before editing.
 
 The native publisher holds an OS lock on an empty sibling file named
 `<registry>.gpt-repo.lock`. Leave that file in place. Its presence alone

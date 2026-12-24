@@ -160,7 +160,7 @@ function getPackagedHelperPath(): string {
 export type RegistryOwner = Readonly<{
   available: () => boolean;
   publish: (bytes: Buffer) => Promise<Exclude<PublisherHelperResult, { outcome: "ready" }>>;
-  close: () => Promise<void>;
+  close: () => Promise<boolean>;
 }>;
 
 /**
@@ -174,6 +174,7 @@ export async function acquireRegistryOwner(configPath: string, mode: "server" | 
   let closed = false;
   let pending: ((line: string | undefined) => void) | undefined;
   let output = "";
+  let closePromise: Promise<boolean> | undefined;
   const stopped = new Promise<void>((resolve) => child.once("close", () => {
     closed = true;
     pending?.(undefined);
@@ -181,8 +182,34 @@ export async function acquireRegistryOwner(configPath: string, mode: "server" | 
   }));
   function abort() {
     closed = true;
-    child.kill();
+    forceStop();
     pending?.(undefined);
+  }
+  function forceStop() {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // The bounded close wait below still records an unconfirmed exit.
+    }
+  }
+  function stop(): Promise<boolean> {
+    if (closePromise) return closePromise;
+    closed = true;
+    try {
+      child.stdin.end();
+    } catch {
+      forceStop();
+    }
+    closePromise = (async () => {
+      if (await waitForClose(stopped, 2_000)) return true;
+      forceStop();
+      if (await waitForClose(stopped, 2_000)) return true;
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.unref();
+      return false;
+    })();
+    return closePromise;
   }
   child.once("error", abort);
   child.stdin.on("error", abort);
@@ -214,9 +241,7 @@ export async function acquireRegistryOwner(configPath: string, mode: "server" | 
     });
   }
   async function close() {
-    closed = true;
-    child.stdin.end();
-    await stopped;
+    return await stop();
   }
   const ready = await response();
   if (ready !== '{"outcome":"ready"}') {
@@ -238,4 +263,18 @@ export async function acquireRegistryOwner(configPath: string, mode: "server" | 
       return { outcome: "indeterminate", reason: "The publisher did not confirm the replacement." };
     }
   };
+}
+
+function waitForClose(stopped: Promise<void>, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    function finish(ended: boolean) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ended);
+    }
+    void stopped.then(() => finish(true));
+  });
 }
