@@ -175,6 +175,25 @@ describe("skill consistency command and tool extraction", () => {
     }
   });
 
+  it.each([
+    ["prose after an isolated CLI name", "Install gpt-repo\n\nRead the installation guide.", null],
+    ["lowercase command after a paragraph break", "Run gpt-repo\n\ndoctor.", "skill separates gpt-repo from a CLI command with a paragraph break"],
+    ["mixed-case command after a paragraph break", "Run gpt-repo\n\nDoctor.", "skill separates gpt-repo from a CLI command with a paragraph break"],
+    ["mixed-case typo in a fenced example", [String.fromCharCode(96).repeat(3) + "sh", "gpt-repo", "", "Doctro", String.fromCharCode(96).repeat(3)].join("\n"), "skill separates gpt-repo from a CLI command with a paragraph break"],
+    ["mixed-case typo after an explicit config option", "Run gpt-repo --config ./repo.yaml\n\nDoctro.", "skill separates gpt-repo from a CLI command with a paragraph break"],
+    ["lowercase typo after an explicit config option", "Run gpt-repo --config ./repo.yaml\n\ndoctro.", "skill separates gpt-repo from a CLI command with a paragraph break"],
+  ])("classifies %s before paragraph-break validation", (_label, skillText, expected) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    if (expected === null) {
+      expect(failures).toEqual([]);
+    } else {
+      expect(failures).toContain(expected);
+    }
+  });
+
   it("accepts config add and separates adjacent command flags", async () => {
     const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
     const root = await makeRoot("Use connect-gpt list; connect-gpt config add --instance 7.\n", { cliSource });

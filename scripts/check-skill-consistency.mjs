@@ -450,12 +450,7 @@ function skillReferences(root, commandPaths = null) {
     for (const [index, match] of commands.entries()) {
       const [, command, separator, afterConfig, reference] = match;
       const paragraphBreak = /\r?\n[ \t]*\r?\n/;
-      const nestedConfigOption = /^config\s+--config(?:[ \t]+|=)/.test(reference);
-      if (paragraphBreak.test(separator) || paragraphBreak.test(afterConfig ?? "")
-          || (nestedConfigOption && paragraphBreak.test(reference))) {
-        cliSyntaxFailures.add(`skill separates ${command} from a CLI command with a paragraph break`);
-        continue;
-      }
+      const activeFence = activeFenceAt(cliText, match.index);
       const normalizedReference = reference.replace(
         /^(config)\s+--config(?:[ \t]+|=)[^\s"']+\s+/,
         "$1 ",
@@ -463,14 +458,21 @@ function skillReferences(root, commandPaths = null) {
       const normalized = paragraphBreak.test(reference)
         ? normalizedReference
         : normalizedReference.replace(/\s+/g, " ");
+      const nestedConfigOption = /^config\s+--config(?:[ \t]+|=)/.test(reference);
+      const explicitConfigOption = afterConfig !== undefined || nestedConfigOption;
       const explicitConfigCommand = /^config [A-Za-z][A-Za-z0-9-]*$/.test(normalized);
-      if (commandPaths && normalized !== normalized.toLowerCase()
-          && !commandPaths.has(normalized.toLowerCase()) && !explicitConfigCommand) {
+      if (activeFence === null && commandPaths && normalized !== normalized.toLowerCase()
+          && !commandPaths.has(normalized.toLowerCase()) && !explicitConfigCommand
+          && !explicitConfigOption) {
+        continue;
+      }
+      if (paragraphBreak.test(separator) || paragraphBreak.test(afterConfig ?? "")
+          || (nestedConfigOption && paragraphBreak.test(reference))) {
+        cliSyntaxFailures.add(`skill separates ${command} from a CLI command with a paragraph break`);
         continue;
       }
       cliTokens.add(normalized);
       // Stop at the next command or paragraph boundary, including after positional args.
-      const activeFence = activeFenceAt(cliText, match.index);
       const tableRow = isMarkdownTableRow(cliText, match.index, activeFence);
       const lineEnd = cliText.indexOf("\n", match.index);
       const nextCommand = commands[index + 1]?.index ?? cliText.length;
