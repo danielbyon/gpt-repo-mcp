@@ -30,33 +30,39 @@ accepted background jobs.
 | Indeterminate persistence | The CLI made no activation attempt. Inspect saved state before retrying. Do not guess a rollback. |
 | Confirmed save with staging-cleanup warning | Preserve the save, report the warning, and let activation continue. |
 | Conflict or not published | No save or activation occurred. Resolve the reported conflict before issuing a new command. |
-| Saved and accepted | Verify the selected writer's PID, accepted generation and fingerprint, the validated saved fingerprint, and the intended registration. Acceptance applies only to the selected writer; the consumer verifies the edit at first use. |
-| Offline save with no live writer | Activation was not attempted. Preserve the edit, inspect the intended reader with targeted status, and reload that PID only after validating the saved state. |
+| Saved and accepted | Verify the selected writer's PID, accepted generation and fingerprint, the validated saved fingerprint, and the intended registration. Acceptance applies only to the selected writer; use the targeted reader procedure below if another PID is the intended reader. The consumer verifies the edit at first use. |
+| Offline save with no live writer | Activation was not attempted. Preserve the edit and use the targeted reader procedure below with the same configuration path and intended PID. |
 | Multiple matching writers | No mutation was sent or saved. Identify the intended instance before issuing a new command. |
 | Discovery failure or explicit unavailable or mismatched PID | No offline fallback is attempted. Resolve the target and inspect saved state before another action. |
-| Saved, activation rejected | This attempt published no active revision. The saved edit remains. Correct and validate before a targeted reload. Do not infer the current runtime state from the rejection alone. |
-| Mutation acknowledgement indeterminate | Do not repeat add or remove. Run targeted status, compare saved and accepted fingerprints, and verify active behavior. Retry the reload only if the saved edit is confirmed and status evidence justifies it. |
+| Saved, activation rejected | This attempt published no active revision. The saved edit remains. Correct and validate, then use the targeted reader procedure before any reload. Do not infer the current runtime state from the rejection alone. |
+| Mutation acknowledgement indeterminate | Do not repeat add or remove. Use targeted status with the same configuration path and intended PID, then follow the fingerprint checks below. Request a reload only when the saved edit is confirmed and status evidence justifies it. |
 | Restart-only fields pending | Report the relevant fields. The owner controls any restart. |
 
 ## Reconciliation rules
 
 - Never retry a mutation blindly. Inspect the saved and active state, and
-  recover an already saved edit with a targeted reload rather than repeating
-  add or remove.
+  recover an already saved edit through the targeted reader procedure rather
+  than repeating add or remove.
 - An accepted write confirms the selected writer only. If another PID is the
-  intended reader, inspect it with `gpt-repo config status --instance <PID>`.
-  Reload that PID with `gpt-repo config reload --instance <PID>` only when its
-  accepted fingerprint differs from the validated saved edit, then verify the
-  intended registration and the edit at first use.
+  intended reader, pass the same PID and configuration path to both commands:
+  `gpt-repo config status --instance <PID> --config <path>` and
+  `gpt-repo config reload --instance <PID> --config <path>`. Before reload,
+  compare the current saved fingerprint with the fingerprint validated for the
+  edit. Stop and reconcile if they differ or cannot be confirmed. If the
+  reader's accepted fingerprint already matches the validated fingerprint, no
+  reload is needed; otherwise request the targeted reload. Then run status
+  again and verify the intended PID, saved fingerprint, and accepted
+  fingerprint. The precheck is not atomic and does not block a concurrent
+  edit; reconcile if the postcheck shows drift or ambiguity.
 - Never automatically roll back a confirmed save after an activation failure.
   Rollback is a separately authorized mutation, and a speculative rollback can
   overwrite unrelated edits.
 - Keep recovery bounded and evidence-driven. Retry only when new evidence
   identifies or resolves the failure. Stop and report when the state cannot be
   established. Do not apply arbitrary retry limits or loop unchanged.
-- Compare the accepted configuration fingerprint against the validated saved
-  bytes after administrative mutations, and verify the intended edit. This is
-  point-in-time evidence, not concurrency protection.
+- Treat fingerprint comparisons as point-in-time evidence, not concurrency
+  protection. If the saved or accepted fingerprint differs from the validated
+  edit, stop and reconcile rather than assuming which edit is active.
 - Pending restart-only fields are informational unless they bear on the
   requested operation. Do not block unrelated work or restart automatically.
 
