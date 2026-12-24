@@ -60,13 +60,8 @@ jobs:
           base=$(git rev-parse HEAD^1)
           before=$(git show "$base:package.json" | jq -er .version)
           after=$(git show "$GITHUB_SHA:package.json" | jq -er .version)
-          # Match the release inventory, excluding Changesets documentation.
-          removed=$(git diff --name-only --no-renames --diff-filter=D "$base" "$GITHUB_SHA" -- \
-            ':(glob).changeset/*.md' ':(glob).changeset/pre/*.md' \
-            ':(exclude,glob).changeset/**/.*' ':(exclude,glob,icase).changeset/**/README.md' \
-            ':(exclude,glob).changeset/**/AGENTS.md' ':(exclude,glob).changeset/**/CLAUDE.md' \
-            ':(exclude,glob).changeset/**/GEMINI.md')
-          if [[ "$before" == "$after" && "$GITHUB_HEAD_REF" != changeset-release/main && -z "$removed" ]]; then
+          # Ordinary PRs may withdraw pending entries. The remaining plan is checked below.
+          if [[ "$before" == "$after" && "$GITHUB_HEAD_REF" != changeset-release/main ]]; then
             exit 0
           fi
           test "$GITHUB_BASE_REF" = main

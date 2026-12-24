@@ -162,23 +162,13 @@ function skillReferences(root) {
   ];
   const toolNames = new Set();
   const cliTokens = new Set();
-  const malformedCliParagraphBreaks = new Set();
+  const cliSyntaxFailures = new Set();
   const cliInvocations = [];
   for (const file of files) {
     if (!existsSync(join(root, file))) {
       continue;
     }
     const text = readText(root, file);
-    for (const line of text.split(/\r?\n/)) {
-      const commands = [...line.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+(?:--config(?:[ \t]+|=)\S+[ \t]+)?((?:config\s+)?[a-z][a-z0-9-]*)/g)];
-      for (const [index, match] of commands.entries()) {
-        const args = line.slice(match.index + match[0].length, commands[index + 1]?.index);
-        cliInvocations.push({
-          command: match[1],
-          flags: [...args.matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => `--${flag[0].slice(2)}`)
-        });
-      }
-    }
     for (const match of text.matchAll(/`([a-z_][a-z0-9_]*)`/g)) {
       const [token, name] = match;
       // The agent-runs schema uses this exact field for both input and result.
@@ -197,24 +187,51 @@ function skillReferences(root) {
       }
       toolNames.add(name);
     }
-    for (const match of text.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)\S+[ \t]+)?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)/g)) {
-      const [, command, separator, reference] = match;
-      if (/\r?\n[ \t]*\r?\n/.test(separator)) {
-        malformedCliParagraphBreaks.add(command);
+    // Join indented soft wraps so command names and their arguments stay together.
+    // Keep blank lines intact because they end a documented invocation.
+    const cliText = text
+      .replace(/^([^\r\n]*\S)[ \t]*\r?\n(?=[ \t]+(?!(?:[-+*]|\d+[.)])[ \t]+)\S)/gm, "$1 ")
+      // Keep the quoted config path as one argument and out of flag scanning.
+      .replace(
+        /(?<![\w./-])((?:connect-gpt|gpt-repo)\s+--config(?:[ \t]+|=))(?:"[^"\r\n]+"|'[^'\r\n]+')(?=\s)/g,
+        "$1PATH"
+      );
+    for (const match of cliText.matchAll(/(?<![\w./-])(?:connect-gpt|gpt-repo)\s+--config(?:[ \t]+|=)(\S+)(?:[ \t]+(\S+))?/g)) {
+      if ([match[1], match[2]].some(argument => argument && /["']/.test(argument))) {
+        cliSyntaxFailures.add("skill has a malformed quoted --config path");
+      }
+    }
+    const commands = [...cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)(\s+)(?:--config(?:[ \t]+|=)[^\s"']+(\s+))?(config(?:\s+[a-z][a-z0-9-]*)?|[a-z][a-z0-9-]*)(?=$|[\s.,;:!?)}\]\\`*])/g)];
+    for (const match of cliText.matchAll(/(?<![\w./-])(connect-gpt|gpt-repo)\s+--config[^\r\n]*\r?\n[ \t]*\r?\n/g)) {
+      if (!commands.some(command => command.index === match.index)) {
+        cliSyntaxFailures.add(`skill separates ${match[1]} from a CLI command with a paragraph break`);
+      }
+    }
+    for (const [index, match] of commands.entries()) {
+      const [, command, separator, afterConfig, reference] = match;
+      const paragraphBreak = /\r?\n[ \t]*\r?\n/;
+      if (paragraphBreak.test(separator) || paragraphBreak.test(afterConfig ?? "")) {
+        cliSyntaxFailures.add(`skill separates ${command} from a CLI command with a paragraph break`);
         continue;
       }
-      const normalized = /\r?\n[ \t]*\r?\n/.test(reference)
-        ? reference
-        : reference.trim().replace(/[ \t]*\r?\n[ \t]*/g, " ").replace(/[ \t]+/g, " ");
+      const normalized = paragraphBreak.test(reference) ? reference : reference.replace(/\s+/g, " ");
       cliTokens.add(normalized);
+      // Stop at the next command or paragraph boundary, including after positional args.
+      const tail = cliText.slice(match.index + match[0].length, commands[index + 1]?.index);
+      const [paragraph] = tail.split(/\r?\n[ \t]*\r?\n/, 1);
+      const [args] = paragraph.split(/\r?\n(?=[ \t]*(?:[-+*]|\d+[.)])[ \t]+)/, 1);
+      cliInvocations.push({
+        command: normalized,
+        flags: [...args.matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => flag[0])
+      });
     }
     // Require at least one letter after the dashes so YAML frontmatter and
     // markdown horizontal rules (---) are not mistaken for CLI flags.
-    for (const match of text.matchAll(/--([a-z][a-z0-9-]*)/g)) {
+    for (const match of cliText.matchAll(/--([a-z][a-z0-9-]*)/g)) {
       cliTokens.add("--" + match[1]);
     }
   }
-  return { files, toolNames, cliTokens, malformedCliParagraphBreaks, cliInvocations };
+  return { files, toolNames, cliTokens, cliSyntaxFailures, cliInvocations };
 }
 
 function checkSkillStructure(root, failures) {
@@ -307,11 +324,8 @@ export function checkCliReferences(root, failures) {
   const addOnlyFlags = new Set([...addFlags].filter((flag) => flag !== "--instance"));
   const addCommands = new Set(["add", "config add"]);
   const instanceCommands = new Set(["add", "config add", "remove", "config remove", "config status", "config reload"]);
-  const normalizeCommandPath = (command) => command.replace(/\s+/g, " ").trim();
-  const { cliTokens, malformedCliParagraphBreaks } = skillReferences(root);
-  for (const command of malformedCliParagraphBreaks) {
-    failures.push(`skill separates ${command} from a CLI command with a paragraph break`);
-  }
+  const { cliTokens, cliSyntaxFailures, cliInvocations } = skillReferences(root);
+  failures.push(...cliSyntaxFailures);
   for (const token of cliTokens) {
     if (token.startsWith("--")) {
       if (!flags.has(token)) {
@@ -321,14 +335,12 @@ export function checkCliReferences(root, failures) {
       failures.push(`skill references unknown CLI command ${token}`);
     }
   }
-  const { cliInvocations: invocations } = skillReferences(root);
-  for (const invocation of invocations) {
-    for (const flag of invocation.flags) {
-      const command = normalizeCommandPath(invocation.command);
+  for (const { command, flags: options } of cliInvocations) {
+    for (const flag of options) {
       if (flag === "--instance" && !instanceCommands.has(command)) {
-        failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
+        failures.push(`CLI flag ${flag} is not valid for ${command}`);
       } else if (addOnlyFlags.has(flag) && !addCommands.has(command)) {
-        failures.push(`CLI flag ${flag} is not valid for ${invocation.command}`);
+        failures.push(`CLI flag ${flag} is not valid for ${command}`);
       }
     }
   }

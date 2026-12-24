@@ -177,6 +177,105 @@ describe("skill consistency command and tool extraction", () => {
     }
   );
 
+  it.each(["\n", "\r\n"])("binds wrapped flags to the right command with %j", (eol) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot([
+      "gpt-repo doctor",
+      "  --instance 7; connect-gpt config",
+      "  reload",
+      "  --instance 8",
+      "connect-gpt doctor",
+      "",
+      "--instance 9",
+      "gpt-repo config status",
+      "  --allow-non-git --typo",
+    ].join(eol), { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toEqual([
+      "skill references unknown CLI flag --typo",
+      "CLI flag --instance is not valid for doctor",
+      "CLI flag --allow-non-git is not valid for config status",
+    ]);
+  });
+
+  it.each(["\n", "\r\n"])("keeps positional and config arguments across a soft break with %j", (eol) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot([
+      "gpt-repo remove",
+      "  repo-id --allow-non-git",
+      "gpt-repo --config",
+      '  "my config.json" doctro',
+      "connect-gpt --config",
+      "  'my config.json' config reload --instance 7",
+      "connect-gpt --config",
+      "",
+      '  "my config.json" doctor',
+    ].join(eol), { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toEqual([
+      "skill separates connect-gpt from a CLI command with a paragraph break",
+      "skill references unknown CLI command doctro",
+      "CLI flag --allow-non-git is not valid for remove",
+    ]);
+  });
+
+  it.each([
+    'gpt-repo --config "my config.json"',
+    "connect-gpt --config='my config.json'",
+    "connect-gpt --config 'my config.json'",
+    'gpt-repo --config="my --local config.json"',
+  ])("keeps the command and flags after %s", (prefix) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot([
+      prefix + " add /repo --allow-non-git",
+      prefix + " doctro",
+      prefix + " doctor --instance 7",
+      prefix + " doctor\n\nA separate paragraph.",
+    ].join("\n"), { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toEqual([
+      "skill references unknown CLI command doctro",
+      "CLI flag --instance is not valid for doctor",
+    ]);
+  });
+
+  it.each([
+    'gpt-repo --config "my config.json doctro',
+    'gpt-repo --config=my-config.json" doctro',
+    'gpt-repo --config my doctor" doctro',
+  ])("rejects malformed config quoting in %s", (skillText) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(skillText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toContain("skill has a malformed quoted --config path");
+  });
+
+  it.each([
+    ["unknown command", "**gpt-repo doctro**", /unknown CLI command doctro/],
+    ["invalid flag", "**gpt-repo doctor** --instance 7", /CLI flag --instance is not valid for doctor/],
+  ])("checks command boundaries inside Markdown emphasis (%s)", (_label, commandText, expected) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(commandText, { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toEqual([expect.stringMatching(expected)]);
+  });
+
+  it("rejects an unterminated quoted path and a command separated from its path by a paragraph", () => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot('gpt-repo --config "unfinished\nconnect-gpt --config="my config.json"\n\ndoctor', { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toEqual([
+      "skill has a malformed quoted --config path",
+      "skill separates connect-gpt from a CLI command with a paragraph break",
+    ]);
+  });
+
   it("accepts --instance only for commands that support it", async () => {
     const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
     for (const command of ["add", "config add", "remove", "config remove", "config status", "config reload"]) {
@@ -321,6 +420,21 @@ describe("skill consistency command and tool extraction", () => {
 
     expect(failures).toHaveLength(1);
     expect(failures[0]).toContain("skill references unknown CLI command");
+  });
+
+  it.each(["\n", "\r\n"])("keeps flags in the next Markdown list item separate %j", (eol) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot(["- Run gpt-repo doctor", "- The --instance option selects a server."].join(eol), { cliSource });
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toEqual([]);
+  });
+
+  it.each(["\n", "\r\n"])("does not join an indented line across a whitespace-only blank line %j", (eol) => {
+    const root = makeRoot(["gpt-repo", "  ", "  doctor"].join(eol));
+    const failures = [];
+    checkCliReferences(root, failures);
+    expect(failures).toContain("skill separates gpt-repo from a CLI command with a paragraph break");
   });
 
   it("rejects a paragraph break between connect-gpt and its command", () => {

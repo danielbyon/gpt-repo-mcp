@@ -56,6 +56,7 @@ function fixture(t, bumps = ['patch'], withReadme = false) {
   if (withReadme) write('.changeset/README.md', 'Notes\n');
   const base = commit();
   const generate = () => spawnSync(process.execPath, ['scripts/version-packages.mjs'], { cwd, env, encoding: 'utf8' });
+  const checkPlan = () => spawnSync(process.execPath, ['scripts/check-changeset-release.mjs'], { cwd, env, encoding: 'utf8' });
   let count = 0;
   function verify(editEvent = () => {}, parent = base, mergeTree, workflow = false) {
     git('add', '-A');
@@ -97,7 +98,7 @@ function fixture(t, bumps = ['patch'], withReadme = false) {
       cwd: checkout, env: { ...env, GITHUB_SHA: merge, GITHUB_EVENT_PATH: event }, encoding: 'utf8',
     });
   }
-  return { read, write, json, update, path, git, commit, generate, verify, base };
+  return { read, write, json, update, path, git, commit, generate, checkPlan, verify, base };
 }
 
 function rejects(result, reason) {
@@ -216,21 +217,41 @@ test('an existing or higher final tag vetoes generation without changing any ref
   }
 });
 
-test('CI routes ordinary PRs, version changes and deleted entries through the intended checks', t => {
+test('CI reserves version changes and the release branch for exact generated trees', t => {
   const ordinary = pr => { pr.head.ref = 'feature'; };
-  for (const scenario of ['ordinary', 'generated', 'manual', 'deleted']) {
+  for (const scenario of ['ordinary', 'generated', 'manual', 'reserved-no-bump', 'incomplete']) {
     const f = fixture(t);
     if (scenario === 'ordinary') f.write('README.md', 'Ordinary revision\n');
-    else if (scenario === 'deleted') rmSync(f.path(patch));
-    else assert.equal(f.generate().status, 0);
-    const result = f.verify(scenario === 'generated' ? undefined : ordinary, f.base, undefined, true);
-    if (scenario === 'manual' || scenario === 'deleted') {
+    else if (scenario === 'reserved-no-bump') rmSync(f.path(patch));
+    else {
+      assert.equal(f.generate().status, 0);
+      if (scenario === 'incomplete') f.git('restore', 'CHANGELOG.md');
+    }
+    const regular = scenario === 'ordinary' || scenario === 'manual';
+    const result = f.verify(regular ? ordinary : undefined, f.base, undefined, true);
+    if (scenario === 'manual') {
       rejects(result, /same-repository Actions version PR/);
+    } else if (scenario === 'reserved-no-bump' || scenario === 'incomplete') {
+      rejects(result, /complete protected-base Changesets tree/);
     } else {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout.includes('Verified protected-base version tree'), scenario === 'generated');
     }
     assert.equal(f.git('worktree', 'list', '--porcelain').split('worktree ').length, 2);
+  }
+});
+
+test('ordinary withdrawal still validates the remaining Changesets plan', t => {
+  for (const remaining of ['none', 'valid', 'invalid']) {
+    const f = fixture(t, remaining === 'none' ? ['patch'] : ['patch', 'minor']);
+    rmSync(f.path(patch));
+    if (remaining === 'invalid') f.write(minor, 'Missing frontmatter\n');
+    const route = f.verify(pr => { pr.head.ref = 'withdraw'; }, f.base, undefined, true);
+    assert.equal(route.status, 0, route.stderr);
+    assert.doesNotMatch(route.stdout, /Verified protected-base version tree/);
+    const plan = f.checkPlan();
+    if (remaining === 'invalid') rejects(plan, /fixture-minor must start with YAML frontmatter/);
+    else assert.equal(plan.status, 0, plan.stderr);
   }
 });
 
