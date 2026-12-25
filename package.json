@@ -65,7 +65,7 @@
     "test:issue-readiness": "node --test scripts/tests/issue-readiness-checks.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "express": "^5.1.0",
     "ignore": "^7.0.5",
     "js-yaml": "^4.3.2",
