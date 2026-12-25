@@ -148,6 +148,18 @@ test('no pending bump cannot backfill an existing version', t => {
   assert.equal(f.git('tag', '--list'), '');
 });
 
+test('rejects non-canonical plugin manifest bytes before version generation', t => {
+  const f = fixture(t);
+  f.write(plugin, f.read(plugin).trimEnd());
+  f.git('add', plugin);
+  f.git('commit', '-qm', 'Non-canonical plugin manifest formatting');
+
+  rejects(f.generate(), /Unexpected JSON formatting or duplicate keys: plugins\/gpt-repo-mcp\/plugin\.json/);
+  assert.equal(f.git('status', '--porcelain'), '');
+  assert.equal(f.git('tag', '--list'), '');
+  assert.ok(existsSync(f.path(patch)));
+});
+
 test('rejects an internally consistent wrong version, including when all Skill fields agree', t => {
   const f = fixture(t);
   assert.equal(f.generate().status, 0);

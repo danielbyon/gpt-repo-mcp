@@ -494,12 +494,12 @@ function skillReferences(root, commandPaths = null) {
       const [args] = paragraph.split(/\r?\n(?=[ \t]*(?:[-+*]|\d+[.)])[ \t]+)/, 1);
       cliInvocations.push({
         command: normalized,
-        flags: [...args.matchAll(/--[a-z][a-z0-9-]*/g)].map((flag) => flag[0])
+        flags: [...args.matchAll(/--[A-Za-z][A-Za-z0-9-]*/g)].map((flag) => flag[0])
       });
     }
     // Require at least one letter after the dashes so YAML frontmatter and
     // markdown horizontal rules (---) are not mistaken for CLI flags.
-    for (const match of cliText.matchAll(/--([a-z][a-z0-9-]*)/g)) {
+    for (const match of cliText.matchAll(/--([A-Za-z][A-Za-z0-9-]*)/g)) {
       cliTokens.add("--" + match[1]);
     }
   }
@@ -652,8 +652,16 @@ function checkVersionParity(root, failures) {
   if (!manifestExists || !packageExists) {
     return;
   }
-  const manifest = JSON.parse(readText(root, `${PLUGIN_ROOT}/plugin.json`));
+  const manifestText = readText(root, `${PLUGIN_ROOT}/plugin.json`);
+  const manifest = JSON.parse(manifestText);
   const pkg = JSON.parse(readText(root, "package.json"));
+  const newline = manifestText.includes("\r\n") ? "\r\n" : "\n";
+  const canonicalManifest = JSON.stringify(manifest, null, 2).replaceAll("\n", newline) + newline;
+  if (canonicalManifest !== manifestText) {
+    failures.push(
+      "plugin manifest must use canonical JSON formatting required for deterministic version generation",
+    );
+  }
   if (manifest.version !== pkg.version) {
     failures.push(
       `plugin version ${manifest.version} does not match package version ${pkg.version}`

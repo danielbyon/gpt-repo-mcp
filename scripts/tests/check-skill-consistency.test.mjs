@@ -71,7 +71,7 @@ function makeCompleteRoot(skillText = [
   writeFileSync(join(root, "package.json"), JSON.stringify(packageManifest));
   const pluginManifestPath = join(root, "plugins/gpt-repo-mcp/plugin.json");
   mkdirSync(dirname(pluginManifestPath), { recursive: true });
-  writeFileSync(pluginManifestPath, JSON.stringify(packageManifest));
+  writeFileSync(pluginManifestPath, JSON.stringify(packageManifest, null, 2) + "\n");
   const openaiYamlPath = join(
     root,
     "plugins/gpt-repo-mcp/skills/gpt-repo-mcp/agents/openai.yaml",
@@ -136,6 +136,28 @@ describe("skill consistency command and tool extraction", () => {
     expect(checkSkillConsistency(root)).toContain(
       "SKILL.md links to a missing reference references/missing.md#diagnose-the-failure-layer",
     );
+  });
+
+  it("rejects plugin manifest formatting that version generation cannot preserve", () => {
+    const root = makeCompleteRoot();
+    const pluginManifestPath = join(root, "plugins/gpt-repo-mcp/plugin.json");
+    const canonical = readFileSync(pluginManifestPath, "utf8");
+    expect(canonical.endsWith("\n")).toBe(true);
+
+    writeFileSync(pluginManifestPath, canonical.trimEnd());
+
+    expect(checkSkillConsistency(root)).toContain(
+      "plugin manifest must use canonical JSON formatting required for deterministic version generation",
+    );
+  });
+
+  it("accepts canonical CRLF plugin manifest formatting", () => {
+    const root = makeCompleteRoot();
+    const pluginManifestPath = join(root, "plugins/gpt-repo-mcp/plugin.json");
+    const canonical = readFileSync(pluginManifestPath, "utf8");
+    writeFileSync(pluginManifestPath, canonical.replaceAll("\n", "\r\n"));
+
+    expect(checkSkillConsistency(root)).toEqual([]);
   });
 
   it("rejects unknown nested config commands", () => {
@@ -317,6 +339,16 @@ describe("skill consistency command and tool extraction", () => {
 
     expect(failures.filter(failure => failure.startsWith("skill references unknown CLI flag")))
       .toEqual(expectedUnknownFlags);
+  });
+
+  it.each(["--MODE", "--Mode"])("rejects case-mismatched CLI flag %s", (flag) => {
+    const cliSource = readFileSync(join(process.cwd(), "src/cli/connect-gpt.ts"), "utf8");
+    const root = makeRoot("gpt-repo doctor " + flag, { cliSource });
+    const failures = [];
+
+    checkCliReferences(root, failures);
+
+    expect(failures).toContain("skill references unknown CLI flag " + flag);
   });
 
   it("keeps a wrapped quoted config path with a pipe and checks the following command", () => {

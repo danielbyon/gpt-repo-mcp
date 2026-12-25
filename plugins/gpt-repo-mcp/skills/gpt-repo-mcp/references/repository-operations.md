@@ -15,20 +15,9 @@ Start with the discovery tools.
 Use these to confirm which roots are actually approved and what each one
 permits. Do not assume a root is exposed because it exists on disk.
 
-## Tool groups
+## Tool availability
 
-The server exposes 46 focused tools. You normally describe the outcome you want
-rather than calling tools by name. The groups are:
-
-| Goal | Examples |
-| --- | --- |
-| Access and policy | `repo_list_roots`, `repo_policy_explain` |
-| Understand and plan | `repo_tree`, `repo_search`, `repo_fetch_file`, `repo_read_many`, `repo_project_brief` |
-| Edit and continue | `repo_write_file`, `repo_write_changes`, `repo_write_handoff` |
-| Validate and review | `repo_validate`, `repo_semantic_review`, `repo_ship_review`, `repo_git_review` |
-| Complete or recover | `repo_write_stage_commit`, `repo_write_recover`, `repo_cleanup_paths` |
-| Transactional patchsets | `repo_prepare_patchset`, `repo_apply_patchset`, `repo_review_patchset`, `repo_rollback_patchset` |
-| External-agent coordination | `repo_prepare_codex_task`, `repo_write_codex_task`, `repo_agent_runs` |
+You normally describe the outcome you want rather than calling tools by name.
 
 Read-only tools stay available regardless of write or operations opt-in.
 Repository mutations enforce repository policy and default to disabled. `repo_code_index`

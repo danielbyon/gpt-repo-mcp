@@ -13,8 +13,12 @@ const SCRIPT = fileURLToPath(new URL('../sync-release-version.mjs', import.meta.
 function withFixture(run) {
   const root = mkdtempSync(join(tmpdir(), 'grm-sync-release-'));
   try {
-    const packageBytes = '{\r\n  "name": "gpt-repo-mcp",\r\n  "version": "0.2.0",\r\n  "private": true\r\n}\r\n';
-    const lockBytes = '{\r\n  "name": "gpt-repo-mcp",\r\n  "version": "0.2.0",\r\n  "packages": { "": { "name": "gpt-repo-mcp", "version": "0.2.0" } }\r\n}\r\n';
+    const crlfJson = value => JSON.stringify(value, null, 2).replaceAll('\n', '\r\n') + '\r\n';
+    const packageBytes = crlfJson({ name: 'gpt-repo-mcp', version: '0.2.0', private: true });
+    const lockBytes = crlfJson({
+      name: 'gpt-repo-mcp', version: '0.2.0',
+      packages: { '': { name: 'gpt-repo-mcp', version: '0.2.0' } },
+    });
     writeFileSync(join(root, 'package.json'), packageBytes);
     writeFileSync(join(root, 'package-lock.json'), lockBytes);
     run({ root, packageBytes, lockBytes });
@@ -87,6 +91,25 @@ for (const args of [[], ['--check']]) {
     });
   });
 }
+
+test('read-only version checks reject non-canonical package and lockfile bytes without writes', () => {
+  withFixture(({ root, packageBytes, lockBytes }) => {
+    for (const args of [[], ['--check'], ['--dry-run']]) {
+      for (const [name, original] of [['package.json', packageBytes], ['package-lock.json', lockBytes]]) {
+        const nonCanonical = original.replace(/\r?\n$/, '');
+        writeFileSync(join(root, name), nonCanonical);
+        const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: root, encoding: 'utf8' });
+        assert.equal(result.status, 1, `${name}: ${result.stderr}`);
+        assert.match(result.stderr, /Unexpected JSON formatting or duplicate keys/);
+        assert.equal(readFileSync(join(root, 'package.json'), 'utf8'),
+          name === 'package.json' ? nonCanonical : packageBytes);
+        assert.equal(readFileSync(join(root, 'package-lock.json'), 'utf8'),
+          name === 'package-lock.json' ? nonCanonical : lockBytes);
+        writeFileSync(join(root, name), original);
+      }
+    }
+  });
+});
 
 test('dry run prints the exact byte changes without writing either file', () => {
   withFixture(({ root, packageBytes, lockBytes }) => {

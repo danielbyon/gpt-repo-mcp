@@ -42,11 +42,20 @@ export function syncReleaseVersions({ rootPackage, lockfile, version = rootPacka
 }
 
 function readJson(path) {
+  let text;
+  let value;
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    text = readFileSync(path, 'utf8');
+    value = JSON.parse(text);
   } catch (error) {
     throw new Error(`Cannot read valid JSON from ${path}`, { cause: error });
   }
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  const canonical = JSON.stringify(value, null, 2).replaceAll('\n', newline) + newline;
+  if (canonical !== text) {
+    throw new Error(`Unexpected JSON formatting or duplicate keys: ${path}`);
+  }
+  return value;
 }
 
 export function runSyncReleaseVersion(args = process.argv.slice(2), cwd = process.cwd()) {
