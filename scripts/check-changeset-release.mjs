@@ -37,6 +37,9 @@ function validateChangesetConfig(config, rootPackage) {
   if (config.format !== false) {
     throw new Error('Changesets config must set format to false');
   }
+  if (config.changelog !== '@changesets/cli/changelog') {
+    throw new Error('Changesets config must use the pinned changelog generator');
+  }
   if (config.privatePackages?.version !== true || config.privatePackages?.tag !== true) {
     throw new Error('Changesets config must version and tag private packages');
   }

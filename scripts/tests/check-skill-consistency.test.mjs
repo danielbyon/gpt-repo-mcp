@@ -1032,6 +1032,17 @@ describe("skill consistency command and tool extraction", () => {
     );
   });
 
+  it("counts an indented duplicate Skill Release SemVer marker", () => {
+    const root = makeCompleteRoot();
+    const skillPath = join(root, "plugins/gpt-repo-mcp/skills/gpt-repo-mcp/SKILL.md");
+    const skill = readFileSync(skillPath, "utf8");
+    writeFileSync(skillPath, `${skill}\n  Release SemVer: 1.2.3`);
+
+    expect(checkSkillConsistency(root)).toContain(
+      "Skill must contain exactly one Release SemVer marker",
+    );
+  });
+
   it("reports a malformed Skill Release SemVer marker", () => {
     const root = makeCompleteRoot();
     setSkillReleaseMarkers(root, ["01.2.3"]);

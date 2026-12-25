@@ -111,14 +111,11 @@ test('read-only version checks reject non-canonical package and lockfile bytes w
   });
 });
 
-test('dry run prints the exact byte changes without writing either file', () => {
+test('dry run preserves canonical CRLF JSON without writing either file', () => {
   withFixture(({ root, packageBytes, lockBytes }) => {
     const result = spawnSync(process.execPath, [SCRIPT, '--dry-run'], { cwd: root, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /Would write package\.json with these exact bytes:/);
-    assert.match(result.stdout, /Would write package-lock\.json with these exact bytes:/);
-    assert.ok(result.stdout.includes(`${JSON.stringify(JSON.parse(packageBytes), null, 2)}\n`));
-    assert.ok(result.stdout.includes(`${JSON.stringify(JSON.parse(lockBytes), null, 2)}\n`));
+    assert.equal(result.stdout, 'Release versions are synchronized: 0.2.0; no files would change\n');
     assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), packageBytes);
     assert.equal(readFileSync(join(root, 'package-lock.json'), 'utf8'), lockBytes);
   });

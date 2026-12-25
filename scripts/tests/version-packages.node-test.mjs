@@ -190,10 +190,13 @@ test('rejects stale metadata, unconsumed entries, dependency drift and unrelated
 });
 
 test('rejects missing or conflicting original metadata before consuming changesets', t => {
-  for (const change of ['marker missing', 'marker duplicate', 'marker malformed', 'lock', 'plugin']) {
+  for (const change of ['marker missing', 'marker duplicate', 'marker indented duplicate', 'marker malformed', 'lock', 'plugin']) {
     const f = fixture(t);
     if (change === 'lock') f.update('package-lock.json', l => { delete l.packages[''].version; });
     else if (change === 'plugin') f.update(plugin, p => { p.version = '99.0.0'; });
+    else if (change === 'marker indented duplicate') {
+      f.write(skill, f.read(skill).replace(/^Release SemVer:.*$/m, '$&\n  $&'));
+    }
     else f.write(skill, f.read(skill).replace(/^Release SemVer:.*$/m, {
       'marker missing': '', 'marker duplicate': '$&\n$&', 'marker malformed': 'Release SemVer: x',
     }[change]));

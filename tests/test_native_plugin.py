@@ -31,6 +31,10 @@ PLUGIN_SCHEMA_PATH = Path('tests/fixtures/agent-plugin-schema-1.0.0.json')
 MARKETPLACE_NAME = 'danielbyon-gpt-repo-mcp'
 
 
+def release_semver_markers(skill: str) -> list[str]:
+    return [line for line in skill.splitlines() if line.lstrip().startswith('Release SemVer')]
+
+
 def git(root: Path, *args: str) -> str:
     return subprocess.run(['git', *args], cwd=root, check=True, capture_output=True,
                           text=True).stdout.strip()
@@ -215,7 +219,7 @@ class NativePluginTests(unittest.TestCase):
                     str(ROOT / 'scripts/vendor/quick_validate.py'))['validate_skill'](paths[0].parent)
                 self.assertTrue(valid, message)
                 self.assertEqual(skill_frontmatter(skill)['name'], name)
-                markers = [line for line in skill.splitlines() if line.startswith('Release SemVer')]
+                markers = release_semver_markers(skill)
                 self.assertEqual(len(markers), 1)
                 identity = f'Release SemVer: {ACTIVE_VERSION}'
                 self.assertIn(markers[0], (identity, identity + ' (unreleased — skill not yet released)'))
@@ -223,6 +227,11 @@ class NativePluginTests(unittest.TestCase):
                 self.assertNotRegex(skill, r'(?m)^(?:Source|Policy|Builder) revision:')
                 metadata = yaml.safe_load((paths[0].parent / 'agents/openai.yaml').read_text())
                 self.assertTrue(metadata['interface']['short_description'])
+
+    def test_release_marker_count_includes_indented_duplicate(self):
+        skill = (ROOT / PACKAGE / 'skills' / 'gpt-repo-mcp' / 'SKILL.md').read_text()
+        markers = release_semver_markers(f'{skill}\n  Release SemVer: {ACTIVE_VERSION}')
+        self.assertEqual(len(markers), 2)
 
     def test_skill_references_resolve_and_stay_compact(self):
         package = ROOT / PACKAGE

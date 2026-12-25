@@ -635,7 +635,7 @@ function checkVersionParity(root, failures) {
   const markerLines = skillExists
     ? readText(root, `${SKILL_DIR}/SKILL.md`)
       .split(/\r?\n/)
-      .filter((line) => line.startsWith("Release SemVer"))
+      .filter((line) => line.trimStart().startsWith("Release SemVer"))
     : [];
   let skillVersion;
   if (markerLines.length !== 1) {
