@@ -34,6 +34,12 @@ function validateChangesetConfig(config, rootPackage) {
   if (config.baseBranch !== 'main' || config.access !== 'restricted' || config.commit !== false) {
     throw new Error('Changesets config must use main, restricted access, and no automatic commit');
   }
+  if (config.format !== false) {
+    throw new Error('Changesets config must set format to false');
+  }
+  if (config.changelog !== '@changesets/cli/changelog') {
+    throw new Error('Changesets config must use the pinned changelog generator');
+  }
   if (config.privatePackages?.version !== true || config.privatePackages?.tag !== true) {
     throw new Error('Changesets config must version and tag private packages');
   }
@@ -222,6 +228,7 @@ function runChangesetsStatus(rootDir, cliPath, expectedChangesets, identity, { t
       throw new Error('Changesets status did not produce valid JSON outside the repository', { cause: error });
     }
     validateReleasePlan(status, identity, expectedChangesets);
+    return status.releases[0] ?? null;
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
@@ -253,8 +260,9 @@ export function checkChangesetRelease({
   }
   const expectedChangesets = collectChangesetFiles(resolvedRoot);
   const expectedIds = expectedChangesets.map(file => file.id);
+  let release = null;
   if (expectedIds.length > 0) {
-    runChangesetsStatus(
+    release = runChangesetsStatus(
       resolvedRoot,
       changesetsCliPath(resolvedRoot, rootPackage, cliPath),
       expectedChangesets,
@@ -262,7 +270,7 @@ export function checkChangesetRelease({
       { timeoutMs: statusTimeoutMs, temporaryRoot },
     );
   }
-  return { ...identity, changesetFiles: expectedIds };
+  return { ...identity, changesetFiles: expectedIds, release };
 }
 
 if (process.argv[1] && SCRIPT_PATH === process.argv[1]) {

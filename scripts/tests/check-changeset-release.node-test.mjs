@@ -40,7 +40,8 @@ function withFixture(run, { changesets = [], status = PATCH_STATUS, failStatus =
     } },
   }, null, 2)}\n`);
   writeFileSync(join(root, '.changeset', 'config.json'), `${JSON.stringify({
-    baseBranch: 'main', access: 'restricted', commit: false,
+    baseBranch: 'main', access: 'restricted', commit: false, format: false,
+    changelog: '@changesets/cli/changelog',
     privatePackages: { version: true, tag: true },
   }, null, 2)}\n`);
   for (const [path, contents] of changesets) {
@@ -117,6 +118,23 @@ test('accepts a valid bootstrap with no changeset files and does not require the
     const result = checkChangesetRelease({ rootDir: root });
     assert.deepEqual(result.changesetFiles, []);
   }, { status: EMPTY_STATUS });
+});
+
+test('requires the pinned changelog generator even with no pending changesets', () => {
+  for (const changelog of [undefined, null, 'unconfigured']) {
+    withFixture(({ root }) => {
+      const configPath = join(root, '.changeset', 'config.json');
+      const config = JSON.parse(readFileSync(configPath, 'utf8'));
+      if (changelog === undefined) delete config.changelog;
+      else config.changelog = changelog;
+      writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+
+      assert.throws(
+        () => checkChangesetRelease({ rootDir: root }),
+        /pinned changelog generator/,
+      );
+    }, { status: EMPTY_STATUS });
+  }
 });
 
 test('rejects pre.json before inventory or CLI execution, even with no entries', () => {

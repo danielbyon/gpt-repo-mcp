@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "gpt-repo-mcp",
+  "version": "0.2.0",
+  "description": "Operational skill for administering GPT Repo MCP registrations, activation, and recovery through the deployed CLI and MCP tools.",
+  "author": {
+    "name": "danielbyon",
+    "url": "https://github.com/danielbyon"
+  },
+  "repository": "https://github.com/danielbyon/gpt-repo-mcp"
+}

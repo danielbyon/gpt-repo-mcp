@@ -41,12 +41,25 @@ export function syncReleaseVersions({ rootPackage, lockfile, version = rootPacka
   return { rootPackage, lockfile };
 }
 
+function renderJson(value, newline) {
+  return JSON.stringify(value, null, 2).replaceAll('\n', newline) + newline;
+}
+
 function readJson(path) {
+  let text;
+  let value;
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    text = readFileSync(path, 'utf8');
+    value = JSON.parse(text);
   } catch (error) {
     throw new Error(`Cannot read valid JSON from ${path}`, { cause: error });
   }
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  const canonical = renderJson(value, newline);
+  if (canonical !== text) {
+    throw new Error(`Unexpected JSON formatting or duplicate keys: ${path}`);
+  }
+  return { value, newline };
 }
 
 export function runSyncReleaseVersion(args = process.argv.slice(2), cwd = process.cwd()) {
@@ -56,8 +69,8 @@ export function runSyncReleaseVersion(args = process.argv.slice(2), cwd = proces
   const mode = args[0] ?? '--check';
   const packagePath = join(cwd, 'package.json');
   const lockPath = join(cwd, 'package-lock.json');
-  const rootPackage = readJson(packagePath);
-  const lockfile = readJson(lockPath);
+  const { value: rootPackage, newline: packageNewline } = readJson(packagePath);
+  const { value: lockfile, newline: lockNewline } = readJson(lockPath);
   const identity = validateReleaseVersions({ rootPackage, lockfile });
 
   if (mode === '--check') {
@@ -70,8 +83,8 @@ export function runSyncReleaseVersion(args = process.argv.slice(2), cwd = proces
     lockfile: globalThis.structuredClone(lockfile),
   });
   const proposed = [
-    [packagePath, `${JSON.stringify(result.rootPackage, null, 2)}\n`],
-    [lockPath, `${JSON.stringify(result.lockfile, null, 2)}\n`],
+    [packagePath, renderJson(result.rootPackage, packageNewline)],
+    [lockPath, renderJson(result.lockfile, lockNewline)],
   ];
   const changed = proposed.filter(([path, contents]) => readFileSync(path, 'utf8') !== contents);
   if (changed.length === 0) {
