@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test, vi } from "vitest";
+import { GitReviewResultSchema } from "../src/contracts/git-review.contract.js";
 import { CleanupService } from "../src/services/cleanup-service.js";
 import { GitOperationsService } from "../src/services/git-operations-service.js";
 import { GitReviewService } from "../src/services/git-review-service.js";
@@ -754,6 +755,31 @@ describe("GitReviewService", () => {
       head_sha: "1111111111111111111111111111111111111111"
     });
     expect(result.recommendation.warnings).toContain("VALIDATION_STALE");
+  });
+
+  test("ship readiness omits malformed legacy validation heads and marks evidence stale", async () => {
+    const fixture = await createGitFixture();
+    await mkdir(join(fixture.root, ".chatgpt", "validation"), { recursive: true });
+    await writeFile(join(fixture.root, ".chatgpt", "validation", "latest.json"), JSON.stringify({
+      schema_version: 1,
+      validation_id: "validation-malformed-head",
+      repo_id: "fixture",
+      profile: "test",
+      status: "passed",
+      head_sha: "abc123",
+      artifact_path: ".chatgpt/validation/validation-malformed-head/result.json",
+      timestamp: "2026-06-25T00:00:00.000Z"
+    }, null, 2));
+
+    const result = await new GitReviewService(fixture.root).review({ repo_id: "fixture" }, DEFAULT_DIFF_BUDGET);
+
+    expect(result.ship_readiness.validation).toMatchObject({
+      status: "stale",
+      validation_id: "validation-malformed-head",
+      validation_status: "passed"
+    });
+    expect(result.ship_readiness.validation).not.toHaveProperty("head_sha");
+    expect(GitReviewResultSchema.safeParse(result).success).toBe(true);
   });
 
   test("ship readiness marks same-head validation stale after unvalidated dirty changes", async () => {
