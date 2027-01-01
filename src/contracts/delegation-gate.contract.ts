@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import {
   DelegationRepoPathV3Schema,
   DelegationRepoPatternV3Schema,
@@ -7,7 +8,7 @@ import {
 import { AgentRunnerRunIdSchema } from "../delegation/artifact-contracts.js";
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
-const HeadShaSchema = z.string().regex(/^[a-f0-9]{40}$/);
+const HeadShaSchema = GitObjectIdSchema;
 
 export const DelegationReviewGateSchema = z.object({
   schema_version: z.literal(1),

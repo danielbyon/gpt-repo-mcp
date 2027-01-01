@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { AgentRunnerRunIdSchema } from "../delegation/artifact-contracts.js";
 import { RepoInputSchema } from "./repo.contract.js";
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
-const HeadSchema = z.string().regex(/^[a-f0-9]{40}$/);
+const HeadSchema = GitObjectIdSchema;
 export const IntegrationReviewIdSchema = z.string().regex(/^integration-[A-Za-z0-9-]{1,160}$/);
 
 export const IntegrationReviewWriteInputSchema = RepoInputSchema.extend({

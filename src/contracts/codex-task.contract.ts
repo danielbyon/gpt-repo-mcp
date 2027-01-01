@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { AgentRunnerNameSchema } from "../delegation/artifact-contracts.js";
 import {
   DelegationScopeExtensionV3Schema,
@@ -330,7 +331,7 @@ export const CodexReviewStateAvailableSchema = z.object({
   manifest_sha256: z.string().regex(/^[a-f0-9]{64}$/),
   prompt_sha256: z.string().regex(/^[a-f0-9]{64}$/),
   result_sha256: z.string().regex(/^[a-f0-9]{64}$/),
-  head_sha: z.string().regex(/^[a-f0-9]{40}$/),
+  head_sha: GitObjectIdSchema,
   worktree_fingerprint: z.string().min(1).max(128),
   binding_version: z.literal(2).optional(),
   pathset_fingerprint: z.string().min(1).max(128).optional(),

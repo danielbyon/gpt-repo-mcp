@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { AgentRunnerNameSchema, AgentRunnerRunIdSchema } from "../delegation/artifact-contracts.js";
 import { ProductContextSnapshotSchema } from "./product-contract.contract.js";
 import { ValidationProfileSchema } from "./validation.contract.js";
@@ -343,12 +344,12 @@ export const DelegationPathStateV3Schema = z.object({
   path: DelegationRepoPathV3Schema,
   exists: z.boolean(),
   kind: z.enum(["file", "symlink", "missing", "other"]),
-  head_blob_sha256: z.string().regex(/^[a-f0-9]{40}$/).optional(),
+  head_blob_sha256: GitObjectIdSchema.optional(),
   content_sha256: z.string().regex(/^[a-f0-9]{64}$/)
 }).strict();
 
 export const DelegationBaselineV3Schema = z.object({
-  head_sha: z.string().regex(/^[a-f0-9]{40}$/),
+  head_sha: GitObjectIdSchema,
   worktree_fingerprint: z.string().min(1).max(128),
   initial_changed_paths: z.array(DelegationRepoPathV3Schema).max(10_000),
   initial_path_states: z.array(DelegationPathStateV3Schema).max(10_000).optional()

@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { GitReviewResultSchema } from "./git-review.contract.js";
 import { OperationReceiptRefSchema, OperationReceiptRollbackHintSchema } from "./operation-receipt.contract.js";
 import { RepoInputSchema } from "./repo.contract.js";
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/).describe("Lowercase SHA-256 hex digest.");
-const GitHeadShaSchema = z.string().regex(/^[a-f0-9]{40}$/).describe("Lowercase 40-character git commit SHA.");
+const GitHeadShaSchema = GitObjectIdSchema.describe("Lowercase Git object ID with 40 or 64 hexadecimal characters.");
 const PatchsetIdSchema = z.string().regex(/^patchset-[A-Za-z0-9._-]+$/).describe("Stable repo-local patchset id.");
 
 export const PatchsetFileOperationSchema = z.enum(["create", "modify", "delete", "rename", "edit"]).describe("Supported structured patchset file operation.");

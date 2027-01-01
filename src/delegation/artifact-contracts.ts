@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "../contracts/git-object-id.contract.js";
 
 export const AGENT_RUNNER_RUNS_DIR = ".chatgpt/codex-runs";
 export const DEFAULT_AGENT_RUNNER_MAX_RUNTIME_MS = 900_000;
@@ -46,7 +47,7 @@ const AgentRunnerCommitStateSchema = z.object({
   attempted: z.boolean(),
   allowed: z.boolean(),
   status: z.enum(["skipped", "committed", "failed"]),
-  commit_sha: z.string().nullable().default(null)
+  commit_sha: GitObjectIdSchema.nullable().default(null)
 }).strict();
 
 const CodexReviewPayloadSchema = z.object({
@@ -72,8 +73,8 @@ export const LegacyAgentRunnerStatusV1Schema = z.object({
   prompt_path: z.string().min(1),
   result_path: z.string().min(1),
   result_found: z.boolean(),
-  head_before: z.string().nullable().default(null),
-  head_after: z.string().nullable().default(null),
+  head_before: GitObjectIdSchema.nullable().default(null),
+  head_after: GitObjectIdSchema.nullable().default(null),
   worktree_fingerprint_before: z.string().nullable().default(null),
   worktree_fingerprint_after: z.string().nullable().default(null),
   changed_paths: z.array(z.string()).default([]),
@@ -103,8 +104,8 @@ export const AgentRunnerStatusSchema = z.object({
   legacy_result_path: z.string().min(1).optional(),
   result_json_path: z.string().min(1),
   result_found: z.boolean(),
-  head_before: z.string().nullable().default(null),
-  head_after: z.string().nullable().default(null),
+  head_before: GitObjectIdSchema.nullable().default(null),
+  head_after: GitObjectIdSchema.nullable().default(null),
   worktree_fingerprint_before: z.string().nullable().default(null),
   worktree_fingerprint_after: z.string().nullable().default(null),
   changed_paths: z.array(z.string()).default([]),

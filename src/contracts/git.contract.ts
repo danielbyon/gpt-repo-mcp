@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { RepoInputSchema } from "./repo.contract.js";
 
 export const GitStatusInputSchema = RepoInputSchema;
@@ -16,7 +17,7 @@ export const GitDiffInputSchema = RepoInputSchema.extend({
 
 export const GitStatusResultSchema = z.object({
   branch: z.string(),
-  head_sha: z.string(),
+  head_sha: GitObjectIdSchema,
   clean: z.boolean(),
   counts: z.record(z.string(), z.number().int().nonnegative()),
   files: z.array(z.object({

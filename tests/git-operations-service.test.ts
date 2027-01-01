@@ -5,6 +5,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test, vi } from "vitest";
 import { GitOperationsService } from "../src/services/git-operations-service.js";
+import { GitCommitInputSchema, GitCommitResultSchema, GitStageInputSchema, GitStageResultSchema } from "../src/contracts/git-operations.contract.js";
 import { GitService } from "../src/services/git-service.js";
 import { IntegrationReviewService } from "../src/services/integration-review-service.js";
 import { OperationsPolicy } from "../src/services/operations-policy.js";
@@ -281,6 +282,47 @@ describe("GitOperationsService", () => {
     await expect(service.stage({ paths: ["--all"], expected_head_sha: fixture.head })).rejects.toMatchObject({
       code: "GIT_OPERATION_UNSAFE_PATHSPEC"
     });
+  });
+
+  test("accepts SHA-256 HEAD through public stage schemas and rejects stale IDs without mutation", async () => {
+    const fixture = await createSha256GitFixture();
+    const service = createService(fixture.root);
+    const validInput = GitStageInputSchema.parse({
+      repo_id: "fixture",
+      paths: ["docs/a.md"],
+      expected_head_sha: fixture.head
+    });
+    const staleInput = GitStageInputSchema.parse({
+      ...validInput,
+      expected_head_sha: "0".repeat(64)
+    });
+    const beforeIndex = await stagedPaths(fixture.root);
+
+    expect(fixture.head).toMatch(/^[a-f0-9]{64}$/);
+    expect(GitStageInputSchema.safeParse({
+      ...validInput,
+      expected_head_sha: "f".repeat(63)
+    }).success).toBe(false);
+
+    await expect(service.stage(staleInput)).rejects.toMatchObject({ code: "GIT_HEAD_MISMATCH" });
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+    await expect(stagedPaths(fixture.root)).resolves.toEqual(beforeIndex);
+
+    const result = GitStageResultSchema.parse(await service.stage(validInput));
+    expect(result).toMatchObject({ head_sha: fixture.head, staged_paths: ["docs/a.md"] });
+    await expect(headSha(fixture.root)).resolves.toBe(fixture.head);
+
+    const commitInput = GitCommitInputSchema.parse({
+      repo_id: "fixture",
+      message: "Update docs a",
+      expected_head_sha: fixture.head,
+      expected_staged_paths: ["docs/a.md"]
+    });
+    const commitResult = GitCommitResultSchema.parse(await service.commit(commitInput));
+    expect(commitResult).toMatchObject({ head_before: fixture.head, committed_paths: ["docs/a.md"] });
+    expect(commitResult.head_after).toMatch(/^[a-f0-9]{64}$/);
+    expect(commitResult.commit_sha).toBe(commitResult.head_after);
+    await expect(headSha(fixture.root)).resolves.toBe(commitResult.head_after);
   });
 
   test("stage rejects stale expected_head_sha", async () => {
@@ -2181,6 +2223,20 @@ async function createLinkedWorktreeFixture(): Promise<{ root: string; linkedRoot
   await writeFile(join(linkedRoot, "docs", "b.md"), "B staged\n");
   await git(linkedRoot, ["add", "--", "docs/b.md"]);
   return { root, linkedRoot, head: await headSha(root) };
+}
+
+async function createSha256GitFixture(): Promise<{ root: string; head: string }> {
+  const root = await mkdtemp(join(tmpdir(), "repo-reader-git-ops-sha256-"));
+  await mkdir(join(root, "docs"), { recursive: true });
+  await writeFile(join(root, "docs", "a.md"), "A\n");
+  await git(root, ["init", "--object-format=sha256"]);
+  await git(root, ["config", "user.email", "test@example.com"]);
+  await git(root, ["config", "user.name", "Test User"]);
+  await git(root, ["add", "--", "docs/a.md"]);
+  await git(root, ["commit", "-m", "initial"]);
+  const head = await headSha(root);
+  await writeFile(join(root, "docs", "a.md"), "A changed\n");
+  return { root, head };
 }
 
 async function createGitFixture(): Promise<{ root: string; head: string }> {

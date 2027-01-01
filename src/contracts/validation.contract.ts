@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { RepoInputSchema } from "./repo.contract.js";
 
 export const ValidationProfileSchema = z.enum(["test", "build", "lint", "typecheck", "smoke", "all"]);
@@ -88,7 +89,7 @@ export const ValidateResultSchema = z.object({
 const ValidationIndexEntrySchema = z.object({
   path: z.string().min(1).max(4_096),
   mode: z.string().regex(/^(?:100644|100755|120000)$/),
-  object_id: z.string().regex(/^[a-f0-9]{40,64}$/),
+  object_id: GitObjectIdSchema,
   stage: z.number().int().min(0).max(3)
 }).strict();
 
@@ -108,12 +109,12 @@ export const ValidationSourceSnapshotSchema = z.object({
     git_dir: z.string().min(1),
     git_common_dir: z.string().min(1)
   }).strict(),
-  head_sha: z.string().regex(/^[a-f0-9]{40,64}$/),
+  head_sha: GitObjectIdSchema,
   ref: z.string().min(1),
   index: z.object({ entries: z.array(ValidationIndexEntrySchema), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   files: z.array(z.object({
     path: z.string().min(1).max(4_096),
-    head: z.object({ mode: z.string().regex(/^(?:100644|100755|120000)$/), object_id: z.string().regex(/^[a-f0-9]{40,64}$/) }).strict().optional(),
+    head: z.object({ mode: z.string().regex(/^(?:100644|100755|120000)$/), object_id: GitObjectIdSchema }).strict().optional(),
     index_entries: z.array(ValidationIndexEntrySchema),
     untracked: z.boolean(),
     worktree: ValidationSourceWorktreeSchema
@@ -132,7 +133,7 @@ export const ValidationReceiptV2BaseSchema = z.object({
   test_paths: z.array(z.string()),
   status: ValidationCommandStatusSchema,
   eligibility: z.object({ status: z.enum(["eligible", "ineligible", "unverified"]), reasons: z.array(z.string().min(1)) }).strict(),
-  head_sha: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
+  head_sha: GitObjectIdSchema.optional(),
   worktree_fingerprint: z.string().min(1).optional(),
   timestamp: z.string().datetime({ offset: true }),
   artifact_path: z.string().min(1),
@@ -220,7 +221,7 @@ export const ValidationLatestPointerV2Schema = z.object({
   test_paths: z.array(z.string()),
   status: ValidationCommandStatusSchema,
   eligibility: z.enum(["eligible", "ineligible", "unverified"]),
-  head_sha: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
+  head_sha: GitObjectIdSchema.optional(),
   worktree_fingerprint: z.string().min(1).optional(),
   artifact_path: z.string().min(1),
   timestamp: z.string().datetime({ offset: true }),

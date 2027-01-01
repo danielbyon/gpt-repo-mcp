@@ -6,6 +6,7 @@ import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { gitOperationEnv } from "./git-operation-safety.js";
 import { isDelegationControlArtifact } from "../policies/delegation-control-artifacts.js";
 import { RepoReaderError } from "../runtime/errors.js";
+import { GitObjectIdSchema } from "../contracts/git-object-id.contract.js";
 
 const DEFAULT_MAX_ENTRIES = 20_000;
 const DEFAULT_MAX_CONTENT_BYTES = 256 * 1024 * 1024;
@@ -354,7 +355,7 @@ function parseHeadEntries(bytes: Buffer): Map<string, HeadEntry> {
     if (separator < 0) throw unverified("Git returned an invalid HEAD tree entry.");
     const metadata = record.subarray(0, separator).toString("ascii").split(" ");
     const path = decodePath(record.subarray(separator + 1));
-    if (metadata.length !== 3 || !/^(?:100644|100755|120000|160000)$/.test(metadata[0]!) || !/^[a-f0-9]{40,64}$/.test(metadata[2]!)) {
+    if (metadata.length !== 3 || !/^(?:100644|100755|120000|160000)$/.test(metadata[0]!) || !GitObjectIdSchema.safeParse(metadata[2]!).success) {
       throw unverified("Git returned an unsupported HEAD tree entry.");
     }
     if (metadata[0] === "160000") throw unverified("Submodule working trees are not included in validation evidence.");
@@ -371,7 +372,7 @@ function parseIndexEntries(bytes: Buffer): ValidationIndexEntry[] {
     const metadata = record.subarray(0, separator).toString("ascii").split(" ");
     const path = decodePath(record.subarray(separator + 1));
     const stage = Number(metadata[2]);
-    if (metadata.length !== 3 || !/^(?:100644|100755|120000)$/.test(metadata[0]!) || !/^[a-f0-9]{40,64}$/.test(metadata[1]!) || !Number.isInteger(stage) || stage < 0 || stage > 3) {
+    if (metadata.length !== 3 || !/^(?:100644|100755|120000)$/.test(metadata[0]!) || !GitObjectIdSchema.safeParse(metadata[1]!).success || !Number.isInteger(stage) || stage < 0 || stage > 3) {
       throw unverified("Git returned an unsupported logical index entry.");
     }
     result.push({ path, mode: metadata[0]!, object_id: metadata[1]!, stage });

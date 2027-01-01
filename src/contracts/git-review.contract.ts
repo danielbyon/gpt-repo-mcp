@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { RepoInputSchema } from "./repo.contract.js";
 import { DelegationGateDecisionSchema } from "./delegation-gate.contract.js";
 
@@ -35,7 +36,7 @@ const DiffSummarySchema = z.object({
 const StagePayloadSchema = z.object({
   repo_id: z.string(),
   paths: z.array(z.string()),
-  expected_head_sha: z.string(),
+  expected_head_sha: GitObjectIdSchema,
   dry_run: z.boolean()
 });
 
@@ -47,7 +48,7 @@ const CleanupPayloadSchema = z.object({
 
 const RecoverPayloadSchema = z.object({
   repo_id: z.string(),
-  expected_head_sha: z.string(),
+  expected_head_sha: GitObjectIdSchema,
   unstage_paths: z.array(z.string()).optional(),
   restore_paths: z.array(z.string()).optional(),
   cleanup_paths: z.array(z.string()).optional(),
@@ -59,14 +60,14 @@ const StageCommitPayloadSchema = z.object({
   repo_id: z.string(),
   paths: z.array(z.string()),
   message: z.string(),
-  expected_head_sha: z.string(),
+  expected_head_sha: GitObjectIdSchema,
   dry_run: z.boolean()
 });
 
 const CommitPayloadSchema = z.object({
   repo_id: z.string(),
   message: z.string(),
-  expected_head_sha: z.string(),
+  expected_head_sha: GitObjectIdSchema,
   expected_staged_paths: z.array(z.string()),
   dry_run: z.boolean()
 });
@@ -94,7 +95,7 @@ export const GitReviewResultSchema = z.object({
   ok: z.literal(true),
   detail: ReviewDetailSchema,
   branch: z.string(),
-  head_sha: z.string(),
+  head_sha: GitObjectIdSchema,
   clean: z.boolean(),
   changed_paths: z.array(ChangedPathSchema),
   diff_summary: DiffSummarySchema,
@@ -119,7 +120,7 @@ export const GitReviewResultSchema = z.object({
       profile: z.string().optional(),
       focused: z.boolean().optional(),
       test_paths: z.array(z.string()).optional(),
-      head_sha: z.string().optional(),
+      head_sha: GitObjectIdSchema.optional(),
       worktree_fingerprint: z.string().optional(),
       artifact_path: z.string().optional()
     })
