@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { RepoInputSchema } from "./repo.contract.js";
 
 export const OperationReceiptRefSchema = z.object({
@@ -15,7 +16,7 @@ const ReceiptCountsSchema = z.object({
 });
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/).describe("Lowercase SHA-256 hex digest.");
-const GitHeadShaSchema = z.string().regex(/^[a-f0-9]{40}$/).describe("Lowercase 40-character git commit SHA.");
+const GitHeadShaSchema = GitObjectIdSchema.describe("Lowercase Git object ID with 40 or 64 hexadecimal characters.");
 const RepoRelativePathSchema = z.string().refine(isRepoRelativePathLiteral, {
   message: "Expected a safe repo-relative POSIX path."
 });

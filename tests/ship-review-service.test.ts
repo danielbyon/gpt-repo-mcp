@@ -6,6 +6,7 @@ import { ShipReviewResultSchema } from "../src/contracts/ship-review.contract.js
 import { ShipReviewService, type ShipReviewDependencies } from "../src/services/ship-review-service.js";
 
 const DEFAULT_DIFF_BUDGET = 256_000;
+const FIXTURE_HEAD = "a".repeat(40);
 
 describe("ShipReviewService", () => {
   test("returns ready and exposes reviewed stage/commit payloads after full passing validation", async () => {
@@ -151,7 +152,7 @@ function gitReview(validation: "missing" | "passed" | "failed" | "stale", focuse
     ok: true,
     detail: "compact",
     branch: "feature",
-    head_sha: "abc123",
+    head_sha: FIXTURE_HEAD,
     clean: false,
     changed_paths: [],
     diff_summary: { file_count: 1, truncated: false, files: [] },
@@ -177,20 +178,20 @@ function gitReview(validation: "missing" | "passed" | "failed" | "stale", focuse
         repo_id: "fixture",
         paths: ["src/app.ts"],
         message: "Update app",
-        expected_head_sha: "abc123",
+        expected_head_sha: FIXTURE_HEAD,
         dry_run: false
       },
       repo_write_stage_commit: {
         repo_id: "fixture",
         paths: ["src/app.ts"],
         message: "Update app",
-        expected_head_sha: "abc123",
+        expected_head_sha: FIXTURE_HEAD,
         dry_run: false
       },
       repo_write_commit_dry_run: {
         repo_id: "fixture",
         message: "Update app",
-        expected_head_sha: "abc123",
+        expected_head_sha: FIXTURE_HEAD,
         expected_staged_paths: ["src/app.ts"],
         dry_run: true
       }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { RepoInputSchema } from "./repo.contract.js";
 
 const NonEmptyStringSchema = z.string().min(1);
@@ -33,7 +34,7 @@ export const HandoffResultSchema = z.object({
   current_path: z.string().optional().describe("Repo-relative current handoff pointer path when update_current is enabled."),
   updated_current: z.boolean().describe("Whether current.local.md was written or dry-run validated."),
   branch: z.string().describe("Current git branch from repo_git_status semantics."),
-  head_sha: z.string().describe("Current HEAD SHA from git status."),
+  head_sha: GitObjectIdSchema.describe("Current Git HEAD object ID from git status."),
   clean: z.boolean().describe("Whether git status was clean before writing the handoff."),
   startup_prompt: z.string().describe("Prompt fragment for resuming from the local handoff."),
   current_next_step: z.string().describe("Title of the first requested next step."),

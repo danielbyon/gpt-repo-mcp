@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { OperationReceiptRefSchema } from "./operation-receipt.contract.js";
 import { RepoInputSchema } from "./repo.contract.js";
 
@@ -43,7 +44,7 @@ export const WriteFileInputSchema = RepoInputSchema.extend({
   dry_run: z.boolean().optional().describe("Validate policy, path, size, and content checks and compute the result without writing to disk."),
   expected_old_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Optional stale-state guard requiring the existing file SHA-256 to match before writing."),
   expected_missing: z.boolean().optional().describe("Optional stale-state guard requiring the target path to be missing before writing."),
-  expected_head_sha: z.string().regex(/^[a-f0-9]{40}$/).optional().describe("Optional stale-state guard requiring git HEAD to match before writing."),
+  expected_head_sha: GitObjectIdSchema.optional().describe("Optional stale-state guard requiring Git HEAD to match before writing."),
   reason: z.string().min(1).optional().describe("Short human-readable reason for the write request, useful for audit context.")
 });
 
@@ -65,7 +66,7 @@ export const WriteFileResultSchema = z.object({
 export const WriteChangesInputSchema = RepoInputSchema.extend({
   changes: z.array(WriteChangeSchema).min(1).max(25).describe("Ordered atomic edit pack of one-file write or exact-match edit changes. Every change is validated before writing; a later runtime failure rolls earlier writes back. No git stage or commit is performed."),
   dry_run: z.boolean().optional().describe("Validate and preview the edit pack without writing files. Dry run is optional and is not required before applying changes."),
-  expected_head_sha: z.string().regex(/^[a-f0-9]{40}$/).optional().describe("Optional stale-state guard requiring git HEAD to match before applying the edit pack."),
+  expected_head_sha: GitObjectIdSchema.optional().describe("Optional stale-state guard requiring Git HEAD to match before applying the edit pack."),
   reason: z.string().min(1).optional().describe("Short human-readable reason for the edit-pack request, useful for audit context.")
 });
 

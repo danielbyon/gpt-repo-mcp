@@ -4,6 +4,7 @@ import { appendFile, chmod, mkdir, open, realpath, symlink, truncate, writeFile 
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { captureExecutableIdentity, captureValidationRuntimeIdentity, ValidationEvidenceService } from "../src/services/validation-evidence.js";
+import { ValidationSourceSnapshotSchema } from "../src/contracts/validation.contract.js";
 import { createTempDir } from "./fixtures/temp-dir.js";
 
 vi.mock(import("node:fs/promises"), async (importOriginal) => {
@@ -59,7 +60,7 @@ describe("ValidationEvidenceService", () => {
     await writeFile(join(root, "target.txt"), "target\n");
     await chmod(join(root, "script.sh"), 0o755);
     if (process.platform !== "win32") await symlink("target.txt", join(root, "link.txt"));
-    git(root, ["init", "--quiet"]);
+    git(root, ["init", "--quiet", "--object-format=sha1"]);
     git(root, ["config", "user.name", "Validation Fixture"]);
     git(root, ["config", "user.email", "validation-fixture@example.invalid"]);
     git(root, ["add", "."]);
@@ -73,7 +74,8 @@ describe("ValidationEvidenceService", () => {
     const snapshot = await new ValidationEvidenceService(root).captureSourceSnapshot();
     const tracked = snapshot.files.find((entry) => entry.path === "tracked.txt");
 
-    expect(snapshot.head_sha).toMatch(/^[a-f0-9]{40,64}$/);
+    expect(snapshot.head_sha).toMatch(/^[a-f0-9]{40}$/);
+    expect(ValidationSourceSnapshotSchema.safeParse(snapshot).success).toBe(true);
     expect(snapshot.index.entries.find((entry) => entry.path === "tracked.txt")).toMatchObject({
       stage: 0,
       mode: "100644"
@@ -91,6 +93,49 @@ describe("ValidationEvidenceService", () => {
         symlink_target: "target.txt"
       });
     }
+  });
+
+  test("validates native SHA-256 HEAD and tree IDs through the public source snapshot schema", async () => {
+    const root = await createTempDir("validation-evidence-sha256-");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "tracked.txt"), "sha256 source\n");
+    git(root, ["init", "--quiet", "--object-format=sha256"]);
+    git(root, ["config", "user.name", "Validation Fixture"]);
+    git(root, ["config", "user.email", "validation-fixture@example.invalid"]);
+    git(root, ["add", "tracked.txt"]);
+    git(root, ["commit", "--quiet", "-m", "sha256 fixture"]);
+
+    const snapshot = await new ValidationEvidenceService(root).captureSourceSnapshot();
+    const tracked = snapshot.files.find((entry) => entry.path === "tracked.txt");
+    const indexed = snapshot.index.entries.find((entry) => entry.path === "tracked.txt");
+
+    expect(snapshot.head_sha).toMatch(/^[a-f0-9]{64}$/);
+    expect(tracked?.head?.object_id).toMatch(/^[a-f0-9]{64}$/);
+    expect(indexed?.object_id).toMatch(/^[a-f0-9]{64}$/);
+    expect(snapshot.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(ValidationSourceSnapshotSchema.safeParse(snapshot).success).toBe(true);
+
+    expect(ValidationSourceSnapshotSchema.safeParse({
+      ...snapshot,
+      head_sha: "a".repeat(41)
+    }).success).toBe(false);
+
+    expect(ValidationSourceSnapshotSchema.safeParse({
+      ...snapshot,
+      files: snapshot.files.map((entry) => entry.path === "tracked.txt" && entry.head
+        ? { ...entry, head: { ...entry.head, object_id: "b".repeat(63) } }
+        : entry)
+    }).success).toBe(false);
+
+    expect(ValidationSourceSnapshotSchema.safeParse({
+      ...snapshot,
+      index: {
+        ...snapshot.index,
+        entries: snapshot.index.entries.map((entry) => entry.path === "tracked.txt"
+          ? { ...entry, object_id: "c".repeat(41) }
+          : entry)
+      }
+    }).success).toBe(false);
   });
 
   test("fails closed when the source inventory exceeds its configured bound", async () => {

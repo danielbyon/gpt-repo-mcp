@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "./git-object-id.contract.js";
 import { AgentRunnerRunIdSchema } from "../delegation/artifact-contracts.js";
 import { DelegationGateDecisionSchema } from "./delegation-gate.contract.js";
 import { FailureDiagnoseResultSchema } from "./failure-diagnose.contract.js";
@@ -37,14 +38,14 @@ const ActualStageCommitSchema = z.object({
   repo_id: z.string(),
   paths: z.array(z.string()),
   message: z.string(),
-  expected_head_sha: z.string(),
+  expected_head_sha: GitObjectIdSchema,
   dry_run: z.literal(false)
 });
 
 const ActualCommitSchema = z.object({
   repo_id: z.string(),
   message: z.string(),
-  expected_head_sha: z.string(),
+  expected_head_sha: GitObjectIdSchema,
   expected_staged_paths: z.array(z.string()),
   dry_run: z.literal(false)
 });

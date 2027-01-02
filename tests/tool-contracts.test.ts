@@ -34,8 +34,10 @@ import {
 } from "../src/contracts/delegation-v3.contract.js";
 import { DecisionLogInputSchema, DecisionLogResultSchema } from "../src/contracts/decision.contract.js";
 import { GitReviewResultSchema } from "../src/contracts/git-review.contract.js";
+import { GitStatusResultSchema } from "../src/contracts/git.contract.js";
+import { GitObjectIdSchema } from "../src/contracts/git-object-id.contract.js";
 import { HandoffInputSchema, HandoffResultSchema } from "../src/contracts/handoff.contract.js";
-import { LastWriteInputSchema, LastWriteResultSchema } from "../src/contracts/operation-receipt.contract.js";
+import { LastWriteInputSchema, LastWriteResultSchema, OperationReceiptSchema } from "../src/contracts/operation-receipt.contract.js";
 import { OperationLedgerInputSchema, OperationLedgerResultSchema } from "../src/contracts/operation-ledger.contract.js";
 import { PolicyExplainInputSchema, PolicyExplainResultSchema } from "../src/contracts/policy.contract.js";
 import { ContextMapInputSchema, ContextMapResultSchema } from "../src/contracts/context-map.contract.js";
@@ -67,6 +69,59 @@ function expectFieldDescriptions(fields: Array<[string, { description?: string }
 function schemaDescription(schema: unknown): string | undefined {
   return (schema as { description?: string }).description;
 }
+
+describe("Git object ID schemas", () => {
+  test("accepts only full lowercase Git object IDs and keeps content digests at SHA-256 width", () => {
+    const validIds = ["a".repeat(40), "b".repeat(64)];
+    const invalidIds = [
+      "a".repeat(39),
+      "a".repeat(41),
+      "a".repeat(63),
+      "a".repeat(65),
+      "A".repeat(40),
+      "B".repeat(64),
+      "a".repeat(40) + "\n",
+      "b".repeat(64) + "\r\n",
+      "c".repeat(40) + "\u2028",
+      "d".repeat(64) + "\u2029"
+    ];
+    const gitObjectIdSchemas = [
+      GitObjectIdSchema,
+      GitStageInputSchema.shape.expected_head_sha,
+      GitUnstageInputSchema.shape.expected_head_sha,
+      GitRestorePathsInputSchema.shape.expected_head_sha,
+      GitCommitInputSchema.shape.expected_head_sha,
+      GitStageCommitInputSchema.shape.expected_head_sha,
+      GitRecoverInputSchema.shape.expected_head_sha,
+      WriteFileInputSchema.shape.expected_head_sha,
+      WriteChangesInputSchema.shape.expected_head_sha,
+      GitStageResultSchema.shape.head_sha,
+      GitUnstageResultSchema.shape.head_sha,
+      GitRestorePathsResultSchema.shape.head_sha,
+      GitCommitResultSchema.shape.head_before,
+      GitCommitResultSchema.shape.head_after,
+      GitCommitResultSchema.shape.commit_sha,
+      GitStageCommitResultSchema.shape.head_before,
+      GitStageCommitResultSchema.shape.head_after,
+      GitStageCommitResultSchema.shape.commit_sha,
+      GitRecoverResultSchema.shape.head_sha,
+      GitStatusResultSchema.shape.head_sha,
+      OperationReceiptSchema.shape.head_sha_before,
+      OperationReceiptSchema.shape.head_sha_after,
+      OperationReceiptSchema.shape.commit_sha,
+      GitReviewResultSchema.shape.head_sha,
+      HandoffResultSchema.shape.head_sha
+    ];
+
+    for (const schema of gitObjectIdSchemas) {
+      for (const objectId of validIds) expect(schema.safeParse(objectId).success).toBe(true);
+      for (const objectId of invalidIds) expect(schema.safeParse(objectId).success).toBe(false);
+    }
+
+    expect(WriteFileInputSchema.shape.expected_old_sha256.safeParse("c".repeat(64)).success).toBe(true);
+    expect(WriteFileInputSchema.shape.expected_old_sha256.safeParse("c".repeat(40)).success).toBe(false);
+  });
+});
 
 describe("tool catalog contracts", () => {
   test("all tools have required metadata and appropriate annotations", () => {

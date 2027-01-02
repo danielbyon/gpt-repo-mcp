@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GitObjectIdSchema } from "../../contracts/git-object-id.contract.js";
 import {
   CodexRepoPathSchema,
   CodexRepoPatternSchema,
@@ -12,7 +13,7 @@ const AcceptanceCriterionSchema = z.object({
 }).strict();
 
 const BaselineSchema = z.object({
-  head_sha: z.string().min(1),
+  head_sha: GitObjectIdSchema,
   worktree_fingerprint: z.string().min(1),
   initial_changed_paths: z.array(CodexRepoPathSchema).max(10_000)
 }).strict();

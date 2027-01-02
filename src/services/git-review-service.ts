@@ -3,6 +3,7 @@ import { lstat } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import ignore from "ignore";
 import type { GitReviewInput, GitReviewResult } from "../contracts/git-review.contract.js";
+import { GitObjectIdSchema } from "../contracts/git-object-id.contract.js";
 import { ValidationLatestPointerV2Schema, ValidationReceiptV2Schema, ValidationSourceSnapshotSchema } from "../contracts/validation.contract.js";
 import { IgnoreEngine } from "./ignore-engine.js";
 import { GitService } from "./git-service.js";
@@ -412,9 +413,11 @@ export class GitReviewService {
       ? parsedPointer.status
       : undefined;
     const validationHead = typeof parsedPointer.head_sha === "string" ? parsedPointer.head_sha : undefined;
+    const validValidationHead = GitObjectIdSchema.safeParse(validationHead).success ? validationHead : undefined;
+    const invalidValidationHead = parsedPointer.head_sha !== undefined && validValidationHead === undefined;
     const validationFingerprint = typeof parsedPointer.worktree_fingerprint === "string" ? parsedPointer.worktree_fingerprint : undefined;
     const fingerprintStale = validationFingerprint ? validationFingerprint !== worktreeFingerprint : worktreeFingerprint !== "clean";
-    const stale = Boolean(validationHead && validationHead !== headSha) || fingerprintStale;
+    const stale = invalidValidationHead || Boolean(validationHead && validationHead !== headSha) || fingerprintStale;
     const status = stale ? "stale" : validationStatus === "failed" ? "failed" : "unverified";
     return {
       validation: {
@@ -428,7 +431,7 @@ export class GitReviewService {
         ...(Array.isArray(parsedPointer.test_paths) && parsedPointer.test_paths.every((path) => typeof path === "string")
           ? { test_paths: parsedPointer.test_paths as string[] }
           : {}),
-        ...(validationHead ? { head_sha: validationHead } : {}),
+        ...(validValidationHead ? { head_sha: validValidationHead } : {}),
         ...(validationFingerprint ? { worktree_fingerprint: validationFingerprint } : {}),
         ...(typeof parsedPointer.artifact_path === "string" ? { artifact_path: parsedPointer.artifact_path } : {})
       }
