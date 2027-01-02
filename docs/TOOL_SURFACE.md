@@ -118,6 +118,10 @@ or likely entry points. Results include repo-relative paths and bounded context.
 paths remain blocked, and generated files require an explicit supported
 override.
 
+File results include `source_redacted`. It is true when the secret scanner
+changed any part of the full source file, including text outside a requested
+line range. `sha256` continues to identify the original bytes.
+
 ### `repo_read_many`
 
 **Read-only.** Reads a bounded set of selected text files in one call. Use it
@@ -173,6 +177,12 @@ stale-state, and secret checks run before the write. It never stages or commits.
 coherent set of files. All requested changes are checked before the first
 write, and partial failures trigger bounded restoration attempts. It never
 stages or commits.
+
+A full-file replacement of an existing file is refused when its current
+content has scanner-detected secret values and the submitted replacement
+contains `[REDACTED_SECRET]`. This prevents redacted read text from being saved
+as literal source. Exact-anchor edits remain available for focused changes and
+operate on the current file content.
 
 ### `repo_start_work_session`
 

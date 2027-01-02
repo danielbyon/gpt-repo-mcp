@@ -1111,6 +1111,7 @@ describe("tool catalog contracts", () => {
         start_line: 1,
         end_line: 1,
         truncated: false,
+        source_redacted: false,
         text: "hello",
         warnings: []
       }],

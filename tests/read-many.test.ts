@@ -62,6 +62,18 @@ describe("repo_read_many", () => {
     expect(result.returned_count).toBe(1);
   });
 
+  test("includes source-wide redaction status in file results", async () => {
+    const { fixture, context } = await createContext();
+    const syntheticSecretLine = "service" + "_token=synthetic-fixture-value-123";
+    await writeFile(join(fixture.root, "docs", "redacted-source.md"), `${syntheticSecretLine}\n`);
+
+    const result = await callReadMany({ repo_id: "fixture", paths: ["docs/redacted-source.md"] }, context);
+
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0]?.source_redacted).toBe(true);
+    expect(result.files[0]?.text).toContain("[REDACTED_SECRET]");
+  });
+
   test("supports include and exclude globs", async () => {
     const { context } = await createContext();
 

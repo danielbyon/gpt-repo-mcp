@@ -105,6 +105,11 @@ secret scanning.
 Generated or normally excluded files require an explicit supported override.
 Secret-looking paths remain blocked even with that override.
 
+Read results also include a coarse `source_redacted` flag. It is true when the
+secret scanner changed any part of the full source file, even when a requested
+line range does not include that text. The flag reports no value or location;
+`text` remains a redacted view while `sha256` refers to the original bytes.
+
 ## Write Protection
 
 Writes are opt-in per repository. Before changing a file, the server checks:
@@ -115,6 +120,14 @@ Writes are opt-in per repository. Before changing a file, the server checks:
 - maximum file and operation sizes;
 - optional expected file hashes or expected Git HEAD state; and
 - secret-looking values in the resulting content.
+
+A full-file replacement is also refused when the existing source contains a
+scanner-detected secret and the submitted content includes
+`[REDACTED_SECRET]`. This prevents redacted read output from being saved as
+literal source. Marker-only documentation can still be created or replaced.
+Marker-free cleanup remains available when the submitted content contains no
+scanner-detected secret values. Exact-anchor edits continue to operate on the
+current file content.
 
 Multi-file changes are validated before the first write. If a later write
 fails, GPT Repo MCP attempts to restore files already changed by that operation

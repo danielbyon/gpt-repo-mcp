@@ -403,6 +403,24 @@ describe("WriteChangesService", () => {
     })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
+  test("prevalidates redacted full-write refusal before changing an earlier file", async () => {
+    const fixture = await createRepoFixture();
+    const service = createService(fixture.root, { enabled: true, allowed_globs: ["docs/**"] });
+    const syntheticSecretLine = "service" + "_token=synthetic-fixture-value-123";
+    const original = `status=ready\n${syntheticSecretLine}\n`;
+    await writeFile(join(fixture.root, "docs", "guide.md"), original);
+
+    await expect(service.apply({
+      changes: [
+        { type: "write", path: "docs/applied-a.md", content: "A\n" },
+        { type: "write", path: "docs/guide.md", content: "status=ready\n[REDACTED_SECRET]\n" }
+      ]
+    })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+
+    await expect(access(join(fixture.root, "docs", "applied-a.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(join(fixture.root, "docs", "guide.md"), "utf8")).resolves.toBe(original);
+  });
+
   test("prevalidates the entire pack before changing any file", async () => {
     const fixture = await createRepoFixture();
     const service = createService(fixture.root, { enabled: true, allowed_globs: ["docs/**", "src/**"] });
