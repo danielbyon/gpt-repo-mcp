@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
@@ -142,6 +143,38 @@ describe("FileReader", () => {
     } finally {
       conversion.mockRestore();
     }
+  });
+
+  test("reports redaction anywhere in the source even when a requested range is unaffected", async () => {
+    const fixture = await createRepoFixture();
+    const reader = new FileReader(new PathSandbox(fixture.root));
+    const syntheticSecretLine = "service" + "_token=synthetic-fixture-value-123";
+    const source = [
+      "retry_count=4400",
+      "guide=https://example.test/docs?id=4400",
+      syntheticSecretLine,
+      "Use [REDACTED_SECRET] as a documentation marker.",
+      ""
+    ].join("\n");
+    await writeFile(join(fixture.root, "docs", "redacted-source.md"), source);
+
+    const result = await reader.read({ path: "docs/redacted-source.md", start_line: 1, end_line: 2 });
+
+    expect(result.text).toBe("retry_count=4400\nguide=https://example.test/docs?id=4400");
+    expect(result.source_redacted).toBe(true);
+    expect(result.sha256).toBe(createHash("sha256").update(source).digest("hex"));
+  });
+
+  test("keeps a literal redaction marker and reports no source redaction", async () => {
+    const fixture = await createRepoFixture();
+    const reader = new FileReader(new PathSandbox(fixture.root));
+    const source = "retry_count=4400\nUse [REDACTED_SECRET] as a documentation marker.\n";
+    await writeFile(join(fixture.root, "docs", "marker-only.md"), source);
+
+    const result = await reader.read({ path: "docs/marker-only.md" });
+
+    expect(result.source_redacted).toBe(false);
+    expect(result.text).toBe(source);
   });
 
   test("clamps the requested byte allowance to the active repository limit", async () => {

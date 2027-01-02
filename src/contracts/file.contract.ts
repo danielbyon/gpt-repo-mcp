@@ -54,6 +54,8 @@ export const FileContentSchema = z.object({
   start_line: z.number().int().positive(),
   end_line: z.number().int().positive(),
   truncated: z.boolean(),
+  source_redacted: z.boolean()
+    .describe("True when the secret scanner changed any part of the source file, including text outside the returned line range."),
   text: z.string(),
   warnings: z.array(z.string()).default([])
 });

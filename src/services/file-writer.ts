@@ -82,6 +82,18 @@ export class FileWriter {
     if (hasBlockedSecret) {
       throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret content blocked: ${repoPath}`);
     }
+    // Full-file writes can copy redacted read output back as literal source.
+    if (
+      action === "write" &&
+      target.exists &&
+      this.secretScanner.hasSecretValue(target.oldText) &&
+      computed.nextText.includes("[REDACTED_SECRET]")
+    ) {
+      throw new RepoReaderError(
+        "SECRET_CANDIDATE_BLOCKED",
+        `Redacted source cannot be saved as a full-file replacement: ${repoPath}`
+      );
+    }
     this.policy.assertAllowed({ path: repoPath, bytes: computed.nextContent.byteLength, action });
 
     const oldSha256 = target.exists ? target.oldSha256 : undefined;

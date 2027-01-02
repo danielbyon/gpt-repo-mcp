@@ -171,6 +171,7 @@
       "path",
       "sha256",
       "size_bytes",
+      "source_redacted",
       "start_line",
       "text",
       "total_lines",

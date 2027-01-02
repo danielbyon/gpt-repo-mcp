@@ -508,6 +508,7 @@ describe("MCP session diagnostics", () => {
       start_line: 1,
       end_line: 1,
       truncated: false,
+      source_redacted: false,
       text: "marker\n",
       warnings: []
     };

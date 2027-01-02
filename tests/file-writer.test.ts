@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { FileReader } from "../src/services/file-reader.js";
 import { FileWriter } from "../src/services/file-writer.js";
 import { PathSandbox } from "../src/services/path-sandbox.js";
 import { WritePolicy, type WritePolicyConfig } from "../src/services/write-policy.js";
@@ -319,6 +320,36 @@ describe("FileWriter", () => {
       path: "docs/guide.md",
       content: "OPENAI_API_KEY=sk-realSecretValue123\n"
     })).rejects.toMatchObject({ code: "SECRET_CANDIDATE_BLOCKED" });
+  });
+
+  test("refuses to save redacted read output as a full-file replacement", async () => {
+    const fixture = await createRepoFixture();
+    const writer = createWriter(fixture.root, { enabled: true });
+    const syntheticSecretLine = "service" + "_token=synthetic-fixture-value-123";
+    const original = `status=ready\n${syntheticSecretLine}\n`;
+    await writeFile(join(fixture.root, "docs", "guide.md"), original);
+    const reader = new FileReader(new PathSandbox(fixture.root));
+    const read = await reader.read({ path: "docs/guide.md" });
+
+    expect(read.source_redacted).toBe(true);
+    await expect(writer.write({ path: "docs/guide.md", content: read.text })).rejects.toMatchObject({
+      code: "SECRET_CANDIDATE_BLOCKED"
+    });
+    await expect(readFile(join(fixture.root, "docs", "guide.md"), "utf8")).resolves.toBe(original);
+  });
+
+  test("allows marker-only replacements and marker-free cleanup of redacted source", async () => {
+    const fixture = await createRepoFixture();
+    const writer = createWriter(fixture.root, { enabled: true });
+
+    await writeFile(join(fixture.root, "docs", "marker-only.md"), "Use [REDACTED_SECRET] as a documentation marker.\n");
+    await writer.write({ path: "docs/marker-only.md", content: "Keep [REDACTED_SECRET] in the example.\n" });
+    await expect(readFile(join(fixture.root, "docs", "marker-only.md"), "utf8")).resolves.toBe("Keep [REDACTED_SECRET] in the example.\n");
+
+    const syntheticSecretLine = "service" + "_token=synthetic-fixture-value-123";
+    await writeFile(join(fixture.root, "docs", "cleanup.md"), `status=ready\n${syntheticSecretLine}\n`);
+    await writer.write({ path: "docs/cleanup.md", content: "status=cleaned\n" });
+    await expect(readFile(join(fixture.root, "docs", "cleanup.md"), "utf8")).resolves.toBe("status=cleaned\n");
   });
 
   test("safe exact replace succeeds when another line contains an existing secret", async () => {

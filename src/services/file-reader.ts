@@ -68,6 +68,7 @@ export class FileReader {
       throw new RepoReaderError("SECRET_CANDIDATE_BLOCKED", `Secret candidate blocked: ${resolved.repoPath}`);
     }
     const text = this.secretScanner.redact(rawText);
+    const sourceRedacted = text !== rawText;
     const lines = text.split(/\r?\n/);
     const startLine = options.start_line ?? 1;
     const endLine = options.end_line ?? lines.length;
@@ -82,6 +83,7 @@ export class FileReader {
       start_line: startLine,
       end_line: Math.min(endLine, lines.length),
       truncated: false,
+      source_redacted: sourceRedacted,
       text: selected,
       warnings
     };
