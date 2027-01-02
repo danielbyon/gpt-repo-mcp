@@ -405,7 +405,13 @@ describe("WriteChangesService", () => {
 
   test("prevalidates redacted full-write refusal before changing an earlier file", async () => {
     const fixture = await createRepoFixture();
-    const service = createService(fixture.root, { enabled: true, allowed_globs: ["docs/**"] });
+    const markerPath = join(fixture.root, "docs", "applied-a.md");
+    const sandbox = new FailAfterMarkerSandbox(fixture.root, markerPath, "docs/guide.md");
+    const service = new WriteChangesService(
+      fixture.root,
+      sandbox,
+      new WritePolicy({ enabled: true, allowed_globs: ["docs/**"] })
+    );
     const syntheticSecretLine = "service" + "_token=synthetic-fixture-value-123";
     const original = `status=ready\n${syntheticSecretLine}\n`;
     await writeFile(join(fixture.root, "docs", "guide.md"), original);
